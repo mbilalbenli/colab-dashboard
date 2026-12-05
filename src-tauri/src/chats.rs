@@ -149,7 +149,9 @@ fn persist_atomic(path: &Path, threads: &[ChatThread]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(threads)
         .map_err(|e| format!("Failed to serialize chats: {e}"))?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| format!("Failed to write temp chats file: {e}"))?;
+    // Chat history is private to the user.
+    crate::config::write_user_only_file(&tmp, json.as_bytes())
+        .map_err(|e| format!("Failed to write temp chats file: {e}"))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("Failed to commit chats file: {e}"))
 }
 

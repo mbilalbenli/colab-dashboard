@@ -3,6 +3,30 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+/// Writes `data` to `path` so only the current user can read it (0600 on Unix).
+/// The mode is applied when the file is created and again after writing, so a file left
+/// world-readable by an older version is tightened too.
+pub(crate) fn write_user_only_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        file.write_all(data)?;
+        file.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, data)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceId {
@@ -461,7 +485,12 @@ impl AppConfig {
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
-        std::fs::write(path, json).map_err(|e| format!("Failed to write config file: {e}"))
+        // config.json holds the router API key and the Hugging Face token: keep it private
+        // to the user, and write through a temp file so a crash cannot truncate it.
+        let tmp = path.with_extension("json.tmp");
+        write_user_only_file(&tmp, json.as_bytes())
+            .map_err(|e| format!("Failed to write config file: {e}"))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("Failed to commit config file: {e}"))
     }
 }
 
@@ -615,6 +644,27 @@ fn fallback_catalog() -> Vec<ModelEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_config_is_private_to_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cd-cfg-perm-{}", std::process::id()));
+        let path = dir.join("config.json");
+        let cfg = AppConfig {
+            api_key: Some("sk-colab-secret".to_string()),
+            hf_token: Some("hf_secret".to_string()),
+            ..Default::default()
+        };
+        cfg.save_to_path(&path).unwrap();
+        cfg.save_to_path(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(!path.with_extension("json.tmp").exists());
+        let loaded: AppConfig = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(loaded.api_key.as_deref(), Some("sk-colab-secret"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn config_roundtrip_and_normalize() {
