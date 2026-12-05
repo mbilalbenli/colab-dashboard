@@ -1300,11 +1300,12 @@ async fn run_colab_streaming_inner(
     })?;
     let auth = state.active_account_context().await;
 
+    let hf_token = state.config.read().await.hf_token.clone();
     state
         .push_log(
             Some(service),
             LogLevel::Info,
-            format!("$ colab {}", args.join(" ")),
+            redact_command_secrets(&format!("$ colab {}", args.join(" ")), hf_token.as_deref()),
         )
         .await;
 
@@ -1821,6 +1822,40 @@ pub async fn stop_named_session(state: &Arc<AppState>, session_name: &str) -> Re
     }
     refresh_usage_best_effort(state, "stop_named_session").await;
     Ok(())
+}
+
+/// Hides secrets in a command line before it is shown in the service log.
+///
+/// Worker launch commands carry `HF_TOKEN=...` in their environment, and the log is shown
+/// in the UI (and ends up in screenshots). Replaces the configured token and anything that
+/// looks like a Hugging Face token (`hf_` followed by 8+ alphanumerics).
+fn redact_command_secrets(line: &str, hf_token: Option<&str>) -> String {
+    const MASK: &str = "hf_***";
+    let mut out = line.to_string();
+    if let Some(tok) = hf_token.map(str::trim).filter(|t| t.len() >= 4) {
+        out = out.replace(tok, MASK);
+    }
+    let mut result = String::with_capacity(out.len());
+    let mut rest = out.as_str();
+    while let Some(idx) = rest.find("hf_") {
+        let starts_word = rest[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let tail = &rest[idx + 3..];
+        let len = tail
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(tail.len());
+        result.push_str(&rest[..idx]);
+        if starts_word && len >= 8 {
+            result.push_str(MASK);
+        } else {
+            result.push_str(&rest[idx..idx + 3 + len]);
+        }
+        rest = &tail[len..];
+    }
+    result.push_str(rest);
+    result
 }
 
 fn shell_escape_single(value: &str) -> String {
@@ -5020,6 +5055,34 @@ pub async fn kill_all_vms(state: &Arc<AppState>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_command_secrets_hides_hf_tokens_in_launch_command() {
+        let env = vec![
+            format!("HF_TOKEN={}", shell_escape_single("hf_AbCdEf123456789")),
+            format!("HUGGING_FACE_HUB_TOKEN={}", shell_escape_single("hf_AbCdEf123456789")),
+            "PORT=8000".to_string(),
+        ];
+        let cmd = build_remote_launch_command(
+            ServiceId::QwenVl,
+            "qwen_vl_server.py",
+            8000,
+            "org/model",
+            "",
+            &env,
+            "",
+        );
+        let line = format!("$ colab ssh -s s1 -- bash -lc {cmd}");
+        assert!(line.contains("hf_AbCdEf123456789"));
+        let redacted = redact_command_secrets(&line, Some("hf_AbCdEf123456789"));
+        assert!(!redacted.contains("AbCdEf123456789"), "{redacted}");
+        assert!(redacted.contains("HF_TOKEN="));
+        assert!(redacted.contains("PORT=8000"));
+
+        // Pattern match without a configured token; short or embedded hf_ words stay.
+        let other = redact_command_secrets("HF_TOKEN='hf_ZZZZ9999yyyy' path=/x/hf_cache my_hf_thing", None);
+        assert_eq!(other, "HF_TOKEN='hf_***' path=/x/hf_cache my_hf_thing");
+    }
 
     #[test]
     fn parses_colab_usage_output() {
