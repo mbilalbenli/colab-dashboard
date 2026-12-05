@@ -17,7 +17,6 @@ import {
   RotateCcw,
   Save,
   ShieldAlert,
-  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -468,7 +467,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         {/* Per-Service Idle Timeout */}
         <div className="card" data-tour="settings-idle">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Clock size={16} color="#818cf8" />
+            <Clock size={16} color="var(--accent-text)" />
             <h3 style={{ fontSize: 15 }}>{t.settings.idleSection}</h3>
           </div>
 
@@ -509,7 +508,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         {/* Dedicated Notifications & GPU Retry Card */}
         <div className="card" data-testid="settings-notifications-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Bell size={16} color="#818cf8" />
+            <Bell size={16} color="var(--accent-text)" />
             <h3 style={{ fontSize: 15 }}>{t.settings.notificationsSectionTitle}</h3>
           </div>
 
@@ -608,7 +607,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         {/* Local OpenAI API Server */}
         <div className="card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <KeyRound size={16} color="#38bdf8" />
+            <KeyRound size={16} color="var(--text-secondary)" />
             <h3 style={{ fontSize: 15 }}>{t.settings.apiSection}</h3>
           </div>
 
@@ -668,7 +667,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   data-testid="settings-copy-openai-url"
                   onClick={() => void handleCopyRouterUrl('openai', effectiveOpenaiUrl)}
                 >
-                  {copiedUrl === 'openai' ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+                  {copiedUrl === 'openai' ? <Check size={13} color="var(--success-text)" /> : <Copy size={13} />}
                   {copiedUrl === 'openai' ? t.snippets.copied : t.settings.copyKey}
                 </button>
               </div>
@@ -682,7 +681,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   onClick={() => void handleCopyRouterUrl('anthropic', effectiveAnthropicUrl)}
                 >
                   {copiedUrl === 'anthropic' ? (
-                    <Check size={13} color="#10b981" />
+                    <Check size={13} color="var(--success-text)" />
                   ) : (
                     <Copy size={13} />
                   )}
@@ -719,7 +718,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 className="btn btn-sm"
                 onClick={() => setDraft((p) => ({ ...p, api_key: generateRandomApiKey() }))}
               >
-                <Sparkles size={13} />
+                <KeyRound size={13} />
                 {t.settings.generateKey}
               </button>
               <button
@@ -729,7 +728,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 disabled={!draft.api_key}
                 onClick={handleCopyApiKey}
               >
-                {copiedKey ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+                {copiedKey ? <Check size={13} color="var(--success-text)" /> : <Copy size={13} />}
                 {copiedKey ? t.snippets.copied : t.settings.copyKey}
               </button>
               <button
@@ -791,7 +790,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         {/* HF Token & Google Drive Cache */}
         <div className="card" id="settings-drive-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <HardDrive size={16} color="#10b981" />
+            <HardDrive size={16} color="var(--success-text)" />
             <h3 style={{ fontSize: 15 }}>{t.settings.hfDriveSection}</h3>
           </div>
 
@@ -947,7 +946,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </a>
               <div className="drive-auth-actions">
                 <button type="button" className="btn btn-sm" onClick={handleCopyDriveUrl}>
-                  {copiedDriveUrl ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+                  {copiedDriveUrl ? <Check size={13} color="var(--success-text)" /> : <Copy size={13} />}
                   {t.settings.driveCopyUrl}
                 </button>
                 {onConfirmDriveAuth && (
@@ -992,7 +991,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         {/* CU Guardrails + Language + Tour Reset */}
         <div className="card" data-tour="settings-guardrails">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <ShieldAlert size={16} color="#f59e0b" />
+            <ShieldAlert size={16} color="var(--warning-text)" />
             <h3 style={{ fontSize: 15 }}>{t.settings.guardrailsSection}</h3>
           </div>
 
@@ -1092,7 +1091,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       <div className="card" data-testid="accounts-settings-card">
         <div className="accounts-card-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Users size={16} color="#818cf8" />
+            <Users size={16} color="var(--accent-text)" />
             <h3 style={{ fontSize: 15 }}>{t.accounts.sectionTitle}</h3>
           </div>
 
@@ -1180,7 +1179,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 {t.accounts.oauthOpenLink}
               </a>
               <button type="button" className="btn btn-sm" onClick={handleCopyOAuthUrl}>
-                {copiedOAuthUrl ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+                {copiedOAuthUrl ? <Check size={13} color="var(--success-text)" /> : <Copy size={13} />}
                 {t.accounts.oauthCopyUrl}
               </button>
               <button

@@ -226,7 +226,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
                         style={{ width: 22, height: 22 }}
                         onClick={() => void commitRename()}
                       >
-                        <Check size={12} color="#10b981" />
+                        <Check size={12} color="var(--success-text)" />
                       </button>
                     </div>
                   ) : (

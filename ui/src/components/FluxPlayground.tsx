@@ -5,7 +5,7 @@ import {
   Image as ImageIcon,
   Loader2,
   RotateCcw,
-  Sparkles,
+  Play,
   Trash2,
   Upload,
   X,
@@ -200,7 +200,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
       if (!isTauriEnv()) {
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">
           <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="#312e81"/><stop offset="100%" stop-color="#7c3aed"/>
+            <stop offset="0%" stop-color="#262626"/><stop offset="100%" stop-color="#404040"/>
           </linearGradient></defs>
           <rect width="512" height="512" fill="url(#g)"/>
           <text x="50%" y="46%" fill="#ffffff" font-family="sans-serif" font-size="22" text-anchor="middle">Image Mock (${size})</text>
@@ -507,7 +507,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
             disabled={generating || !prompt.trim()}
             onClick={handleGenerate}
           >
-            {generating ? <Loader2 size={15} className="spin" /> : <Sparkles size={15} />}
+            {generating ? <Loader2 size={15} className="spin" /> : <Play size={15} />}
             {generating ? t.flux.generating : t.flux.generate}
           </button>
         </div>

@@ -290,13 +290,13 @@ export const TopBar: React.FC<TopBarProps> = ({
               (refreshedIso ? ` · ${t.topbar.lastRefreshed}: ${refreshedIso}` : '')
             }
           >
-            <Cpu size={13} color="#818cf8" />
+            <Cpu size={13} color="var(--accent-text)" />
             <strong>
               {usage.balance_cu != null ? usage.balance_cu.toFixed(1) : '—'}
             </strong>
             <span className="topbar-unit">CU</span>
             <span className="topbar-sep">·</span>
-            <Flame size={12} color="#f59e0b" />
+            <Flame size={12} color="var(--warning-text)" />
             <span className="topbar-rate">
               {usage.usage_rate_per_hour != null
                 ? `${usage.usage_rate_per_hour.toFixed(2)} CU/hr`
@@ -376,7 +376,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span className="api-dropdown-url">{resolvedOpenaiUrl}</span>
                   </div>
                   {copiedId === 'openai' ? (
-                    <Check size={13} color="#10b981" />
+                    <Check size={13} color="var(--success-text)" />
                   ) : (
                     <Copy size={13} color="#94a3b8" />
                   )}
@@ -391,7 +391,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span className="api-dropdown-url">{resolvedAnthropicUrl}</span>
                   </div>
                   {copiedId === 'anthropic' ? (
-                    <Check size={13} color="#10b981" />
+                    <Check size={13} color="var(--success-text)" />
                   ) : (
                     <Copy size={13} color="#94a3b8" />
                   )}
@@ -406,7 +406,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span className="api-dropdown-url">{resolvedCompatUrl}</span>
                   </div>
                   {copiedId === 'v1' ? (
-                    <Check size={13} color="#10b981" />
+                    <Check size={13} color="var(--success-text)" />
                   ) : (
                     <Copy size={13} color="#94a3b8" />
                   )}
@@ -566,7 +566,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                       }}
                     >
                       <span>{t.tour.sections[sec]}</span>
-                      {done && <Check size={13} color="#10b981" />}
+                      {done && <Check size={13} color="var(--success-text)" />}
                     </button>
                   );
                 })}

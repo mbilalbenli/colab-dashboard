@@ -1867,3 +1867,133 @@ export async function clearPersistentDrive(): Promise<DriveConnectionState> {
   }
   return invoke<DriveConnectionState>('clear_persistent_drive');
 }
+
+// ---------- Agent Hub ----------
+export type AgentProviderKind = 'claude_code' | 'codex' | 'colab' | 'openai_compatible';
+export type AgentRunStatus = 'running' | 'idle' | 'done' | 'error' | 'stopped';
+export type AgentEventKind = 'user' | 'text' | 'tool' | 'tool_result' | 'status' | 'error';
+
+export interface AgentProvider {
+  id: string;
+  name: string;
+  kind: AgentProviderKind;
+  available: boolean;
+  detail: string;
+  default_model: string;
+  base_url: string | null;
+  has_api_key: boolean;
+  removable: boolean;
+}
+
+export interface AgentCustomProvider {
+  id: string;
+  name: string;
+  base_url: string;
+  api_key: string;
+  default_model: string;
+}
+
+export interface AgentEvent {
+  run_id: string;
+  seq: number;
+  at: string;
+  kind: AgentEventKind;
+  text: string;
+}
+
+export interface AgentRunSummary {
+  id: string;
+  provider_id: string;
+  provider_name: string;
+  kind: AgentProviderKind;
+  title: string;
+  model: string;
+  cwd: string | null;
+  status: AgentRunStatus;
+  created_at: string;
+  updated_at: string;
+  cost_usd: number | null;
+  event_count: number;
+  last_text: string;
+}
+
+export interface AgentRun extends Omit<AgentRunSummary, 'event_count' | 'last_text'> {
+  permission_mode: string;
+  session_id: string | null;
+  events: AgentEvent[];
+}
+
+export interface AgentStartRequest {
+  provider_id: string;
+  prompt: string;
+  cwd?: string | null;
+  model?: string | null;
+  permission_mode?: string | null;
+}
+
+function requireTauri(): void {
+  if (!isTauriEnv()) throw new Error('Agent Hub needs the desktop app.');
+}
+
+export async function agentListProviders(): Promise<AgentProvider[]> {
+  if (!isTauriEnv()) {
+    return [
+      { id: 'claude_code', name: 'Claude Code', kind: 'claude_code', available: true, detail: 'preview', default_model: '', base_url: null, has_api_key: false, removable: false },
+      { id: 'codex', name: 'Codex', kind: 'codex', available: false, detail: '`codex` not found on PATH', default_model: '', base_url: null, has_api_key: false, removable: false },
+      { id: 'colab', name: 'Colab GPU', kind: 'colab', available: true, detail: 'Local router → Colab workers', default_model: 'huihui-qwen38-27b-abliterated', base_url: 'http://127.0.0.1:8765/openai/v1', has_api_key: true, removable: false },
+    ];
+  }
+  return invoke<AgentProvider[]>('agent_list_providers');
+}
+
+export async function agentSaveProvider(provider: AgentCustomProvider): Promise<AgentCustomProvider> {
+  requireTauri();
+  return invoke<AgentCustomProvider>('agent_save_provider', { provider });
+}
+
+export async function agentRemoveProvider(providerId: string): Promise<void> {
+  requireTauri();
+  return invoke<void>('agent_remove_provider', { providerId });
+}
+
+export async function agentListRuns(): Promise<AgentRunSummary[]> {
+  if (!isTauriEnv()) return [];
+  return invoke<AgentRunSummary[]>('agent_list_runs');
+}
+
+export async function agentGetRun(runId: string): Promise<AgentRun> {
+  requireTauri();
+  return invoke<AgentRun>('agent_get_run', { runId });
+}
+
+export async function agentStartRun(request: AgentStartRequest): Promise<AgentRunSummary> {
+  requireTauri();
+  return invoke<AgentRunSummary>('agent_start_run', { request });
+}
+
+export async function agentSend(runId: string, prompt: string): Promise<void> {
+  requireTauri();
+  return invoke<void>('agent_send', { runId, prompt });
+}
+
+export async function agentStopRun(runId: string): Promise<void> {
+  requireTauri();
+  return invoke<void>('agent_stop_run', { runId });
+}
+
+export async function agentDeleteRun(runId: string): Promise<void> {
+  requireTauri();
+  return invoke<void>('agent_delete_run', { runId });
+}
+
+export async function subscribeToAgentEvents(handlers: {
+  onEvent?: (ev: AgentEvent) => void;
+  onRunUpdated?: (run: AgentRunSummary) => void;
+}): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  const offs: UnlistenFn[] = [];
+  if (handlers.onEvent) offs.push(await listen<AgentEvent>('agent-event', (e) => handlers.onEvent?.(e.payload)));
+  if (handlers.onRunUpdated)
+    offs.push(await listen<AgentRunSummary>('agent-run-updated', (e) => handlers.onRunUpdated?.(e.payload)));
+  return () => offs.forEach((off) => off());
+}

@@ -129,7 +129,7 @@ export const OnboardingSetupCard: React.FC<OnboardingSetupCardProps> = ({
         <div className="onboarding-step-row onboarding-drive-row">
           <div className="onboarding-step-info">
             <div className="onboarding-step-title">
-              <HardDrive size={14} color="#34d399" />
+              <HardDrive size={14} color="var(--success-text)" />
               <span>{t.onboarding.driveLabel}</span>
               {useDriveCache && (
                 <span className="onboarding-step-badge ok">

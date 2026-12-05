@@ -148,7 +148,7 @@ export const WakeStatusCard: React.FC<WakeStatusCardProps> = ({
                 }
               }}
             >
-              {copiedUrl ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+              {copiedUrl ? <Check size={13} color="var(--success-text)" /> : <Copy size={13} />}
               {copiedUrl ? t.drive.copiedUrl : t.drive.copyUrl}
             </button>
             {onConfirmDriveAuth && (

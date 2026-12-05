@@ -107,7 +107,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                   className="btn btn-sm"
                   onClick={() => void copyText(ep.id, ep.url)}
                 >
-                  {copiedId === ep.id ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+                  {copiedId === ep.id ? <Check size={13} color="var(--success-text)" /> : <Copy size={13} />}
                 </button>
               </div>
             ))}
@@ -162,7 +162,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                 className="btn btn-sm"
                 onClick={() => void copyText('key', apiKeyDraft)}
               >
-                {copiedId === 'key' ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+                {copiedId === 'key' ? <Check size={13} color="var(--success-text)" /> : <Copy size={13} />}
               </button>
             </div>
           </div>
@@ -176,7 +176,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
             >
               {t.settings.save}
             </button>
-            {savedNotice && <span style={{ fontSize: 12, color: '#34d399' }}>{t.settings.saved}</span>}
+            {savedNotice && <span style={{ fontSize: 12, color: 'var(--success-text)' }}>{t.settings.saved}</span>}
           </div>
         </div>
       </div>
@@ -190,7 +190,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
               className="btn btn-sm"
               onClick={() => void copyText('claude', claudeCodeSnippet)}
             >
-              {copiedId === 'claude' ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+              {copiedId === 'claude' ? <Check size={13} color="var(--success-text)" /> : <Copy size={13} />}
             </button>
           </div>
           <pre className="code-block">{claudeCodeSnippet}</pre>
@@ -204,7 +204,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
               className="btn btn-sm"
               onClick={() => void copyText('codex', codexSnippet)}
             >
-              {copiedId === 'codex' ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+              {copiedId === 'codex' ? <Check size={13} color="var(--success-text)" /> : <Copy size={13} />}
             </button>
           </div>
           <pre className="code-block">{codexSnippet}</pre>

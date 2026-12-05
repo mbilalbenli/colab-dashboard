@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Code2,
   Cpu,
   FileText,
@@ -73,12 +74,13 @@ import { TtsPlayground } from './components/TtsPlayground';
 import { McpPage } from './components/McpPage';
 import { RouterPage } from './components/RouterPage';
 import { MachinesPage } from './components/MachinesPage';
+import { AgentsPage } from './components/AgentsPage';
 import { LogsPage } from './components/LogsPage';
 import { SettingsPage } from './components/SettingsPage';
 import { SpotlightTour } from './tour/SpotlightTour';
 import { TUTORIAL_SHA } from './tour/tutorialSha';
 
-type ViewId = TourSectionId | 'router' | 'machines';
+type ViewId = TourSectionId | 'router' | 'machines' | 'agents';
 
 function usageTimestampMs(u: UsageSnapshot | null | undefined): number {
   if (!u) return 0;
@@ -367,7 +369,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!state || !shaSyncedRef.current) return;
     const completed = state.config.completed_tour_sections ?? [];
-    if (view === 'router' || view === 'machines') return;
+    if (view === 'router' || view === 'machines' || view === 'agents') return;
     if (!completed.includes(view) && !promptedSectionsRef.current.has(view)) {
       promptedSectionsRef.current.add(view);
       const timer = setTimeout(() => {
@@ -882,6 +884,17 @@ export const App: React.FC = () => {
         <nav className="sidebar-nav">
           <button
             type="button"
+            className={`nav-item ${view === 'agents' ? 'active' : ''}`}
+            data-testid="nav-agents"
+            onClick={() => setView('agents')}
+          >
+            <Bot size={16} />
+            <span>{t.nav.agents}</span>
+          </button>
+
+          <div className="sidebar-sep" />
+          <button
+            type="button"
             className={`nav-item ${view === 'dashboard' ? 'active' : ''}`}
             onClick={() => setView('dashboard')}
           >
@@ -1141,6 +1154,15 @@ export const App: React.FC = () => {
 
           {view === 'machines' && (
             <MachinesPage t={t} language={language} onToast={showToast} />
+          )}
+
+          {view === 'agents' && (
+            <AgentsPage
+              language={state.config.language}
+              catalog={state.catalog}
+              isDesktop={isTauriEnv()}
+              onToast={showToast}
+            />
           )}
 
           {view === 'router' && (

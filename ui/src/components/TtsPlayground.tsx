@@ -239,7 +239,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
           <div className="field" data-tour="tts-clone-upload">
             <label>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <Mic size={12} color="#38bdf8" />
+                <Mic size={12} color="var(--text-secondary)" />
                 {t.tts.cloneLabel}
               </span>
               {activeModel?.supports_voice_clone && (
@@ -259,7 +259,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
             />
             {refAudioName ? (
               <div className="toggle-row">
-                <span style={{ fontSize: 12, color: '#34d399' }}>
+                <span style={{ fontSize: 12, color: 'var(--success-text)' }}>
                   {t.tts.cloneUploaded}: {refAudioName}
                 </span>
                 <button

@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod agents;
 pub mod anthropic;
 pub mod api;
 pub mod chats;
@@ -63,6 +64,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(app_state)
+        .manage(Arc::new(agents::AgentHub::load()))
         .setup(move |app| {
             // Attach AppHandle to AppState for live Tauri event emission, then spawn background tasks
             let handle = app.handle().clone();
@@ -268,6 +270,15 @@ pub fn run() {
             commands::stop_machine,
             commands::probe_machine_load,
             commands::get_usage_history,
+            agents::agent_list_providers,
+            agents::agent_save_provider,
+            agents::agent_remove_provider,
+            agents::agent_list_runs,
+            agents::agent_get_run,
+            agents::agent_start_run,
+            agents::agent_send,
+            agents::agent_stop_run,
+            agents::agent_delete_run,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Colab Dashboard Tauri application")

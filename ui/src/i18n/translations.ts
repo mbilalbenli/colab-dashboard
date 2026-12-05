@@ -14,6 +14,7 @@ export interface Translations {
     logs: string;
     settings: string;
     machines: string;
+    agents: string;
   };
   machines: {
     title: string;
@@ -444,6 +445,7 @@ export const translations: Record<Language, Translations> = {
       logs: 'Günlükler',
       settings: 'Ayarlar',
       machines: 'Makineler & Kredi',
+      agents: "Agent'lar",
     },
     machines: {
       title: 'Makineler & Kredi',
@@ -921,6 +923,7 @@ export const translations: Record<Language, Translations> = {
       logs: 'Logs',
       settings: 'Settings',
       machines: 'Machines & Credits',
+      agents: 'Agents',
     },
     machines: {
       title: 'Machines & Credits',

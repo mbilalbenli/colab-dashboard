@@ -277,7 +277,7 @@ export const McpPage: React.FC<McpPageProps> = ({
               onClick={() => connInfo && void copyText('http', connInfo.http_url)}
             >
               <span>{connInfo?.http_url ?? `http://127.0.0.1:${mcpPort}/mcp`}</span>
-              {copiedId === 'http' ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
+              {copiedId === 'http' ? <Check size={12} color="var(--success-text)" /> : <Copy size={12} />}
             </button>
           </div>
 
@@ -290,7 +290,7 @@ export const McpPage: React.FC<McpPageProps> = ({
               onClick={() => void copyText('stdio', stdioCmd)}
             >
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{stdioCmd}</span>
-              {copiedId === 'stdio' ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
+              {copiedId === 'stdio' ? <Check size={12} color="var(--success-text)" /> : <Copy size={12} />}
             </button>
           </div>
         </div>
@@ -457,7 +457,7 @@ export const McpPage: React.FC<McpPageProps> = ({
                               }
                             >
                               {copiedId === `replay-${rec.id}` ? (
-                                <Check size={12} color="#10b981" />
+                                <Check size={12} color="var(--success-text)" />
                               ) : (
                                 <Copy size={12} />
                               )}

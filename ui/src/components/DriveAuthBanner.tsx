@@ -52,7 +52,7 @@ export const DriveAuthBanner: React.FC<DriveAuthBannerProps> = ({
       data-testid="global-drive-auth-banner"
     >
       <div className="global-drive-banner-head">
-        <HardDrive size={15} color="#7dd3fc" />
+        <HardDrive size={15} color="var(--text-secondary)" />
         <strong>{t.drive.authRequiredTitle}</strong>
       </div>
       <p className="drive-auth-prompt">{t.drive.authRequiredBody}</p>
@@ -75,7 +75,7 @@ export const DriveAuthBanner: React.FC<DriveAuthBannerProps> = ({
           {t.drive.openUrl}
         </a>
         <button type="button" className="btn btn-sm" onClick={handleCopy}>
-          {copied ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+          {copied ? <Check size={13} color="var(--success-text)" /> : <Copy size={13} />}
           {copied ? t.drive.copiedUrl : t.drive.copyUrl}
         </button>
         <button

@@ -40,7 +40,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
     <section className="console-card">
       <div className="console-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Terminal size={15} color="#818cf8" />
+          <Terminal size={15} color="var(--accent-text)" />
           <strong style={{ fontSize: 13 }}>{t.dashboard.logsTitle}</strong>
           <span
             style={{

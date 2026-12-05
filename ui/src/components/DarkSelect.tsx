@@ -145,7 +145,7 @@ export const DarkSelect: React.FC<DarkSelectProps> = ({
                 <span className="dark-select-option-label">{opt.label}</span>
                 <span className="dark-select-option-right">
                   {opt.badge && <span className="dark-select-badge">{opt.badge}</span>}
-                  {isSelected && <Check size={13} color="#818cf8" />}
+                  {isSelected && <Check size={13} color="var(--accent-text)" />}
                 </span>
               </button>
             );

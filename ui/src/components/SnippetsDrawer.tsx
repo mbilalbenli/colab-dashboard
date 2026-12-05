@@ -190,7 +190,7 @@ print(msg.content[0].text)`,
       <div className="drawer-panel" data-testid="snippets-drawer" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Code2 size={18} color="#818cf8" />
+            <Code2 size={18} color="var(--accent-text)" />
             {t.snippets.title}
           </h3>
           <button type="button" className="btn btn-ghost btn-icon" onClick={onClose}>
@@ -246,7 +246,7 @@ print(msg.content[0].text)`,
                 onClick={() => copyText(`${tab}-first`, active.first.code)}
               >
                 {copiedId === `${tab}-first` ? (
-                  <Check size={12} color="#10b981" />
+                  <Check size={12} color="var(--success-text)" />
                 ) : (
                   <Copy size={12} />
                 )}
@@ -265,7 +265,7 @@ print(msg.content[0].text)`,
                 onClick={() => copyText(`${tab}-second`, active.second.code)}
               >
                 {copiedId === `${tab}-second` ? (
-                  <Check size={12} color="#10b981" />
+                  <Check size={12} color="var(--success-text)" />
                 ) : (
                   <Copy size={12} />
                 )}

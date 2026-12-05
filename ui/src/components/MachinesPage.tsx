@@ -35,7 +35,7 @@ import {
 const LIST_INTERVAL_MS = 30_000;
 const LOAD_INTERVAL_MS = 20_000;
 const HISTORY_INTERVAL_MS = 60_000;
-const SERIES_COLOR = '#818cf8';
+const SERIES_COLOR = 'var(--accent)';
 
 interface MachinesPageProps {
   t: Translations;

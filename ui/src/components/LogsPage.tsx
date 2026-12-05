@@ -188,13 +188,13 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
               flexWrap: 'wrap',
             }}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#34d399' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--success-text)' }}>
               <Check size={13} />
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>{exportFeedback}</span>
             </span>
             {lastRedacted !== null && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#94a3b8' }}>
-                <ShieldCheck size={13} color="#10b981" />
+                <ShieldCheck size={13} color="var(--success-text)" />
                 {lastRedacted} {t.logsPage.redactedCount}
               </span>
             )}
