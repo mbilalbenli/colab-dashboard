@@ -911,6 +911,86 @@ pub fn resolve_ssh_identity() -> Option<PathBuf> {
     resolve_ssh_identity_in(&ssh_dir)
 }
 
+/// Directory holding the app-managed SSH key used when the user has no
+/// `~/.ssh/id_ed25519` / `id_ecdsa` (google-colab-cli refuses to connect without one).
+pub fn app_ssh_dir() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("colab-dashboard").join("ssh"))
+}
+
+/// Returns an SSH private key for `colab ssh`: the user's own key when present,
+/// otherwise an app-managed ed25519 key (generated once with `ssh-keygen`).
+/// The user's `~/.ssh` is never modified.
+pub fn ensure_ssh_identity() -> Result<PathBuf, String> {
+    if let Some(own) = resolve_ssh_identity() {
+        return Ok(own);
+    }
+    let dir = app_ssh_dir().ok_or("could not resolve the config directory")?;
+    ensure_app_ssh_identity_in(&dir, "ssh-keygen")
+}
+
+pub(crate) fn ensure_app_ssh_identity_in(dir: &std::path::Path, keygen: &str) -> Result<PathBuf, String> {
+    let key = dir.join("id_ed25519");
+    let pubkey = dir.join("id_ed25519.pub");
+    if key.is_file() && pubkey.is_file() {
+        return Ok(key);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    // A half-written pair from an interrupted run would make ssh-keygen prompt.
+    let _ = std::fs::remove_file(&key);
+    let _ = std::fs::remove_file(&pubkey);
+    let out = std::process::Command::new(keygen)
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "colab-dashboard", "-f"])
+        .arg(&key)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| {
+            format!(
+                "No SSH key found in ~/.ssh and `{keygen}` could not run ({e}). \
+                 Install OpenSSH or run `ssh-keygen -t ed25519` once."
+            )
+        })?;
+    if !out.status.success() || !key.is_file() {
+        return Err(format!(
+            "`{keygen}` failed to create an SSH key: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(key)
+}
+
+/// Inserts `--identity <key>` right after a leading `ssh` subcommand.
+pub(crate) fn with_ssh_identity(args: &[String], identity: Option<&str>) -> Vec<String> {
+    match (args.first().map(String::as_str), identity) {
+        (Some("ssh"), Some(key)) if !args.iter().any(|a| a == "--identity" || a == "-i") => {
+            let mut out = Vec::with_capacity(args.len() + 2);
+            out.push(args[0].clone());
+            out.push("--identity".to_string());
+            out.push(key.to_string());
+            out.extend(args[1..].iter().cloned());
+            out
+        }
+        _ => args.to_vec(),
+    }
+}
+
+impl ColabInvoker {
+    /// `--identity` value for `colab ssh`, or `None` (colab-cli then reports its own error).
+    pub fn ssh_identity_arg(&self) -> Option<String> {
+        match ensure_ssh_identity() {
+            Ok(key) => Some(self.format_local_path(&key)),
+            Err(e) => {
+                tracing::warn!("{e}");
+                None
+            }
+        }
+    }
+}
+
 pub(crate) fn resolve_ssh_identity_in(ssh_dir: &std::path::Path) -> Option<PathBuf> {
     for name in ["id_ed25519", "id_ecdsa"] {
         let candidate = ssh_dir.join(name);
@@ -1129,9 +1209,12 @@ async fn run_colab_capture_inner_with_auth_and_pgids(
 
     let mut cmd = invoker.build_command();
     configure_detached_session(&mut cmd);
-    apply_non_interactive_ssh_env(&mut cmd, args.first().copied() == Some("ssh"));
+    let is_ssh = args.first().copied() == Some("ssh");
+    apply_non_interactive_ssh_env(&mut cmd, is_ssh);
     invoker.apply_auth_to_command(&mut cmd, auth);
-    cmd.args(args)
+    let owned_args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let identity = if is_ssh { invoker.ssh_identity_arg() } else { None };
+    cmd.args(with_ssh_identity(&owned_args, identity.as_deref()))
         .stdin(if stdin_data.is_some() {
             Stdio::piped()
         } else {
@@ -1322,8 +1405,13 @@ async fn run_colab_streaming_inner(
         cmd.env("COLAB_CLI_ASSIGN_RETRIES", "2");
         cmd.env("COLAB_CLI_RETRY_BACKOFF", "8");
     }
+    let identity = if args.first().map(String::as_str) == Some("ssh") {
+        invoker.ssh_identity_arg()
+    } else {
+        None
+    };
     let mut child = cmd
-        .args(args)
+        .args(with_ssh_identity(args, identity.as_deref()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -4805,7 +4893,12 @@ async fn spawn_tunnel(
 ) -> Result<Arc<Mutex<Vec<String>>>, String> {
     kill_tunnel(state, service).await;
     let auth = state.active_account_context().await;
-    let proxy_cmd = invoker.proxy_command_for_session_with_auth(session_name, auth.as_ref());
+    let tunnel_identity = ensure_ssh_identity().ok();
+    let mut proxy_cmd = invoker.proxy_command_for_session_with_auth(session_name, auth.as_ref());
+    if let Some(key) = &tunnel_identity {
+        let quoted = quote_cli_arg(&invoker.format_local_path(key));
+        proxy_cmd = proxy_cmd.replacen(" ssh --proxy-mode", &format!(" ssh --identity {quoted} --proxy-mode"), 1);
+    }
 
     state
         .push_log(
@@ -4844,7 +4937,7 @@ async fn spawn_tunnel(
         .arg("-o")
         .arg(format!("ProxyCommand={proxy_cmd}"));
 
-    if let Some(identity) = resolve_ssh_identity() {
+    if let Some(identity) = tunnel_identity {
         ssh_cmd
             .arg("-i")
             .arg(identity)
@@ -5411,6 +5504,43 @@ colabdash-qwen_vl A100 Running
         assert!(pid > 0);
         let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn with_ssh_identity_inserts_after_ssh_only() {
+        let args: Vec<String> = ["ssh", "-s", "sess", "--", "true"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            with_ssh_identity(&args, Some("/k/id_ed25519")),
+            vec!["ssh", "--identity", "/k/id_ed25519", "-s", "sess", "--", "true"]
+        );
+        assert_eq!(with_ssh_identity(&args, None), args);
+        let exec: Vec<String> = ["exec", "-s", "sess"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(with_ssh_identity(&exec, Some("/k")), exec);
+        let already: Vec<String> = ["ssh", "--identity", "/x", "-s", "s"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(with_ssh_identity(&already, Some("/k")), already);
+    }
+
+    #[test]
+    fn ensure_app_ssh_identity_generates_once() {
+        if std::process::Command::new("ssh-keygen").arg("-?").output().is_err() {
+            return; // OpenSSH not installed on this machine
+        }
+        let dir = std::env::temp_dir().join(format!("colab-appkey-{}", uuid::Uuid::new_v4()));
+        let key = ensure_app_ssh_identity_in(&dir, "ssh-keygen").unwrap();
+        assert!(key.is_file());
+        assert!(dir.join("id_ed25519.pub").is_file());
+        let first = std::fs::read(&key).unwrap();
+        let again = ensure_app_ssh_identity_in(&dir, "ssh-keygen").unwrap();
+        assert_eq!(std::fs::read(again).unwrap(), first, "existing key must be reused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_app_ssh_identity_reports_missing_keygen() {
+        let dir = std::env::temp_dir().join(format!("colab-appkey-{}", uuid::Uuid::new_v4()));
+        let err = ensure_app_ssh_identity_in(&dir, "/definitely/missing/ssh-keygen").unwrap_err();
+        assert!(err.contains("ssh-keygen"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
