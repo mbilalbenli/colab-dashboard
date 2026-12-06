@@ -282,6 +282,21 @@ export const App: React.FC = () => {
 
     let unsub: (() => void) | null = null;
     void subscribeToBackendEvents({
+      onNavigateTab: (tab) => {
+        if (
+          tab === 'dashboard' ||
+          tab === 'chat' ||
+          tab === 'flux' ||
+          tab === 'tts' ||
+          tab === 'machines' ||
+          tab === 'router' ||
+          tab === 'mcp' ||
+          tab === 'logs' ||
+          tab === 'settings'
+        ) {
+          setView(tab);
+        }
+      },
       onServiceStateChanged: (runtime) => {
         setState((prev) =>
           prev

@@ -1498,6 +1498,7 @@ export interface BackendEventHandlers {
   onMachinesUpdated?: (machines: MachineInfo[]) => void;
   onUpdateAvailable?: (info: import('../types/api').UpdateCheckResult) => void;
   onUpdateProgress?: (progress: import('../types/api').UpdateProgressEvent) => void;
+  onNavigateTab?: (tab: string) => void;
 }
 
 export async function subscribeToBackendEvents(
@@ -1560,6 +1561,13 @@ export async function subscribeToBackendEvents(
     unlisteners.push(
       await listen<import('../types/api').UpdateCheckResult>('update-available', (ev) => {
         handlers.onUpdateAvailable?.(ev.payload);
+      })
+    );
+  }
+  if (handlers.onNavigateTab) {
+    unlisteners.push(
+      await listen<string>('navigate-tab', (ev) => {
+        handlers.onNavigateTab?.(ev.payload);
       })
     );
   }
@@ -1887,11 +1895,11 @@ export async function clearPersistentDrive(): Promise<DriveConnectionState> {
 export async function checkForUpdates(): Promise<import('../types/api').UpdateCheckResult> {
   if (!isTauriEnv()) {
     return {
-      current_version: '0.2.2',
-      latest_version: '0.2.2',
+      current_version: '0.2.3',
+      latest_version: '0.2.3',
       update_available: false,
       no_releases_yet: false,
-      release_name: 'v0.2.2',
+      release_name: 'v0.2.3',
       release_notes: 'Browser preview mode.',
       release_url: 'https://github.com/mbilalbenli/colab-dashboard/releases',
       published_at: new Date().toISOString(),
@@ -1923,4 +1931,14 @@ export async function installUpdate(): Promise<import('../types/api').UpdateInst
     };
   }
   return invoke<import('../types/api').UpdateInstallResult>('install_update');
+}
+
+export async function openMainDashboard(tab?: string): Promise<void> {
+  if (!isTauriEnv()) {
+    if (tab) {
+      window.location.hash = '';
+    }
+    return;
+  }
+  await invoke<void>('open_main_dashboard', { tab: tab ?? null });
 }

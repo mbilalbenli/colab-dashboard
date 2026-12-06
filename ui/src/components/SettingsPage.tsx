@@ -1470,7 +1470,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <span className="meta-tag">
-              {t.updates.currentVersion}: v{effectiveUpdateInfo?.current_version ?? '0.2.2'}
+              {t.updates.currentVersion}: v{effectiveUpdateInfo?.current_version ?? '0.2.3'}
             </span>
             {effectiveUpdateInfo?.install_mode && (
               <span className="meta-tag">

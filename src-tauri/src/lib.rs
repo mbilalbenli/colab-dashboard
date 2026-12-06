@@ -11,6 +11,7 @@ pub mod machines;
 pub mod mcp;
 pub mod notifications;
 pub mod state;
+pub mod tray;
 pub mod updater;
 pub mod usage_history;
 pub mod watchdog;
@@ -18,13 +19,12 @@ pub mod watchdog;
 use crate::config::AppConfig;
 use crate::state::AppState;
 use std::sync::{Arc, OnceLock};
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 
 static EXIT_CLEANUP_STATE: OnceLock<Arc<AppState>> = OnceLock::new();
-const TRAY_ICON_ID: &str = "colab-dashboard-tray";
 const APP_ICON_PNG_512: &[u8] = include_bytes!("../icons/icon.png");
+const APP_ICON_PNG_256: &[u8] = include_bytes!("../icons/128x128@2x.png");
 const APP_ICON_PNG_128: &[u8] = include_bytes!("../icons/128x128.png");
 const APP_ICON_PNG_32: &[u8] = include_bytes!("../icons/32x32.png");
 
@@ -36,23 +36,34 @@ fn ensure_linux_desktop_integration() {
     let Some(data_dir) = dirs::data_dir() else {
         return;
     };
+    let mut changed = false;
+    let hicolor_dir = data_dir.join("icons").join("hicolor");
     let icon_targets: &[(&str, &[u8])] = &[
         ("512x512", APP_ICON_PNG_512),
+        ("256x256", APP_ICON_PNG_256),
         ("128x128", APP_ICON_PNG_128),
         ("32x32", APP_ICON_PNG_32),
     ];
     for (size, bytes) in icon_targets {
-        let dir = data_dir.join("icons").join("hicolor").join(size).join("apps");
+        let dir = hicolor_dir.join(size).join("apps");
         if std::fs::create_dir_all(&dir).is_ok() {
-            let path = dir.join("colab-dashboard.png");
-            let needs_write = std::fs::read(&path)
-                .map(|existing| existing != *bytes)
-                .unwrap_or(true);
-            if needs_write {
-                let _ = std::fs::write(&path, bytes);
+            for filename in ["colab-dashboard.png", "io.github.colab-dashboard.png"] {
+                let path = dir.join(filename);
+                let needs_write = std::fs::read(&path)
+                    .map(|existing| existing != *bytes)
+                    .unwrap_or(true);
+                if needs_write && std::fs::write(&path, bytes).is_ok() {
+                    changed = true;
+                }
             }
         }
     }
+
+    let icon_512_path = hicolor_dir
+        .join("512x512")
+        .join("apps")
+        .join("colab-dashboard.png");
+    let icon_value = icon_512_path.to_string_lossy().to_string();
 
     let exec_cmd = std::env::var("APPIMAGE")
         .ok()
@@ -67,21 +78,63 @@ fn ensure_linux_desktop_integration() {
     let apps_dir = data_dir.join("applications");
     if std::fs::create_dir_all(&apps_dir).is_ok() {
         let primary_desktop = format!(
-            "[Desktop Entry]\nType=Application\nName=Colab Dashboard\nComment=GPU AI orchestrator for Google Colab\nExec=\"{exec_cmd}\"\nIcon=colab-dashboard\nTerminal=false\nCategories=Development;Utility;\nStartupWMClass=colab-dashboard\n"
+            "[Desktop Entry]\nType=Application\nName=Colab Dashboard\nComment=GPU AI orchestrator for Google Colab\nExec=\"{exec_cmd}\"\nIcon={icon_value}\nTerminal=false\nCategories=Development;Utility;\nStartupWMClass=colab-dashboard\n"
         );
         let primary_path = apps_dir.join("colab-dashboard.desktop");
-        if std::fs::read_to_string(&primary_path).ok().as_deref() != Some(&primary_desktop) {
-            let _ = std::fs::write(&primary_path, primary_desktop);
+        if std::fs::read_to_string(&primary_path).ok().as_deref() != Some(&primary_desktop)
+            && std::fs::write(&primary_path, primary_desktop).is_ok()
+        {
+            changed = true;
         }
 
         // Hidden Wayland app_id alias for Tauri bundle identifier matching
         let alias_desktop = format!(
-            "[Desktop Entry]\nType=Application\nName=Colab Dashboard\nExec=\"{exec_cmd}\"\nIcon=colab-dashboard\nTerminal=false\nNoDisplay=true\nStartupWMClass=io.github.colab-dashboard\n"
+            "[Desktop Entry]\nType=Application\nName=Colab Dashboard\nExec=\"{exec_cmd}\"\nIcon={icon_value}\nTerminal=false\nNoDisplay=true\nStartupWMClass=io.github.colab-dashboard\n"
         );
         let alias_path = apps_dir.join("io.github.colab-dashboard.desktop");
-        if std::fs::read_to_string(&alias_path).ok().as_deref() != Some(&alias_desktop) {
-            let _ = std::fs::write(&alias_path, alias_desktop);
+        if std::fs::read_to_string(&alias_path).ok().as_deref() != Some(&alias_desktop)
+            && std::fs::write(&alias_path, alias_desktop).is_ok()
+        {
+            changed = true;
         }
+    }
+
+    if changed {
+        let _ = std::process::Command::new("gtk-update-icon-cache")
+            .args(["-f", "-t"])
+            .arg(&hicolor_dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let _ = std::process::Command::new("update-desktop-database")
+            .arg(&apps_dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let sycoca_ok = std::process::Command::new("kbuildsycoca6")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !sycoca_ok {
+            let _ = std::process::Command::new("kbuildsycoca5")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[tauri::command]
+fn open_main_dashboard(app: tauri::AppHandle, tab: Option<String>) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+    if let Some(target_tab) = tab {
+        let _ = app.emit_to("main", "navigate-tab", target_tab);
     }
 }
 
@@ -295,85 +348,89 @@ pub fn run() {
                 });
             });
 
-            // Build System Tray menu: Show Window, Kill All VMs, Quit
-            let show_item = MenuItemBuilder::with_id("show", "Show Window").build(app)?;
-            let kill_item = MenuItemBuilder::with_id("kill_all", "Kill All VMs").build(app)?;
-            let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
-
-            let tray_menu = MenuBuilder::new(app)
-                .item(&show_item)
-                .item(&kill_item)
-                .separator()
-                .item(&quit_item)
-                .build()?;
+            // Build System Tray menu with live active machine count & resource summary
+            let initial_summary = tray::TraySummary {
+                active_count: 0,
+                balance_cu: None,
+                burn_rate_per_hour: None,
+                machines: Vec::new(),
+            };
+            let tray_menu = tray::build_tray_menu(app.handle(), &initial_summary)?;
 
             let tray_state = Arc::clone(&state_for_setup);
-            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
+            let mut tray_builder = TrayIconBuilder::with_id(tray::TRAY_ICON_ID)
                 .menu(&tray_menu)
-                .tooltip("Colab Dashboard")
+                .title("0")
+                .tooltip(tray::format_tooltip(&initial_summary))
                 .on_menu_event(move |app_handle, event| match event.id().as_ref() {
-                    "show" => {
+                    tray::MENU_ID_DETAILS => {
+                        tray::open_or_focus_detail_window(app_handle);
+                    }
+                    tray::MENU_ID_SHOW => {
                         if let Some(win) = app_handle.get_webview_window("main") {
                             let _ = win.show();
                             let _ = win.unminimize();
                             let _ = win.set_focus();
                         }
                     }
-                    "kill_all" => {
+                    tray::MENU_ID_KILL_ALL => {
                         let st = Arc::clone(&tray_state);
                         tauri::async_runtime::spawn(async move {
                             let _ = colab::kill_all_vms(&st).await;
                         });
                     }
-                    "quit" => {
+                    tray::MENU_ID_QUIT => {
                         app_handle.exit(0);
                     }
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, event| {
+                .on_tray_icon_event(|tray_icon, event| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
                     } = event
                     {
-                        let app_handle = tray.app_handle();
-                        if let Some(win) = app_handle.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.unminimize();
-                            let _ = win.set_focus();
-                        }
+                        tray::open_or_focus_detail_window(tray_icon.app_handle());
                     }
                 });
 
-            let embedded_icon = tauri::image::Image::from_bytes(APP_ICON_PNG_512)
+            let window_icon = tauri::image::Image::from_bytes(APP_ICON_PNG_512)
                 .ok()
                 .or_else(|| app.default_window_icon().cloned());
-
-            if let Some(ref icon) = embedded_icon {
+            if let Some(ref icon) = window_icon {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.set_icon(icon.clone());
                 }
-                tray_builder = tray_builder.icon(icon.clone());
+            }
+
+            let badged_tray_icon = tray::render_badged_tray_icon(APP_ICON_PNG_128, 0)
+                .or(window_icon);
+            if let Some(icon) = badged_tray_icon {
+                tray_builder = tray_builder.icon(icon);
             }
 
             let _tray = tray_builder.build(app)?;
+            tray::spawn_tray_sync_loop(app.handle().clone(), Arc::clone(&state_for_setup));
             Ok(())
         })
         .on_window_event(move |window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let close_to_tray = state_for_window
-                    .config
-                    .try_read()
-                    .map(|c| c.close_to_tray)
-                    .unwrap_or(true);
-                if close_to_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
+                if window.label() == "main" {
+                    let close_to_tray = state_for_window
+                        .config
+                        .try_read()
+                        .map(|c| c.close_to_tray)
+                        .unwrap_or(true);
+                    if close_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            open_main_dashboard,
             commands::get_dashboard_state,
             commands::get_config,
             commands::save_config,
@@ -433,7 +490,7 @@ pub fn run() {
         .expect("error while building Colab Dashboard Tauri application")
         .run(move |app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                let _ = app_handle.remove_tray_by_id(TRAY_ICON_ID);
+                let _ = app_handle.remove_tray_by_id(tray::TRAY_ICON_ID);
                 state_for_exit.kill_all_child_groups_sync();
                 #[cfg(unix)]
                 {
