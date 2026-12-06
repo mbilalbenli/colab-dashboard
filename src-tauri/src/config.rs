@@ -190,7 +190,7 @@ fn default_language() -> String {
 }
 
 fn default_provision_retry_rounds() -> u32 {
-    12
+    0
 }
 
 fn default_provision_retry_cooldown_secs() -> u64 {

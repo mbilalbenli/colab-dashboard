@@ -1316,9 +1316,11 @@ async fn run_colab_streaming_inner(
     );
     invoker.apply_auth_to_command(&mut cmd, auth.as_ref());
     if args.first().map(String::as_str) == Some("new") {
-        // Fail fast on HTTP 503/412 instead of stalling ~3 minutes in colab-cli's default
-        // retry loop so our cancellable multi-GPU fallback & polling loop can switch GPUs in seconds.
-        cmd.env("COLAB_CLI_ASSIGN_RETRIES", "0");
+        // Keep colab-cli's same-nbh retry & reconciliation (2 retries = 3 attempts at 0s/+8s/+16s)
+        // which significantly improves GPU catch rate on HTTP 503 and reconciles uncertain POSTs,
+        // while staying bounded and immediately cancellable via cancel_rx.
+        cmd.env("COLAB_CLI_ASSIGN_RETRIES", "2");
+        cmd.env("COLAB_CLI_RETRY_BACKOFF", "8");
     }
     let mut child = cmd
         .args(args)
@@ -1902,7 +1904,7 @@ fn build_worker_inner_command(
 }
 
 const PROVISION_INTER_GPU_COOLDOWN_SECS: u64 = 3;
-const PROVISION_ATTEMPT_TIMEOUT_SECS: u64 = 90;
+const PROVISION_ATTEMPT_TIMEOUT_SECS: u64 = 300;
 
 fn parse_eligible_gpus_from_usage_raw(raw: &str) -> Option<Vec<GpuType>> {
     let parsed: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
@@ -2892,6 +2894,28 @@ async fn start_service_inner(
                     Err(err) => {
                         if err.contains("cancelled by user") {
                             return Err(err);
+                        }
+                        // Like halisaha's acquire-gpu.sh, verify `colab sessions` after a failed/timed-out
+                        // `colab new`: Google Colab occasionally assigns the VM right as the CLI times out.
+                        if let Ok(after_sessions) = list_sessions_with_auth_and_pgids(
+                            auth.as_ref(),
+                            Some(Arc::clone(&state.child_pgids)),
+                        )
+                        .await
+                        {
+                            if after_sessions.iter().any(|s| s.name == session_name) {
+                                state
+                                    .push_log(
+                                        Some(service),
+                                        LogLevel::Info,
+                                        format!(
+                                            "Session `{session_name}` appeared in `colab sessions` after CLI error/timeout; adopting provisioned VM."
+                                        ),
+                                    )
+                                    .await;
+                                provisioned = true;
+                                break 'poll_rounds;
+                            }
                         }
                         let err_kind = classify_assign_error(&err, *attempt_hm, balance_cu);
                         last_err = err.clone();
