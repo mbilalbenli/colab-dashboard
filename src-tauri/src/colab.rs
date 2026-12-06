@@ -28,6 +28,12 @@ pub const DEFAULT_EXEC_LAUNCH_TIMEOUT_SECS: u64 = 30;
 const MAX_SSH_LAUNCH_ATTEMPTS: usize = 2;
 const MAX_TUNNEL_SPAWN_ATTEMPTS: usize = 3;
 
+/// Consecutive tunnel spawns without a healthy response are capped; the counter is
+/// reset to 1 after every successful health check.
+fn tunnel_respawn_allowed(attempts: usize) -> bool {
+    attempts < MAX_TUNNEL_SPAWN_ATTEMPTS
+}
+
 pub fn ssh_launch_timeout_secs() -> u64 {
     crate::state::parse_positive_u64_env(
         std::env::var("COLAB_SSH_LAUNCH_TIMEOUT_SECS").ok().as_deref(),
@@ -3308,7 +3314,9 @@ async fn start_service_inner(
         };
         if let Some(exit_status) = exited_status {
             let tail = ssh_stderr_tail.lock().await.join(" | ");
-            if !seen_health_endpoint && tunnel_attempts < MAX_TUNNEL_SPAWN_ATTEMPTS {
+            // The Colab proxy websocket can drop at any time (also mid model load, after
+            // health was already seen). Reconnect instead of failing a worker that is fine.
+            if tunnel_respawn_allowed(tunnel_attempts) {
                 tunnel_attempts += 1;
                 state
                     .push_log(
@@ -3353,6 +3361,8 @@ async fn start_service_inner(
         {
             Ok(resp) if resp.status().is_success() => {
                 seen_health_endpoint = true;
+                // A working tunnel earns a fresh reconnect budget.
+                tunnel_attempts = 1;
                 let body_text = resp.text().await.unwrap_or_default();
                 if let Ok(health) = serde_json::from_str::<WorkerHealthResponse>(&body_text) {
                     match evaluate_worker_health(&health) {
@@ -5411,6 +5421,13 @@ colabdash-qwen_vl A100 Running
         assert!(pid > 0);
         let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn tunnel_respawn_budget() {
+        assert!(tunnel_respawn_allowed(1));
+        assert!(tunnel_respawn_allowed(MAX_TUNNEL_SPAWN_ATTEMPTS - 1));
+        assert!(!tunnel_respawn_allowed(MAX_TUNNEL_SPAWN_ATTEMPTS));
     }
 
     #[test]
