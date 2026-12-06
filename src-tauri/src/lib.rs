@@ -11,6 +11,7 @@ pub mod machines;
 pub mod mcp;
 pub mod notifications;
 pub mod state;
+pub mod updater;
 pub mod usage_history;
 pub mod watchdog;
 
@@ -22,14 +23,62 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Manager, WindowEvent};
 
 static EXIT_CLEANUP_STATE: OnceLock<Arc<AppState>> = OnceLock::new();
+const TRAY_ICON_ID: &str = "colab-dashboard-tray";
+
+#[cfg(unix)]
+fn single_instance_socket_path() -> std::path::PathBuf {
+    let base = dirs::runtime_dir()
+        .or_else(dirs::cache_dir)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("colab-dashboard.instance.sock")
+}
+
+/// Ensures only one desktop instance runs at a time (preventing duplicate system tray icons).
+/// If another instance is already running, asks it to show/focus its window and returns `None`.
+#[cfg(unix)]
+fn acquire_single_instance() -> Option<std::os::unix::net::UnixListener> {
+    use std::io::Write;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let sock_path = single_instance_socket_path();
+    if let Ok(mut stream) = UnixStream::connect(&sock_path) {
+        let _ = stream.write_all(b"SHOW\n");
+        let _ = stream.flush();
+        return None;
+    }
+    let _ = std::fs::remove_file(&sock_path);
+    if let Some(parent) = sock_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match UnixListener::bind(&sock_path) {
+        Ok(listener) => {
+            let _ = listener.set_nonblocking(true);
+            Some(listener)
+        }
+        Err(_) => None,
+    }
+}
 
 extern "C" fn atexit_kill_child_groups() {
     if let Some(state) = EXIT_CLEANUP_STATE.get() {
         state.kill_all_child_groups_sync();
     }
+    #[cfg(unix)]
+    {
+        let _ = std::fs::remove_file(single_instance_socket_path());
+    }
 }
 
 pub fn run() {
+    #[cfg(unix)]
+    let single_instance_listener = match acquire_single_instance() {
+        Some(listener) => Some(listener),
+        None => {
+            // Another instance is already running and has been signaled to focus its window.
+            return;
+        }
+    };
+
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -66,6 +115,26 @@ pub fn run() {
         .setup(move |app| {
             // Attach AppHandle to AppState for live Tauri event emission, then spawn background tasks
             let handle = app.handle().clone();
+
+            #[cfg(unix)]
+            if let Some(std_listener) = single_instance_listener {
+                let focus_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(listener) = tokio::net::UnixListener::from_std(std_listener) {
+                        while let Ok((mut stream, _)) = listener.accept().await {
+                            use tokio::io::AsyncReadExt;
+                            let mut buf = [0u8; 32];
+                            let _ = stream.read(&mut buf).await;
+                            if let Some(win) = focus_handle.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.unminimize();
+                                let _ = win.set_focus();
+                            }
+                        }
+                    }
+                });
+            }
+
             let init_state = Arc::clone(&state_for_setup);
             tauri::async_runtime::spawn(async move {
                 #[cfg(unix)]
@@ -143,6 +212,24 @@ pub fn run() {
                             .await;
                     }
                 });
+
+                // Background GitHub Releases update check on startup (when enabled in config)
+                let startup_update_state = Arc::clone(&init_state);
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    let auto_check = startup_update_state.config.read().await.auto_check_updates;
+                    if auto_check {
+                        if let Err(e) = updater::check_for_updates(&startup_update_state).await {
+                            startup_update_state
+                                .push_log(
+                                    None,
+                                    state::LogLevel::Debug,
+                                    format!("Startup update check skipped: {e}"),
+                                )
+                                .await;
+                        }
+                    }
+                });
             });
 
             // Build System Tray menu: Show Window, Kill All VMs, Quit
@@ -158,7 +245,7 @@ pub fn run() {
                 .build()?;
 
             let tray_state = Arc::clone(&state_for_setup);
-            let mut tray_builder = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
                 .menu(&tray_menu)
                 .tooltip("Colab Dashboard")
                 .on_menu_event(move |app_handle, event| match event.id().as_ref() {
@@ -268,12 +355,20 @@ pub fn run() {
             commands::stop_machine,
             commands::probe_machine_load,
             commands::get_usage_history,
+            commands::check_for_updates,
+            commands::get_cached_update_status,
+            commands::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Colab Dashboard Tauri application")
-        .run(move |_app_handle, event| {
+        .run(move |app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                let _ = app_handle.remove_tray_by_id(TRAY_ICON_ID);
                 state_for_exit.kill_all_child_groups_sync();
+                #[cfg(unix)]
+                {
+                    let _ = std::fs::remove_file(single_instance_socket_path());
+                }
             }
         });
 }

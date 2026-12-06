@@ -64,7 +64,7 @@ impl fmt::Display for ServiceId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GpuType {
     T4,
     L4,
@@ -94,8 +94,11 @@ impl GpuType {
         }
     }
 
+    /// Only T4 and A100 expose distinct Standard vs High-RAM shapes on Colab's
+    /// `/tun/m/assign` endpoint; L4, H100, and G4 are single-shape accelerators
+    /// where `shape=hm` causes HTTP 400 Bad Request.
     pub fn supports_high_mem(&self) -> bool {
-        !matches!(self, GpuType::L4)
+        matches!(self, GpuType::T4 | GpuType::A100)
     }
 
     pub fn from_str_loose(s: &str) -> Option<Self> {
@@ -287,6 +290,8 @@ pub struct AppConfig {
     pub notifications_enabled: bool,
     #[serde(default = "default_true")]
     pub notification_sound: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
     #[serde(default = "default_provision_retry_rounds")]
     pub provision_retry_rounds: u32,
     #[serde(default = "default_provision_retry_cooldown_secs")]
@@ -336,6 +341,7 @@ impl Default for AppConfig {
             close_to_tray: true,
             notifications_enabled: true,
             notification_sound: true,
+            auto_check_updates: true,
             provision_retry_rounds: default_provision_retry_rounds(),
             provision_retry_cooldown_secs: default_provision_retry_cooldown_secs(),
             hf_token: None,
@@ -385,9 +391,21 @@ impl AppConfig {
     /// Ensures all 3 core services exist, trims optional keys, and normalizes defaults.
     pub fn normalize(&mut self) {
         for svc in ServiceId::all() {
-            self.services
+            let entry = self
+                .services
                 .entry(svc)
                 .or_insert_with(|| ServiceConfig::default_for(svc));
+            if !entry.gpu.supports_high_mem() {
+                entry.high_mem = false;
+            }
+            let primary = entry.gpu;
+            let mut deduped = Vec::with_capacity(entry.retry_gpus.len());
+            for g in &entry.retry_gpus {
+                if *g != primary && !deduped.contains(g) {
+                    deduped.push(*g);
+                }
+            }
+            entry.retry_gpus = deduped;
         }
         self.api_key = self
             .api_key

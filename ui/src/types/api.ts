@@ -94,6 +94,7 @@ export interface AppConfig {
   close_to_tray: boolean;
   notifications_enabled?: boolean;
   notification_sound?: boolean;
+  auto_check_updates?: boolean;
   provision_retry_rounds?: number;
   provision_retry_cooldown_secs?: number;
   hf_token: string | null;
@@ -387,4 +388,36 @@ export interface UsageHistoryReport {
   avg_spent_per_hour: number | null;
   hours_until_empty: number | null;
   tracking_since: string | null;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  no_releases_yet: boolean;
+  release_name: string | null;
+  release_notes: string | null;
+  release_url: string | null;
+  published_at: string | null;
+  asset_name: string | null;
+  asset_url: string | null;
+  asset_size_bytes: number | null;
+  install_mode: string;
+  checked_at: string;
+}
+
+export interface UpdateProgressEvent {
+  stage: string;
+  percent: number | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  message: string;
+}
+
+export interface UpdateInstallResult {
+  installed_version: string;
+  install_mode: string;
+  restarting: boolean;
+  message: string;
+  downloaded_path: string | null;
 }

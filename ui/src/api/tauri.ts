@@ -1496,6 +1496,8 @@ export interface BackendEventHandlers {
   onLogAppended?: (entry: LogEntry) => void;
   onMcpActivityUpdated?: (record: McpCallRecord) => void;
   onMachinesUpdated?: (machines: MachineInfo[]) => void;
+  onUpdateAvailable?: (info: import('../types/api').UpdateCheckResult) => void;
+  onUpdateProgress?: (progress: import('../types/api').UpdateProgressEvent) => void;
 }
 
 export async function subscribeToBackendEvents(
@@ -1551,6 +1553,20 @@ export async function subscribeToBackendEvents(
     unlisteners.push(
       await listen<MachineInfo[]>('machines-updated', (ev) => {
         handlers.onMachinesUpdated?.(ev.payload);
+      })
+    );
+  }
+  if (handlers.onUpdateAvailable) {
+    unlisteners.push(
+      await listen<import('../types/api').UpdateCheckResult>('update-available', (ev) => {
+        handlers.onUpdateAvailable?.(ev.payload);
+      })
+    );
+  }
+  if (handlers.onUpdateProgress) {
+    unlisteners.push(
+      await listen<import('../types/api').UpdateProgressEvent>('update-progress', (ev) => {
+        handlers.onUpdateProgress?.(ev.payload);
       })
     );
   }
@@ -1866,4 +1882,45 @@ export async function clearPersistentDrive(): Promise<DriveConnectionState> {
     };
   }
   return invoke<DriveConnectionState>('clear_persistent_drive');
+}
+
+export async function checkForUpdates(): Promise<import('../types/api').UpdateCheckResult> {
+  if (!isTauriEnv()) {
+    return {
+      current_version: '0.2.0',
+      latest_version: '0.2.0',
+      update_available: false,
+      no_releases_yet: false,
+      release_name: 'v0.2.0',
+      release_notes: 'Browser preview mode.',
+      release_url: 'https://github.com/mbilalbenli/colab-dashboard/releases',
+      published_at: new Date().toISOString(),
+      asset_name: null,
+      asset_url: null,
+      asset_size_bytes: null,
+      install_mode: 'manual',
+      checked_at: new Date().toISOString(),
+    };
+  }
+  return invoke<import('../types/api').UpdateCheckResult>('check_for_updates');
+}
+
+export async function getCachedUpdateStatus(): Promise<
+  import('../types/api').UpdateCheckResult | null
+> {
+  if (!isTauriEnv()) return null;
+  return invoke<import('../types/api').UpdateCheckResult | null>('get_cached_update_status');
+}
+
+export async function installUpdate(): Promise<import('../types/api').UpdateInstallResult> {
+  if (!isTauriEnv()) {
+    return {
+      installed_version: '0.1.0',
+      install_mode: 'manual',
+      restarting: false,
+      message: 'Self-update is only available in the desktop app.',
+      downloaded_path: null,
+    };
+  }
+  return invoke<import('../types/api').UpdateInstallResult>('install_update');
 }

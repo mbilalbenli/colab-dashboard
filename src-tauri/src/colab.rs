@@ -1330,13 +1330,23 @@ async fn run_colab_streaming_inner(
     let pid = child.id();
     let mut guard = ProcessGroupDropGuard::new_tracked(pid, Arc::clone(&state.child_pgids));
 
+    let captured_output = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+
     let stdout_task = child.stdout.take().map(|out| {
         let st = Arc::clone(state);
+        let cap = Arc::clone(&captured_output);
         tokio::spawn(async move {
             let mut lines = BufReader::new(out).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let trimmed = line.trim();
                 if !trimmed.is_empty() {
+                    {
+                        let mut buf = cap.lock().await;
+                        if buf.len() >= 40 {
+                            buf.remove(0);
+                        }
+                        buf.push(trimmed.to_string());
+                    }
                     st.push_log(Some(service), LogLevel::Info, trimmed).await;
                     if let Some(p) = parse_progress_line(trimmed) {
                         st.apply_parsed_progress(service, p.stage, p.percent, p.detail, trimmed)
@@ -1352,11 +1362,19 @@ async fn run_colab_streaming_inner(
 
     let stderr_task = child.stderr.take().map(|err| {
         let st = Arc::clone(state);
+        let cap = Arc::clone(&captured_output);
         tokio::spawn(async move {
             let mut lines = BufReader::new(err).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let trimmed = line.trim();
                 if !trimmed.is_empty() {
+                    {
+                        let mut buf = cap.lock().await;
+                        if buf.len() >= 40 {
+                            buf.remove(0);
+                        }
+                        buf.push(trimmed.to_string());
+                    }
                     st.push_log(Some(service), LogLevel::Warn, trimmed).await;
                     if let Some(p) = parse_progress_line(trimmed) {
                         st.apply_parsed_progress(service, p.stage, p.percent, p.detail, trimmed)
@@ -1425,10 +1443,28 @@ async fn run_colab_streaming_inner(
     }
 
     if !status.success() {
+        let captured = captured_output.lock().await;
+        let tail: Vec<&str> = captured
+            .iter()
+            .rev()
+            .take(8)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if tail.is_empty() {
+            return Err(format!(
+                "`colab {}` exited with status {}",
+                args.join(" "),
+                status
+            ));
+        }
         return Err(format!(
-            "`colab {}` exited with status {}",
+            "`colab {}` exited with status {} ({})",
             args.join(" "),
-            status
+            status,
+            tail.join(" | ")
         ));
     }
     Ok(())
@@ -1937,37 +1973,143 @@ fn build_gpu_provision_plan(
     plan
 }
 
-fn is_retriable_assign_error(raw: &str) -> bool {
-    let lower = raw.to_ascii_lowercase();
-    lower.contains("503")
-        || lower.contains("service unavailable")
-        || lower.contains("412")
-        || lower.contains("precondition")
-        || lower.contains("capacity")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssignErrorKind {
+    /// Transient capacity, duplicate-GPU precondition, gateway error, or timeout.
+    TransientCapacity,
+    /// Backend rejected `--high-mem` (`shape=hm`) on this accelerator (HTTP 400).
+    RejectedShape,
+    /// Backend rejected the accelerator itself (HTTP 400 on standard shape).
+    RejectedAccelerator,
+    /// Genuine quota or compute-unit limit (HTTP 403 / 0 CU / compute units).
+    QuotaExceeded,
+    /// OAuth token expired / revoked (HTTP 401 / invalid_grant).
+    AuthExpired,
+    /// Unclassified error.
+    Other,
 }
 
-fn format_colab_provision_error(gpu: &str, high_mem: bool, raw: &str) -> String {
+fn classify_assign_error(
+    raw: &str,
+    high_mem: bool,
+    balance_cu: Option<f64>,
+) -> AssignErrorKind {
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("503") || lower.contains("service unavailable") {
-        let shape = if high_mem { " (High-RAM)" } else { "" };
-        return format!(
-            "Google Colab has no available {gpu}{shape} capacity right now (HTTP 503). Switch GPU (e.g. H100 / G4 / L4 / T4) or retry shortly."
-        );
+    if lower.contains("401")
+        || lower.contains("invalid_grant")
+        || lower.contains("unauthorized")
+        || lower.contains("token expired")
+    {
+        return AssignErrorKind::AuthExpired;
     }
-    if lower.contains("412") || lower.contains("precondition") {
-        return format!(
-            "Google Colab rejected {gpu} (HTTP 412: same GPU type cannot be assigned twice on one account). Use a different GPU type or stop the existing VM."
-        );
+    if lower.contains("503")
+        || lower.contains("service unavailable")
+        || lower.contains("502")
+        || lower.contains("bad gateway")
+        || lower.contains("504")
+        || lower.contains("gateway timeout")
+        || lower.contains("412")
+        || lower.contains("precondition")
+        || lower.contains("allocation refused")
+        || lower.contains("too many active sessions")
+        || lower.contains("capacity")
+        || lower.contains("timed out")
+        || lower.contains("readtimeout")
+        || lower.contains("connection reset")
+        || lower.contains("temporarily unavailable")
+    {
+        return AssignErrorKind::TransientCapacity;
     }
-    if lower.contains("401") || lower.contains("invalid_grant") || lower.contains("unauthorized") {
-        return "Google Colab authentication expired (HTTP 401). Reconnect your account in Settings.".to_string();
+    if lower.contains("backend rejected accelerator")
+        || lower.contains("400 bad request")
+        || lower.contains("http 400")
+        || lower.contains("bad request")
+    {
+        if high_mem {
+            return AssignErrorKind::RejectedShape;
+        }
+        if balance_cu.is_some_and(|b| b <= 0.0) {
+            return AssignErrorKind::QuotaExceeded;
+        }
+        return AssignErrorKind::RejectedAccelerator;
     }
-    if lower.contains("403") || lower.contains("quota") || lower.contains("compute units") {
-        return format!(
+    if lower.contains("403") || lower.contains("compute units") || lower.contains("quota") {
+        return AssignErrorKind::QuotaExceeded;
+    }
+    AssignErrorKind::Other
+}
+
+#[cfg(test)]
+fn is_retriable_assign_error(raw: &str) -> bool {
+    matches!(
+        classify_assign_error(raw, false, None),
+        AssignErrorKind::TransientCapacity
+    )
+}
+
+fn format_colab_provision_error_detailed(
+    gpu: &str,
+    high_mem: bool,
+    raw: &str,
+    balance_cu: Option<f64>,
+) -> String {
+    let lower = raw.to_ascii_lowercase();
+    match classify_assign_error(raw, high_mem, balance_cu) {
+        AssignErrorKind::AuthExpired => {
+            "Google Colab authentication expired (HTTP 401). Reconnect your account in Settings."
+                .to_string()
+        }
+        AssignErrorKind::RejectedShape => format!(
+            "Google Colab rejected High-RAM mode for {gpu} (HTTP 400: this accelerator only supports a single machine shape). Disable High-RAM or retry with standard shape."
+        ),
+        AssignErrorKind::RejectedAccelerator => {
+            if let Some(bal) = balance_cu.filter(|b| *b > 0.0) {
+                format!(
+                    "Google Colab rejected {gpu} (HTTP 400: accelerator unavailable or unsupported with current request options; balance: {bal:.1} CU). Try another GPU (e.g. A100 / L4 / T4)."
+                )
+            } else {
+                format!(
+                    "Google Colab rejected {gpu} (HTTP 400: accelerator not entitled or unavailable on this account). Try another GPU (e.g. A100 / L4 / T4)."
+                )
+            }
+        }
+        AssignErrorKind::QuotaExceeded => format!(
             "Google Colab quota or tier limit reached for {gpu}. Check CU balance or switch account."
-        );
+        ),
+        AssignErrorKind::TransientCapacity => {
+            if lower.contains("412")
+                || lower.contains("precondition")
+                || lower.contains("allocation refused")
+                || lower.contains("too many active sessions")
+            {
+                return format!(
+                    "Google Colab refused {gpu} allocation (HTTP 412: duplicate GPU type, too many active sessions, or temporary capacity limit). Use a different GPU type or stop an existing VM."
+                );
+            }
+            if lower.contains("502")
+                || lower.contains("504")
+                || lower.contains("bad gateway")
+                || lower.contains("gateway timeout")
+                || lower.contains("timed out")
+                || lower.contains("readtimeout")
+            {
+                let shape = if high_mem { " (High-RAM)" } else { "" };
+                return format!(
+                    "Google Colab timed out or returned a transient gateway error while provisioning {gpu}{shape}. Retry shortly or switch GPU."
+                );
+            }
+            let shape = if high_mem { " (High-RAM)" } else { "" };
+            format!(
+                "Google Colab has no available {gpu}{shape} capacity right now (HTTP 503). Switch GPU (e.g. A100 / H100 / G4 / L4 / T4) or retry shortly."
+            )
+        }
+        AssignErrorKind::Other => raw.to_string(),
     }
-    raw.to_string()
+}
+
+#[cfg(test)]
+fn format_colab_provision_error(gpu: &str, high_mem: bool, raw: &str) -> String {
+    format_colab_provision_error_detailed(gpu, high_mem, raw, None)
 }
 
 fn build_colab_new_args(session_name: &str, gpu: &str, high_mem: bool) -> Vec<String> {
@@ -1978,10 +2120,14 @@ fn build_colab_new_args(session_name: &str, gpu: &str, high_mem: bool) -> Vec<St
         "--gpu".to_string(),
         gpu.to_string(),
     ];
-    let supports_high_mem = !matches!(
-        gpu.to_ascii_uppercase().as_str(),
-        "L4" | "V5E1" | "V6E1"
-    );
+    let supports_high_mem = GpuType::from_str_loose(gpu)
+        .map(|g| g.supports_high_mem())
+        .unwrap_or_else(|| {
+            !matches!(
+                gpu.to_ascii_uppercase().as_str(),
+                "L4" | "H100" | "G4" | "V5E1" | "V6E1"
+            )
+        });
     if high_mem && supports_high_mem {
         args.push("--high-mem".to_string());
     }
@@ -2603,12 +2749,15 @@ async fn start_service_inner(
             return Err("Startup cancelled by user".to_string());
         }
 
-        let eligible = {
+        let (eligible, balance_cu) = {
             let usage = state.usage.read().await;
-            usage
-                .raw_output
-                .as_deref()
-                .and_then(parse_eligible_gpus_from_usage_raw)
+            (
+                usage
+                    .raw_output
+                    .as_deref()
+                    .and_then(parse_eligible_gpus_from_usage_raw),
+                usage.balance_cu,
+            )
         };
         let provision_plan = build_gpu_provision_plan(
             desired_gpu,
@@ -2643,12 +2792,24 @@ async fn start_service_inner(
                 .await;
         }
 
-        let (poll_rounds, round_cooldown_secs) = {
+        let (poll_rounds, unlimited_rounds, round_cooldown_secs) = {
             let cfg = state.config.read().await;
+            let unlimited = cfg.provision_retry_rounds == 0;
+            let rounds = if unlimited {
+                usize::MAX
+            } else {
+                usize::try_from(cfg.provision_retry_rounds.clamp(1, 500)).unwrap_or(12)
+            };
             (
-                usize::try_from(cfg.provision_retry_rounds.clamp(1, 60)).unwrap_or(12),
+                rounds,
+                unlimited,
                 cfg.provision_retry_cooldown_secs.clamp(5, 300),
             )
+        };
+        let rounds_label = if unlimited_rounds {
+            "∞".to_string()
+        } else {
+            poll_rounds.to_string()
         };
 
         *vm_allocated = true;
@@ -2656,13 +2817,20 @@ async fn start_service_inner(
         let mut last_err = String::new();
         let mut last_attempt_hm = false;
         let mut tried_labels: Vec<String> = Vec::new();
+        let mut skipped_attempts: std::collections::HashSet<(GpuType, bool)> =
+            std::collections::HashSet::new();
         let plan_len = provision_plan.len();
 
         'poll_rounds: for round in 1..=poll_rounds {
+            let mut attempted_this_round = false;
             for (attempt_idx, (attempt_gpu, attempt_hm)) in provision_plan.iter().enumerate() {
+                if skipped_attempts.contains(&(*attempt_gpu, *attempt_hm)) {
+                    continue;
+                }
                 if is_service_cancelled(state, service).await {
                     return Err("Startup cancelled by user".to_string());
                 }
+                attempted_this_round = true;
                 let attempt_name = attempt_gpu.as_cli_arg();
                 let shape_tag = if *attempt_hm { " High-RAM" } else { "" };
                 if !tried_labels.iter().any(|x| x == attempt_name) {
@@ -2670,12 +2838,12 @@ async fn start_service_inner(
                 }
                 let stage_msg = if round == 1 && *attempt_gpu == desired_gpu {
                     format!(
-                        "Round 1/{poll_rounds}: provisioning {attempt_name}{shape_tag} ({} GB VRAM)...",
+                        "Round 1/{rounds_label}: provisioning {attempt_name}{shape_tag} ({} GB VRAM)...",
                         attempt_gpu.vram_gb()
                     )
                 } else {
                     format!(
-                        "Round {round}/{poll_rounds}: trying {attempt_name}{shape_tag} ({} GB VRAM)...",
+                        "Round {round}/{rounds_label}: trying {attempt_name}{shape_tag} ({} GB VRAM)...",
                         attempt_gpu.vram_gb()
                     )
                 };
@@ -2713,7 +2881,7 @@ async fn start_service_inner(
                                     Some(service),
                                     LogLevel::Info,
                                     format!(
-                                        "Provisioned `{session_name}` on {attempt_name} ({} GB VRAM) in round {round}/{poll_rounds}.",
+                                        "Provisioned `{session_name}` on {attempt_name} ({} GB VRAM) in round {round}/{rounds_label}.",
                                         attempt_gpu.vram_gb()
                                     ),
                                 )
@@ -2725,33 +2893,107 @@ async fn start_service_inner(
                         if err.contains("cancelled by user") {
                             return Err(err);
                         }
-                        let recent_logs = state.get_logs(Some(service), Some(8)).await;
-                        let detail = recent_logs
+                        let err_kind = classify_assign_error(&err, *attempt_hm, balance_cu);
+                        last_err = err.clone();
+                        let has_more_in_plan = provision_plan
                             .iter()
-                            .rev()
-                            .find(|l| {
-                                let m = l.message.to_ascii_lowercase();
-                                m.contains("503")
-                                    || m.contains("service unavailable")
-                                    || m.contains("quota")
-                                    || m.contains("401")
-                                    || m.contains("403")
-                                    || m.contains("412")
-                                    || m.contains("invalid_grant")
-                            })
-                            .map(|l| l.message.clone());
-                        let combined = match detail {
-                            Some(d) if !err.contains(&d) => format!("{err} ({d})"),
-                            _ => err,
-                        };
-                        last_err = combined.clone();
-                        if !is_retriable_assign_error(&combined) {
-                            return Err(format_colab_provision_error(
-                                attempt_name,
-                                *attempt_hm,
-                                &combined,
-                            ));
+                            .skip(attempt_idx + 1)
+                            .any(|item| !skipped_attempts.contains(item));
+
+                        match err_kind {
+                            AssignErrorKind::AuthExpired => {
+                                return Err(format_colab_provision_error_detailed(
+                                    attempt_name,
+                                    *attempt_hm,
+                                    &err,
+                                    balance_cu,
+                                ));
+                            }
+                            AssignErrorKind::RejectedShape => {
+                                skipped_attempts.insert((*attempt_gpu, *attempt_hm));
+                                state
+                                    .push_log(
+                                        Some(service),
+                                        LogLevel::Warn,
+                                        format!(
+                                            "{attempt_name} High-RAM rejected by Colab (HTTP 400); retrying standard shape / next GPU..."
+                                        ),
+                                    )
+                                    .await;
+                                if !has_more_in_plan {
+                                    break 'poll_rounds;
+                                }
+                                continue;
+                            }
+                            AssignErrorKind::RejectedAccelerator => {
+                                skipped_attempts.insert((*attempt_gpu, *attempt_hm));
+                                if has_more_in_plan {
+                                    state
+                                        .push_log(
+                                            Some(service),
+                                            LogLevel::Warn,
+                                            format!(
+                                                "{attempt_name} rejected by Colab (HTTP 400); falling back to next eligible GPU..."
+                                            ),
+                                        )
+                                        .await;
+                                } else {
+                                    break 'poll_rounds;
+                                }
+                            }
+                            AssignErrorKind::QuotaExceeded => {
+                                if balance_cu.is_some_and(|b| b <= 0.0) || !has_more_in_plan {
+                                    return Err(format_colab_provision_error_detailed(
+                                        attempt_name,
+                                        *attempt_hm,
+                                        &err,
+                                        balance_cu,
+                                    ));
+                                }
+                                skipped_attempts.insert((*attempt_gpu, *attempt_hm));
+                                state
+                                    .push_log(
+                                        Some(service),
+                                        LogLevel::Warn,
+                                        format!(
+                                            "{attempt_name} hit tier/quota rejection; falling back to next eligible GPU..."
+                                        ),
+                                    )
+                                    .await;
+                            }
+                            AssignErrorKind::TransientCapacity => {
+                                state
+                                    .push_log(
+                                        Some(service),
+                                        LogLevel::Warn,
+                                        format!(
+                                            "{attempt_name}{shape_tag} unavailable (transient capacity/412/timeout); continuing retry plan..."
+                                        ),
+                                    )
+                                    .await;
+                            }
+                            AssignErrorKind::Other => {
+                                if !has_more_in_plan {
+                                    return Err(format_colab_provision_error_detailed(
+                                        attempt_name,
+                                        *attempt_hm,
+                                        &err,
+                                        balance_cu,
+                                    ));
+                                }
+                                skipped_attempts.insert((*attempt_gpu, *attempt_hm));
+                                state
+                                    .push_log(
+                                        Some(service),
+                                        LogLevel::Warn,
+                                        format!(
+                                            "{attempt_name}{shape_tag} failed unexpectedly; trying next fallback GPU..."
+                                        ),
+                                    )
+                                    .await;
+                            }
                         }
+
                         // Brief inter-GPU cooldown so rapid fallbacks don't burst Colab's assign endpoint.
                         if attempt_idx + 1 < plan_len {
                             tokio::select! {
@@ -2767,10 +3009,32 @@ async fn start_service_inner(
                 }
             }
 
+            let has_retriable_candidates = provision_plan
+                .iter()
+                .any(|item| !skipped_attempts.contains(item));
+            if !provisioned && (!attempted_this_round || !has_retriable_candidates) {
+                break 'poll_rounds;
+            }
+
             if !provisioned && round < poll_rounds {
+                let active_pool: Vec<&str> = provision_plan
+                    .iter()
+                    .filter(|item| !skipped_attempts.contains(item))
+                    .map(|(g, _)| g.as_cli_arg())
+                    .collect();
+                let pool_label = if active_pool.is_empty() {
+                    tried_labels.join(" / ")
+                } else {
+                    let mut uniq = Vec::new();
+                    for name in active_pool {
+                        if !uniq.contains(&name) {
+                            uniq.push(name);
+                        }
+                    }
+                    uniq.join(" / ")
+                };
                 let wait_msg = format!(
-                    "Round {round}/{poll_rounds}: busy ({}); cooldown {round_cooldown_secs}s before round {}/{poll_rounds}...",
-                    tried_labels.join(" / "),
+                    "Round {round}/{rounds_label}: busy ({pool_label}); cooldown {round_cooldown_secs}s before round {}/{rounds_label}...",
                     round + 1
                 );
                 state
@@ -2802,10 +3066,11 @@ async fn start_service_inner(
             } else {
                 tried_labels.join(" / ")
             };
-            return Err(format_colab_provision_error(
+            return Err(format_colab_provision_error_detailed(
                 &tried_str,
                 last_attempt_hm,
                 &last_err,
+                balance_cu,
             ));
         }
     }
@@ -7149,7 +7414,7 @@ sys.exit(0)
             ),
             vec![(GpuType::A100, false), (GpuType::L4, false)]
         );
-        // Single-shape L4 never emits high_mem=true
+        // Single-shape L4, H100, and G4 never emit high_mem=true
         assert_eq!(
             build_gpu_provision_plan(
                 GpuType::L4,
@@ -7161,9 +7426,59 @@ sys.exit(0)
             ),
             vec![(GpuType::L4, false), (GpuType::T4, false)]
         );
+        assert_eq!(
+            build_gpu_provision_plan(
+                GpuType::H100,
+                true,
+                34,
+                Some(&[GpuType::H100, GpuType::G4, GpuType::A100]),
+                &[],
+                &[]
+            ),
+            vec![
+                (GpuType::H100, false),
+                (GpuType::G4, false),
+                (GpuType::A100, false),
+            ]
+        );
+        assert!(!build_colab_new_args("s", "H100", true).contains(&"--high-mem".to_string()));
+        assert!(!build_colab_new_args("s", "G4", true).contains(&"--high-mem".to_string()));
+        assert!(build_colab_new_args("s", "A100", true).contains(&"--high-mem".to_string()));
+
         assert!(is_retriable_assign_error("HTTP 503 Service Unavailable"));
         assert!(is_retriable_assign_error("HTTP 412 Precondition Failed"));
+        assert!(is_retriable_assign_error(
+            "[colab] Allocation refused (precondition failed). This can mean too many active sessions"
+        ));
+        assert!(is_retriable_assign_error("HTTP 502 Bad Gateway"));
+        assert!(is_retriable_assign_error("`colab new` timed out after 90s"));
         assert!(!is_retriable_assign_error("HTTP 401 invalid_grant"));
+
+        // HTTP 400 "Backend rejected accelerator" with high_mem=true -> RejectedShape, NOT QuotaExceeded
+        assert_eq!(
+            classify_assign_error(
+                "[colab] Backend rejected accelerator 'H100'. You may not have quota or entitlement",
+                true,
+                Some(4892.5)
+            ),
+            AssignErrorKind::RejectedShape
+        );
+        assert_eq!(
+            classify_assign_error(
+                "[colab] Backend rejected accelerator 'H100'. You may not have quota or entitlement",
+                false,
+                Some(4892.5)
+            ),
+            AssignErrorKind::RejectedAccelerator
+        );
+        let msg = format_colab_provision_error_detailed(
+            "H100",
+            false,
+            "[colab] Backend rejected accelerator 'H100'. You may not have quota or entitlement",
+            Some(4892.5),
+        );
+        assert!(msg.contains("400") && msg.contains("4892.5 CU"));
+        assert!(!msg.contains("Check CU balance"));
         assert!(format_colab_provision_error("A100", false, "HTTP 412").contains("412"));
 
         let noisy = "[0;32m---> 97[0;31m return _mount( | [0m[1;32m 272[0m [0;31mValueError[0m: mount failed";

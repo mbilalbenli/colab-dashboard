@@ -40,6 +40,7 @@ import {
   confirmDriveAuth,
   connectDrive,
   dismissOnboarding,
+  getCachedUpdateStatus,
   getDashboardState,
   getLogs,
   getMcpActivity,
@@ -181,6 +182,12 @@ export const App: React.FC = () => {
   const [setupChecking, setSetupChecking] = useState(false);
   const [onboardingLocalDismissed, setOnboardingLocalDismissed] = useState(false);
   const [onboardingForcedOpen, setOnboardingForcedOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<import('./types/api').UpdateCheckResult | null>(
+    null
+  );
+  const [updateProgress, setUpdateProgress] = useState<
+    import('./types/api').UpdateProgressEvent | null
+  >(null);
 
   const shaSyncedRef = useRef(false);
   const setupCheckedRef = useRef(false);
@@ -266,6 +273,11 @@ export const App: React.FC = () => {
     void syncState();
     void syncLogs();
     void syncMcp();
+    void getCachedUpdateStatus()
+      .then((cached) => {
+        if (cached) setUpdateInfo(cached);
+      })
+      .catch(() => {});
 
     const loadingCap = setTimeout(() => setUsageLoading(false), 6000);
 
@@ -342,6 +354,12 @@ export const App: React.FC = () => {
           }
           return [record, ...prev].slice(0, 200);
         });
+      },
+      onUpdateAvailable: (info) => {
+        setUpdateInfo(info);
+      },
+      onUpdateProgress: (progress) => {
+        setUpdateProgress(progress);
       },
     }).then((fn) => {
       unsub = fn;
@@ -1001,11 +1019,13 @@ export const App: React.FC = () => {
           completedTourSections={completedSections}
           accounts={accounts}
           activeAccountId={activeAccountId}
+          updateInfo={updateInfo}
           t={t}
           onStopServices={handleStopSelectedVms}
           onRefreshUsage={handleRefreshUsage}
           onSwitchAccount={handleSwitchAccount}
           onOpenAccountSettings={() => setView('settings')}
+          onOpenUpdateSettings={() => setView('settings')}
           onOpenSnippets={() => setSnippetsOpen(true)}
           onStartTourSection={handleStartTourSection}
           onResetAllTours={handleResetAllTours}
@@ -1203,6 +1223,9 @@ export const App: React.FC = () => {
               onCancelAddAccount={handleCancelAddAccount}
               onImportCliAccount={handleImportCliAccount}
               onRefreshAllAccountsUsage={handleRefreshAllAccountsUsage}
+              updateInfo={updateInfo}
+              updateProgress={updateProgress}
+              onUpdateInfoChange={setUpdateInfo}
             />
           )}
         </main>

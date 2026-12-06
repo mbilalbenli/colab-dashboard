@@ -65,6 +65,6 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "Colab Dashboard ${{ github.ref_name }}"
           releaseBody: "Ready-to-download Linux (.AppImage, .deb) and Windows (.exe NSIS, .msi) installers for Colab Dashboard."
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

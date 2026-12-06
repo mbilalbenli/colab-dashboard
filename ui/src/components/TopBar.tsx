@@ -7,6 +7,7 @@ import {
   Code2,
   Copy,
   Cpu,
+  Download,
   Flame,
   HelpCircle,
   PowerOff,
@@ -19,6 +20,7 @@ import type {
   ServiceId,
   ServiceRuntimeState,
   TourSectionId,
+  UpdateCheckResult,
   UsageSnapshot,
 } from '../types/api';
 import type { Translations } from '../i18n/translations';
@@ -37,11 +39,13 @@ interface TopBarProps {
   completedTourSections: string[];
   accounts?: ColabAccountSummary[];
   activeAccountId?: string | null;
+  updateInfo?: UpdateCheckResult | null;
   t: Translations;
   onStopServices: (services: ServiceId[], stopAll: boolean) => Promise<void>;
   onRefreshUsage: () => Promise<void>;
   onSwitchAccount?: (accountId: string) => Promise<void>;
   onOpenAccountSettings?: () => void;
+  onOpenUpdateSettings?: () => void;
   onOpenSnippets?: () => void;
   onStartTourSection: (section: TourSectionId) => void;
   onResetAllTours: () => Promise<void>;
@@ -65,11 +69,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   completedTourSections,
   accounts = [],
   activeAccountId = null,
+  updateInfo = null,
   t,
   onStopServices,
   onRefreshUsage,
   onSwitchAccount,
   onOpenAccountSettings,
+  onOpenUpdateSettings,
   onOpenSnippets,
   onStartTourSection,
   onResetAllTours,
@@ -538,6 +544,20 @@ export const TopBar: React.FC<TopBarProps> = ({
               </div>
             )}
           </div>
+
+          {updateInfo?.update_available && updateInfo.latest_version && (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              data-testid="topbar-update-pill"
+              title={t.updates.topbarPillTitle}
+              onClick={() => (onOpenUpdateSettings ?? onOpenAccountSettings)?.()}
+              style={{ gap: 5, padding: '4px 10px' }}
+            >
+              <Download size={13} />
+              <span>v{updateInfo.latest_version}</span>
+            </button>
+          )}
 
           <div className="tour-menu-wrap" ref={tourMenuRef}>
             <button

@@ -12,8 +12,8 @@ export const GPU_SPECS: readonly GpuSpec[] = [
   { id: 'T4', label: 'NVIDIA T4', vramGb: 16, supportsHighMem: true },
   { id: 'L4', label: 'NVIDIA L4', vramGb: 24, supportsHighMem: false },
   { id: 'A100', label: 'NVIDIA A100', vramGb: 40, supportsHighMem: true },
-  { id: 'H100', label: 'NVIDIA H100', vramGb: 80, supportsHighMem: true },
-  { id: 'G4', label: 'NVIDIA G4', vramGb: 96, supportsHighMem: true },
+  { id: 'H100', label: 'NVIDIA H100', vramGb: 80, supportsHighMem: false },
+  { id: 'G4', label: 'NVIDIA G4', vramGb: 96, supportsHighMem: false },
 ] as const;
 
 const GPU_SPEC_MAP: Record<GpuType, GpuSpec> = {

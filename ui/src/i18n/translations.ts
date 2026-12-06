@@ -429,6 +429,26 @@ export interface Translations {
     dismiss: string;
     settingsCheckBtn: string;
   };
+  updates: {
+    title: string;
+    subtitle: string;
+    currentVersion: string;
+    latestVersion: string;
+    autoCheckLabel: string;
+    autoCheckDesc: string;
+    checkBtn: string;
+    checking: string;
+    installBtn: string;
+    installing: string;
+    upToDate: string;
+    noReleasesYet: string;
+    availableTitle: string;
+    releaseNotes: string;
+    viewOnGithub: string;
+    lastChecked: string;
+    installModeLabel: string;
+    topbarPillTitle: string;
+  };
 }
 
 export const translations: Record<Language, Translations> = {
@@ -908,6 +928,26 @@ export const translations: Record<Language, Translations> = {
       dismiss: 'Kapat',
       settingsCheckBtn: 'Kurulum Kontrolü',
     },
+    updates: {
+      title: 'Uygulama Güncellemeleri',
+      subtitle: 'GitHub Releases üzerinden yeni sürümleri kontrol edin ve tek tıkla güncelleyin.',
+      currentVersion: 'Mevcut Sürüm',
+      latestVersion: 'Son Sürüm',
+      autoCheckLabel: 'Açılışta otomatik güncelleme kontrolü',
+      autoCheckDesc: 'Uygulama açıldığında GitHub Releases üzerinde yeni sürüm olup olmadığını arka planda kontrol eder.',
+      checkBtn: 'Güncellemeleri Kontrol Et',
+      checking: 'Kontrol ediliyor...',
+      installBtn: 'Şimdi Güncelle ve Yeniden Başlat',
+      installing: 'Güncelleniyor...',
+      upToDate: 'Uygulama güncel.',
+      noReleasesYet: 'GitHub üzerinde henüz yayınlanmış bir sürüm (release) bulunamadı.',
+      availableTitle: 'Yeni güncelleme mevcut',
+      releaseNotes: 'Sürüm Notları',
+      viewOnGithub: "GitHub'da Gör",
+      lastChecked: 'Son kontrol',
+      installModeLabel: 'Kurulum Tipi',
+      topbarPillTitle: 'Yeni sürüm mevcut — güncellemek için tıklayın',
+    },
   },
   en: {
     appName: 'Colab GPU',
@@ -1384,6 +1424,26 @@ export const translations: Record<Language, Translations> = {
       skipForNow: 'Skip for now',
       dismiss: 'Dismiss',
       settingsCheckBtn: 'Setup Check',
+    },
+    updates: {
+      title: 'App Updates',
+      subtitle: 'Check GitHub Releases for new versions and self-update with one click.',
+      currentVersion: 'Current Version',
+      latestVersion: 'Latest Version',
+      autoCheckLabel: 'Check for updates automatically on startup',
+      autoCheckDesc: 'Silently checks GitHub Releases in the background when the app launches.',
+      checkBtn: 'Check for Updates',
+      checking: 'Checking...',
+      installBtn: 'Update & Restart Now',
+      installing: 'Updating...',
+      upToDate: 'You are on the latest version.',
+      noReleasesYet: 'No published GitHub Releases found yet.',
+      availableTitle: 'New update available',
+      releaseNotes: 'Release Notes',
+      viewOnGithub: 'View on GitHub',
+      lastChecked: 'Last checked',
+      installModeLabel: 'Install Mode',
+      topbarPillTitle: 'New update available — click to update',
     },
   },
 };

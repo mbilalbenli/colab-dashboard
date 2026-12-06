@@ -641,7 +641,7 @@ pub struct AppState {
     pub assign_lock: Mutex<()>,
     pub service_cancel_tx: HashMap<ServiceId, watch::Sender<u64>>,
     pub http_client: reqwest::Client,
-    app_handle: RwLock<Option<tauri::AppHandle>>,
+    pub(crate) app_handle: RwLock<Option<tauri::AppHandle>>,
     log_seq: AtomicU64,
     last_known_balance: Mutex<Option<f64>>,
     pub accounts: RwLock<AccountsStore>,
@@ -653,6 +653,7 @@ pub struct AppState {
     pub usage_history: crate::usage_history::UsageHistoryStore,
     pub machines: Mutex<crate::machines::MachinesCache>,
     pub machine_probe_lock: Mutex<()>,
+    pub last_update_check: RwLock<Option<crate::updater::UpdateCheckResult>>,
 }
 
 impl AppState {
@@ -752,6 +753,7 @@ impl AppState {
             usage_history,
             machines: Mutex::new(crate::machines::MachinesCache::default()),
             machine_probe_lock: Mutex::new(()),
+            last_update_check: RwLock::new(None),
         })
     }
 

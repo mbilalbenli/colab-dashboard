@@ -587,6 +587,28 @@ pub async fn refresh_all_accounts_usage(
     accounts::refresh_all_accounts_usage(state.inner()).await
 }
 
+#[tauri::command]
+pub async fn check_for_updates(
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::updater::UpdateCheckResult, String> {
+    crate::updater::check_for_updates(state.inner()).await
+}
+
+#[tauri::command]
+pub async fn get_cached_update_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<crate::updater::UpdateCheckResult>, String> {
+    Ok(state.last_update_check.read().await.clone())
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app_handle: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<crate::updater::UpdateInstallResult, String> {
+    crate::updater::install_update(state.inner(), Some(app_handle)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
