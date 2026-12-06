@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Code2,
-  Cpu,
   FileText,
   Image as ImageIcon,
   Info,
@@ -891,8 +890,12 @@ export const App: React.FC = () => {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="sidebar-brand">
-          <div className="brand-icon">
-            <Cpu size={17} />
+          <div className="brand-icon" style={{ padding: 0, overflow: 'hidden', background: 'transparent' }}>
+            <img
+              src="/app-icon.png"
+              alt="Colab Dashboard"
+              style={{ width: '100%', height: '100%', display: 'block', objectFit: 'cover' }}
+            />
           </div>
           <h1>{t.appName}</h1>
         </div>

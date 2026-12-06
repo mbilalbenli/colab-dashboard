@@ -1887,11 +1887,11 @@ export async function clearPersistentDrive(): Promise<DriveConnectionState> {
 export async function checkForUpdates(): Promise<import('../types/api').UpdateCheckResult> {
   if (!isTauriEnv()) {
     return {
-      current_version: '0.2.0',
-      latest_version: '0.2.0',
+      current_version: '0.2.1',
+      latest_version: '0.2.1',
       update_available: false,
       no_releases_yet: false,
-      release_name: 'v0.2.0',
+      release_name: 'v0.2.1',
       release_notes: 'Browser preview mode.',
       release_url: 'https://github.com/mbilalbenli/colab-dashboard/releases',
       published_at: new Date().toISOString(),

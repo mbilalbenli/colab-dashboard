@@ -324,6 +324,10 @@ async fn dispatch_os_notification(
             .args([
                 "--app-name",
                 "Colab Dashboard",
+                "--icon",
+                "colab-dashboard",
+                "--hint",
+                "string:desktop-entry:colab-dashboard",
                 "--urgency",
                 urgency,
                 "--expire-time",

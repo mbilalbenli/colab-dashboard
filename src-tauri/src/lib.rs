@@ -24,6 +24,66 @@ use tauri::{Manager, WindowEvent};
 
 static EXIT_CLEANUP_STATE: OnceLock<Arc<AppState>> = OnceLock::new();
 const TRAY_ICON_ID: &str = "colab-dashboard-tray";
+const APP_ICON_PNG_512: &[u8] = include_bytes!("../icons/icon.png");
+const APP_ICON_PNG_128: &[u8] = include_bytes!("../icons/128x128.png");
+const APP_ICON_PNG_32: &[u8] = include_bytes!("../icons/32x32.png");
+
+/// Installs user-local hicolor icons and `.desktop` entries on Linux so Wayland/KDE/GNOME
+/// taskbars, titlebars, Alt+Tab, and `notify-send` notifications display the real app icon
+/// even when launched from a local binary or AppImage.
+#[cfg(target_os = "linux")]
+fn ensure_linux_desktop_integration() {
+    let Some(data_dir) = dirs::data_dir() else {
+        return;
+    };
+    let icon_targets: &[(&str, &[u8])] = &[
+        ("512x512", APP_ICON_PNG_512),
+        ("128x128", APP_ICON_PNG_128),
+        ("32x32", APP_ICON_PNG_32),
+    ];
+    for (size, bytes) in icon_targets {
+        let dir = data_dir.join("icons").join("hicolor").join(size).join("apps");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let path = dir.join("colab-dashboard.png");
+            let needs_write = std::fs::read(&path)
+                .map(|existing| existing != *bytes)
+                .unwrap_or(true);
+            if needs_write {
+                let _ = std::fs::write(&path, bytes);
+            }
+        }
+    }
+
+    let exec_cmd = std::env::var("APPIMAGE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string())
+        })
+        .unwrap_or_else(|| "colab-dashboard".to_string());
+
+    let apps_dir = data_dir.join("applications");
+    if std::fs::create_dir_all(&apps_dir).is_ok() {
+        let primary_desktop = format!(
+            "[Desktop Entry]\nType=Application\nName=Colab Dashboard\nComment=GPU AI orchestrator for Google Colab\nExec=\"{exec_cmd}\"\nIcon=colab-dashboard\nTerminal=false\nCategories=Development;Utility;\nStartupWMClass=colab-dashboard\n"
+        );
+        let primary_path = apps_dir.join("colab-dashboard.desktop");
+        if std::fs::read_to_string(&primary_path).ok().as_deref() != Some(&primary_desktop) {
+            let _ = std::fs::write(&primary_path, primary_desktop);
+        }
+
+        // Hidden Wayland app_id alias for Tauri bundle identifier matching
+        let alias_desktop = format!(
+            "[Desktop Entry]\nType=Application\nName=Colab Dashboard\nExec=\"{exec_cmd}\"\nIcon=colab-dashboard\nTerminal=false\nNoDisplay=true\nStartupWMClass=io.github.colab-dashboard\n"
+        );
+        let alias_path = apps_dir.join("io.github.colab-dashboard.desktop");
+        if std::fs::read_to_string(&alias_path).ok().as_deref() != Some(&alias_desktop) {
+            let _ = std::fs::write(&alias_path, alias_desktop);
+        }
+    }
+}
 
 #[cfg(unix)]
 fn single_instance_socket_path() -> std::path::PathBuf {
@@ -78,6 +138,9 @@ pub fn run() {
             return;
         }
     };
+
+    #[cfg(target_os = "linux")]
+    ensure_linux_desktop_integration();
 
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
@@ -283,7 +346,14 @@ pub fn run() {
                     }
                 });
 
-            if let Some(icon) = app.default_window_icon() {
+            let embedded_icon = tauri::image::Image::from_bytes(APP_ICON_PNG_512)
+                .ok()
+                .or_else(|| app.default_window_icon().cloned());
+
+            if let Some(ref icon) = embedded_icon {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_icon(icon.clone());
+                }
                 tray_builder = tray_builder.icon(icon.clone());
             }
 
