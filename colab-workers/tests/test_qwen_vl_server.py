@@ -1201,3 +1201,43 @@ def test_apply_chat_template_valueerror_and_template_error_fallback_injects_tool
 
 
 
+
+
+def test_split_thinking_blocks_prompt_opened_and_truncated():
+    # Closed tags: unchanged behaviour.
+    assert qvl._split_thinking_blocks("<think>plan</think>Merhaba!") == ("plan", "Merhaba!")
+    assert qvl._split_thinking_blocks("plan</think>Merhaba!", True) == ("plan", "Merhaba!")
+    # Prompt opened <think> and max_tokens cut the reasoning: no answer leaks.
+    assert qvl._split_thinking_blocks("We need answer in Turkish. Could be \"Mer", True) == (
+        "We need answer in Turkish. Could be \"Mer",
+        "",
+    )
+    # Without an open <think> in the prompt, plain text is the answer.
+    assert qvl._split_thinking_blocks("Merhaba!") == (None, "Merhaba!")
+
+
+class _TailTokenizer(_FakeTokenizer):
+    def __init__(self, prompt_tail):
+        self.prompt_tail = prompt_tail
+
+    def decode(self, tokens, skip_special_tokens=True):
+        if not skip_special_tokens:
+            return self.prompt_tail
+        return "We need answer in Turkish likely. Could be \"Mer"
+
+
+def test_generate_truncated_reasoning_goes_to_reasoning_content():
+    def gen_fn(**kwargs):
+        return _FakeTensor((1, 6), [1, 2, 3, 4, 5, 6])
+
+    rt = _make_ready_runtime(gen_fn)
+    rt.tokenizer = _TailTokenizer("<|im_start|>assistant\n<think>\n")
+    req = qvl.ChatCompletionRequest(messages=[{"role": "user", "content": "Tek cümleyle merhaba de."}], max_tokens=4)
+    msg = rt.generate(req)["choices"][0]["message"]
+    assert msg["content"] == ""
+    assert msg["reasoning_content"].startswith("We need answer")
+
+    rt.tokenizer = _TailTokenizer("<|im_start|>assistant\n")
+    msg = rt.generate(req)["choices"][0]["message"]
+    assert msg["content"].startswith("We need answer")
+    assert "reasoning_content" not in msg

@@ -645,10 +645,30 @@ _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
 
 
-def _split_thinking_blocks(raw_text: str) -> Tuple[Optional[str], str]:
-    """Separate <think>...</think> (including prompt-opened ...</think>) from final answer."""
+def _prompt_opens_thinking(tokenizer: Any, input_ids: Any) -> bool:
+    """True when the chat template ended the prompt with an open <think> tag.
+
+    Qwen3-style templates do this, so the model's first tokens are already reasoning.
+    """
+    try:
+        tail = tokenizer.decode(input_ids[0][-16:], skip_special_tokens=False)
+    except Exception:
+        return False
+    return isinstance(tail, str) and tail.rstrip().endswith(_THINK_OPEN)
+
+
+def _split_thinking_blocks(
+    raw_text: str, prompt_opened_thinking: bool = False
+) -> Tuple[Optional[str], str]:
+    """Separate <think>...</think> (including prompt-opened ...</think>) from final answer.
+
+    When the prompt opened <think> and the output never closes it (generation hit
+    max_tokens mid-reasoning), all of the output is reasoning and there is no answer yet.
+    """
     if not raw_text:
         return None, ""
+    if prompt_opened_thinking and _THINK_CLOSE not in raw_text:
+        return raw_text.strip() or None, ""
     reasoning_parts: List[str] = []
     remaining = raw_text
 
@@ -1250,7 +1270,10 @@ class ModelRuntime:
         new_tokens = output_ids[0][prompt_tokens:]
         raw_text = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
         text, hit_stop = _apply_stop_sequences(raw_text, stop_sequences)
-        reasoning_text, text = _split_thinking_blocks(text)
+        reasoning_text, text = _split_thinking_blocks(
+            text,
+            prompt_opened_thinking=_prompt_opens_thinking(self.tokenizer, inputs["input_ids"]),
+        )
         completion_tokens = int(new_tokens.shape[-1])
 
         tools_active = bool(req.tools) and not _is_tool_choice_none(req.tool_choice)
