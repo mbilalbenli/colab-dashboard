@@ -1,49 +1,106 @@
 # Colab Dashboard
 
-Colab Dashboard is an open-source desktop app (Tauri v2, Rust, React) that runs Google Colab GPU runtimes (`T4`, `L4`, `A100`, `H100`) behind dual local OpenAI-compatible (`http://127.0.0.1:8765/openai/v1`, with `/v1` compatibility) and Anthropic-compatible (`http://127.0.0.1:8765/anthropic`) routers on a single configurable port protected by local API key authentication. It includes per-service idle shutdown, Compute Unit (CU) spend limits, live VM system resources, selectable VM shutdown controls, Google Drive model weight caching, redacted diagnostic log exports, and an interactive spotlight tour.
+[![Release](https://img.shields.io/github/v/release/mbilalbenli/colab-dashboard?style=flat-square)](https://github.com/mbilalbenli/colab-dashboard/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+[![Stack](https://img.shields.io/badge/Tauri%20v2-Rust%20%7C%20Axum%20%7C%20React%2019-7c3aed?style=flat-square)](#architecture)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-10b981?style=flat-square)](#pre-built-installers-github-releases)
 
-Türkçe özet: Colab Dashboard, Google Colab GPU oturumlarını (`T4`, `L4`, `A100`, `H100`) tek bir yapılandırılabilir yerel port üzerinde yerel API anahtarı doğrulamalı OpenAI uyumlu (`/openai/v1` ve `/v1`) ve Anthropic uyumlu (`/anthropic`) yönlendiriciler aracılığıyla yöneten açık kaynaklı bir masaüstü uygulamasıdır. Servis bazlı boşta kapanma süresi, Compute Unit (CU) harcama limiti, canlı VM donanım kaynakları, seçilebilir VM kapatma, Google Drive model önbellekleme, hassas veri maskelemeli log dışa aktarımı ve etkileşimli arayüz turu içerir.
+**Turn Google Colab GPUs (`T4`, `L4`, `A100`, `H100`, `G4`) into a local OpenAI- & Anthropic-compatible AI gateway and MCP server — managed from one native desktop app.**
 
-## What it runs
+Colab Dashboard is an open-source desktop application built with **Tauri v2, Rust, Axum, and React** that eliminates the friction of managing remote Colab notebooks by hand. Instead of juggling browser tabs, manual SSH tunnels, and runaway Compute Unit (CU) bills, Colab Dashboard runs your GPU workers behind a single configurable local port (`:8765`) with auto-wake on incoming API requests, per-service idle shutdown, live hardware telemetry, CU spend guardrails, Google Drive model weight caching, and a built-in Model Context Protocol (MCP) server.
+
+---
+
+## Why Colab Dashboard?
+
+- **Use Colab GPUs with your favorite developer tools:** Point **Claude Code** at `/anthropic` or **Codex CLI / OpenAI SDKs / Open WebUI** at `/openai/v1` (with `/v1` compatibility) on a single local port protected by optional API key authentication.
+- **Zero-babysitting cost control:** Incoming requests wake sleeping GPU VMs automatically (`Auto-Wake`), while a background watchdog stops idle runtimes after your configured timeout or when daily/session CU limits are reached.
+- **Full visibility across all Colab runtimes:** Monitor and stop every active VM on your Google account — including external browser notebooks and standalone CLI sessions — with live GPU/VRAM/temperature/power/RAM/disk metrics and 24h / 7d / 30d CU history charts.
+- **Agent-ready out of the box:** Expose 10 built-in MCP tools over HTTP (`:8766/mcp`) or stdio (`colab-dashboard --mcp`) with live audit logs and optional manual approval mode.
+
+---
+
+## Screenshots
+
+### Dashboard — Active GPU Services & Live Hardware Telemetry
+![Colab Dashboard — Active GPU Services](docs/screenshots/dashboard.png)
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>Machines &amp; Credits</strong><br/>
+      <img src="docs/screenshots/machines-credits.png" alt="Machines and Credits" />
+    </td>
+    <td width="50%">
+      <strong>Dual API Router (OpenAI &amp; Anthropic)</strong><br/>
+      <img src="docs/screenshots/router.png" alt="Dual API Router" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>Built-in MCP Server &amp; Audit Log</strong><br/>
+      <img src="docs/screenshots/mcp.png" alt="MCP Server" />
+    </td>
+    <td width="50%">
+      <strong>Multi-Thread Chat &amp; Vision Playground</strong><br/>
+      <img src="docs/screenshots/chat.png" alt="Chat and Vision Playground" />
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>More screenshots (Settings, Idle Timeouts, Retry &amp; Drive Cache)</summary>
+<br/>
+<img src="docs/screenshots/settings.png" alt="Settings" />
+</details>
+
+---
+
+## What It Runs
 
 The app manages three independent Colab GPU workers over SSH tunnels:
 
-1. Uncensored Multimodal Chat & Vision (`qwen_vl`, `/openai/v1/chat/completions`, `/v1/chat/completions`, and `/anthropic/v1/messages`, SSE streaming, tool calling, base64 and URL image inputs) — defaulting to `huihui-ai/Huihui-Qwen3.8-27B-abliterated` on A100/H100 with Gemma-4 and Qwen3-VL options for L4/T4.
-2. Uncensored Image Generation (`flux`, `/openai/v1/images/generations` and `/v1/images/generations`, safety checker disabled, 4-bit NF4 support, automatic default LoRA and per-request Hugging Face LoRA loading) — defaulting to `unsloth/Krea-2-Turbo` paired with `Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora` on A100/H100, alongside `OzzyGT/Krea_2_Turbo_bnb_nf4`, `MOSS-Image-SFT`, `Z-Image-Turbo`, `FLUX.2-dev-bnb-4bit`, `Chroma1-HD`, `FLUX.2-klein-4B`, and `FLUX.1-dev-bnb-4bit`.
-3. Multi-model Turkish TTS (`tts_tr`, `/openai/v1/audio/speech` and `/v1/audio/speech`, WAV/MP3 output, zero-shot voice cloning on Chatterbox Multilingual, Coqui XTTS-v2, and F5-TTS Turkish, plus Meta MMS-TTS and Piper ONNX).
+1. **Uncensored Multimodal Chat & Vision (`qwen_vl`)** — `/openai/v1/chat/completions`, `/v1/chat/completions`, and `/anthropic/v1/messages` with SSE streaming, tool calling, and base64/URL image inputs. Defaults to `huihui-ai/Huihui-Qwen3.8-27B-abliterated` on A100/H100 with Gemma-4 and Qwen3-VL options for L4/T4.
+2. **Uncensored Image Generation (`flux`)** — `/openai/v1/images/generations` and `/v1/images/generations` with safety checker disabled, 4-bit NF4 support, automatic default LoRA, and per-request Hugging Face LoRA loading. Defaults to `unsloth/Krea-2-Turbo` paired with `Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora` on A100/H100, alongside `OzzyGT/Krea_2_Turbo_bnb_nf4`, `MOSS-Image-SFT`, `Z-Image-Turbo`, `FLUX.2-dev-bnb-4bit`, `Chroma1-HD`, `FLUX.2-klein-4B`, and `FLUX.1-dev-bnb-4bit`.
+3. **Multi-Model Turkish TTS (`tts_tr`)** — `/openai/v1/audio/speech` and `/v1/audio/speech` with WAV/MP3 output and zero-shot voice cloning on Chatterbox Multilingual, Coqui XTTS-v2, and F5-TTS Turkish, plus Meta MMS-TTS and Piper ONNX.
 
-Incoming API calls wake a sleeping service automatically when auto-wake is enabled, and the background watchdog stops each VM after its configured idle timeout or when daily/session CU limits are reached. Model weights can be cached in Google Drive via `HF_HOME` and `TTS_HOME`, and custom Hugging Face repositories can be added from Settings.
+Model weights can be cached in Google Drive via `HF_HOME` and `TTS_HOME`, and custom Hugging Face repositories can be added directly from **Settings**.
 
-## Interactive spotlight tour, multi-chat, MCP, and diagnostics export
+---
 
-- Concurrent multi-chat in the Chat & Vision playground saves threads to disk (`list_chats`, `create_chat`, `save_chat`, `rename_chat`, `delete_chat`) and keeps background streams running when you switch threads or views.
-- Dual OpenAI & Anthropic routers share one user-configurable `api_port` (default `8765`) and local API key authentication (`Authorization: Bearer <key>` or `x-api-key: <key>`), ready for Codex / OpenAI SDKs (`/openai/v1`) and Claude Code (`/anthropic`).
-- Built-in Model Context Protocol (MCP) server exposed over a configurable HTTP port (`POST http://127.0.0.1:8766/mcp` by default, hot-rebindable live from `MCP` or `Settings`, or shared with `api_port`) and stdio (`colab-dashboard --mcp`, optional `--port <PORT>` / `--url <URL>`) with 10 tools for VM lifecycle, model management, chat/vision, image generation, Turkish TTS, and run history. The `MCP` page shows live calls, optional manual approval mode (`require_approval`), and copyable `mcp_config.json` snippets.
-- On first visit to each view (`dashboard`, `chat`, `flux`, `tts`, `mcp`, `logs`, `settings`), a spotlight coachmark tour highlights active controls and saves section completion in `config.json`. Open the `?` menu in the top bar to replay any section or reset the full tour.
-- The `Logs & Diagnostics` page filters live worker and CLI output by service, level, or search query, and exports `.log`, `.json`, or GitHub Issue Markdown reports (copy to clipboard or save to file). Before export, `hf_token`, `api_key`, Bearer tokens, `hf_*` tokens, OAuth codes, and OS home paths are automatically redacted.
+## Key Capabilities
 
-## Machines & Credits page / Makineler & Kredi sayfası
+### Dual OpenAI & Anthropic Router, Multi-Chat, MCP & Diagnostics
+- **Concurrent multi-chat** in the Chat & Vision playground saves threads to disk (`list_chats`, `create_chat`, `save_chat`, `rename_chat`, `delete_chat`) and keeps background streams running when you switch threads or views.
+- **Single-port dual router** (`api_port`, default `8765`) with local API key authentication (`Authorization: Bearer <key>` or `x-api-key: <key>`), ready for Codex / OpenAI SDKs (`/openai/v1`) and Claude Code (`/anthropic`).
+- **Built-in Model Context Protocol (MCP) server** exposed over a configurable HTTP port (`POST http://127.0.0.1:8766/mcp` by default, hot-rebindable live from `MCP` or `Settings`, or shared with `api_port`) and stdio (`colab-dashboard --mcp`, optional `--port <PORT>` / `--url <URL>`) with 10 tools for VM lifecycle, model management, chat/vision, image generation, Turkish TTS, and run history. The `MCP` page displays live calls, optional manual approval mode (`require_approval`), and copyable `mcp_config.json` snippets.
+- **Interactive spotlight tour:** On first visit to each view (`dashboard`, `chat`, `flux`, `tts`, `mcp`, `logs`, `settings`), a spotlight coachmark tour highlights active controls and persists section completion in `config.json`. Open the `?` menu in the top bar to replay any section or reset the tour.
+- **Redacted diagnostics export:** The `Logs & Diagnostics` page filters live worker and CLI output by service, level, or search query, and exports `.log`, `.json`, or GitHub Issue Markdown reports. Before export, `hf_token`, `api_key`, Bearer tokens, `hf_*` tokens, OAuth codes, and OS home paths are automatically redacted.
 
+### Machines & Credits
 - Lists **every** Colab runtime assigned to the active account via `colab sessions`, including ones opened outside the app (browser notebooks, plain `colab new`, other devices). Each machine is tagged `Dashboard`, `CLI`, or `External`.
-- **Live load** (toggle, on by default while the page is open): every 20 s each machine is sampled through a separate, temporary Jupyter kernel (never the notebook's own kernel) for GPU utilisation, VRAM, temperature, power, CPU %, RAM, disk, and VM uptime; the kernel is shut down right after. Sampling may keep an idle browser runtime from timing out, so it only runs while the page is visible.
-- **Stop** any machine after a confirmation: service VMs use the normal stop path, named CLI sessions use `colab stop`, and external runtimes are unassigned by endpoint through the `colab` CLI's own Python environment (same `--auth`/`--config` flags, so multi-account works).
-- **CU history**: every usage refresh is thinned (≤ 1 sample / 5 min unless something changed) and stored per account in `<config>/colab-dashboard/usage_history/<account>.jsonl` (35-day retention). The page shows balance, current rate, spend in range, projected time to empty, a balance line chart, a per-period spend bar chart (24 h hourly, 7 d per 6 h, 30 d daily), and a table view. Balance increases are counted as top-ups, not negative spend.
+- **Live load sampling** (enabled by default while the page is open): every 20 s each machine is sampled via a separate, temporary Jupyter kernel (never the notebook's own kernel) for GPU utilization, VRAM, temperature, power draw, CPU %, RAM, disk, and VM uptime; the temporary kernel is shut down immediately afterward.
+- **Safe remote stop:** Stop any machine after confirmation — service VMs use the standard stop path, named CLI sessions use `colab stop`, and external runtimes are unassigned via the `colab` CLI's own Python environment (supporting multi-account setups).
+- **CU usage history:** Every usage refresh is thinned (≤ 1 sample / 5 min unless changed) and stored per account in `<config>/colab-dashboard/usage_history/<account>.jsonl` (35-day retention). Displays balance, current burn rate, spend in range, projected time to empty, balance line chart, per-period spend bar chart (24 h hourly, 7 d per 6 h, 30 d daily), and table view. Balance increases are counted as top-ups rather than negative spend.
 - Tauri commands: `list_machines`, `stop_machine`, `probe_machine_load`, `get_usage_history`; event: `machines-updated`.
 
-Türkçe: Yeni sayfa, uygulama dışında açılanlar dahil hesaptaki tüm açık makineleri, anlık GPU/CPU/RAM yükünü ve CU (kredi) tüketim geçmişini 24 saat / 7 gün / 30 gün grafikleriyle gösterir; makineler onayla durdurulabilir.
+---
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     Client["OpenAI / Anthropic Client (Codex / Claude Code / WebUI / curl)"] -->|HTTP :8765 (/openai/v1 & /anthropic)| Gateway["Colab Dashboard (Rust Tauri v2 + Axum)"]
+    Agent["MCP Client (IDE / AI Agent)"] -->|HTTP :8766/mcp or stdio| Gateway
     Gateway -->|SSH Tunnel :18001| Qwen["Colab VM 1 (qwen_vl_server.py)"]
     Gateway -->|SSH Tunnel :18002| Flux["Colab VM 2 (flux_server.py)"]
     Gateway -->|SSH Tunnel :18003| TTS["Colab VM 3 (tts_turkish_server.py)"]
     Gateway -.->|15s Watchdog & CU Limit| CLI["google-colab-cli"]
 ```
 
-## Verified model catalog (`colab-workers/models_catalog.json`)
+---
+
+## Verified Model Catalog (`colab-workers/models_catalog.json`)
 
 | Service | Model ID | Hugging Face repo | Rec. GPU | VRAM | Notes |
 | --- | --- | --- | --- | --- | --- |
@@ -69,25 +126,27 @@ flowchart LR
 | `tts_tr` | `mms-tts-tur` | `facebook/mms-tts-tur` | T4 | 1 GB | Meta VITS Turkish TTS |
 | `tts_tr` | `piper-tr-dfki` | `rhasspy/piper-voices` | T4 | 1 GB | ONNX `tr_TR-dfki-medium` voice |
 
-## Reddit Research & Model Selection Rationale
+### Model Selection Rationale
 
 Catalog defaults were selected using community benchmarks and ablation/censorship reports across `r/LocalLLaMA`, `r/StableDiffusion`, `r/comfyui`, and `abliterlitics.dev`:
 
 - **Chat & Vision (`qwen_vl`)**: `huihui-ai/Huihui-Qwen3.8-27B-abliterated` (alongside `trohrbaugh/Qwen3.8-27B-heretic-ara` and `Huihui-Qwen3-VL-32B-Instruct-abliterated`) delivers substantially stronger multi-turn instruction adherence, tool-calling accuracy, and vision reasoning than older Qwen2.5-VL 7B checkpoints while maintaining low refusal rates on A100/H100 GPUs. For L4 and T4 tiers, `TrevorJS/gemma-4-12B-it-uncensored`, `huihui-ai/Huihui-Qwen3-VL-8B-Instruct-abliterated`, `llmfan46/gemma-4-E4B-it-ultra-uncensored-heretic`, and `huihui-ai/Huihui-Qwen3-VL-4B-Instruct-abliterated` preserve lightweight uncensored multimodal capability.
-- **Image Generation (`flux`)**: `unsloth/Krea-2-Turbo` paired with `Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora` (and `OzzyGT/Krea_2_Turbo_bnb_nf4` for L4/T4) provides 8-step photorealistic output with native `Krea2Pipeline` support in `diffusers>=0.43.0` and zero gating. The catalog retains `OpenMOSS-Team/MOSS-Image-SFT` (strongest native uncensored anatomy without LoRAs), `Tongyi-MAI/Z-Image-Turbo` (fast 8-step photorealism), `diffusers/FLUX.2-dev-bnb-4bit`, `lodestones/Chroma1-HD`, `black-forest-labs/FLUX.2-klein-4B`, and `diffusers/FLUX.1-dev-bnb-4bit`.
+- **Image Generation (`flux`)**: `unsloth/Krea-2-Turbo` paired with `Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora` (and `OzzyGT/Krea_2_Turbo_bnb_nf4` for L4/T4) provides 8-step photorealistic output with native `Krea2Pipeline` support in `diffusers>=0.43.0` and zero gating. The catalog retains `OpenMOSS-Team/MOSS-Image-SFT`, `Tongyi-MAI/Z-Image-Turbo`, `diffusers/FLUX.2-dev-bnb-4bit`, `lodestones/Chroma1-HD`, `black-forest-labs/FLUX.2-klein-4B`, and `diffusers/FLUX.1-dev-bnb-4bit`.
 - **Evaluated & Rejected Image Candidates**:
-  - `MiniMaxAI/MiniMax-H3-Image`: Although open-weights (`gated=False`), its active BF16 weight footprint is ~135 GB (33.1B DiT + 66.7 GB external `MiniMaxAI/MiniMax-H3` text encoder + VAE), `MiniMaxH3ImagePipeline` is absent from PyPI `diffusers 0.43.0`, and `r/StableDiffusion` testing reports weak NSFW anatomical training.
-  - `FLUX.1-Krea-dev`: Superseded by `Krea-2-Turbo`; `r/StableDiffusion` feedback confirms its base checkpoint is heavily sanitized/censored and harder to fine-tune compared to Krea 2 + TextFusion Refusal-Reduction LoRA.
+  - `MiniMaxAI/MiniMax-H3-Image`: Although open-weights (`gated=False`), its active BF16 weight footprint is ~135 GB (33.1B DiT + 66.7 GB external `MiniMaxAI/MiniMax-H3` text encoder + VAE) and `MiniMaxH3ImagePipeline` is absent from PyPI `diffusers 0.43.0`.
+  - `FLUX.1-Krea-dev`: Superseded by `Krea-2-Turbo`; community testing confirms its base checkpoint is heavily sanitized and harder to fine-tune compared to Krea 2 + TextFusion Refusal-Reduction LoRA.
 
-## Quickstart / Hızlı başlangıç
+---
 
-### Pre-built installers (GitHub Releases)
+## Quickstart
 
-Download installers from GitHub Releases (built by [`.github/workflows/release.yml`](.github/workflows/release.yml) on `v*` tags and `workflow_dispatch`): `.AppImage` and `.deb` for Linux, `.exe` (NSIS) and `.msi` for Windows.
+### Pre-built Installers (GitHub Releases)
 
-Türkçe: GitHub Releases sayfasından Linux için `.AppImage`/`.deb`, Windows için `.exe`/`.msi` kurulum paketlerini doğrudan indirebilirsiniz.
+Download pre-built installers from [GitHub Releases](https://github.com/mbilalbenli/colab-dashboard/releases) (built automatically by [`.github/workflows/release.yml`](.github/workflows/release.yml) on `v*` tags and `workflow_dispatch`):
+- **Linux:** `.AppImage` and `.deb`
+- **Windows:** `.exe` (NSIS) and `.msi`
 
-### Linux and macOS
+### Linux and macOS (Build from Source)
 
 ```bash
 # 1. Check dependencies, install uv/google-colab-cli if missing, and build release binary
@@ -103,7 +162,7 @@ colab auth login
 
 `scripts/setup.sh` verifies Linux Tauri v2 system libraries (printing Ubuntu, Arch, and Fedora install commands if missing), installs Rust, `uv`, `google-colab-cli`, and `bun`/`npm` when absent, builds `ui/dist`, and compiles `src-tauri/target/release/colab-dashboard` with `--features custom-protocol`.
 
-### Windows
+### Windows (Build from Source)
 
 ```powershell
 # 1. Check Rust, MSVC/WebView2, Bun/npm, colab/WSL2 and build release .exe
@@ -116,31 +175,31 @@ run.bat
 powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
 ```
 
-Windows and WSL2 note: `google-colab-cli` targets Linux and macOS. If no native `colab` binary is on `PATH`, Colab Dashboard falls back to `wsl colab` (converting Windows paths to `/mnt/<drive>/...` and forwarding SSH tunnels through WSL). Install and log in once inside WSL2:
+**Windows & WSL2 note:** `google-colab-cli` targets Linux and macOS. If no native `colab` binary is on `PATH`, Colab Dashboard automatically falls back to `wsl colab` (converting Windows paths to `/mnt/<drive>/...` and forwarding SSH tunnels through WSL). Install and sign in once inside WSL2:
 
 ```powershell
 wsl bash -lc "pip install google-colab-cli && colab auth login"
 ```
 
-Türkçe: Windows'ta yerel `colab` bulunamazsa uygulama otomatik olarak WSL2 içindeki `wsl colab` komutunu kullanır; yukarıdaki komutla WSL2 içinde tek seferlik kurulum ve giriş yapmanız yeterlidir.
-
-### Development mode
+### Development Mode
 
 ```bash
 cd ui && bun install && cd ..   # or: npm install
 cd src-tauri && cargo tauri dev
 ```
 
-## OpenAI & Anthropic Router API examples
+---
+
+## OpenAI & Anthropic Router API Examples
 
 Default local gateway endpoints (on configurable `api_port`, default `8765`):
 
-- OpenAI-compatible router (Codex / OpenAI SDKs): `http://127.0.0.1:8765/openai/v1` (with `/v1` backwards-compatible alias)
-- Anthropic-compatible router (Claude Code): `http://127.0.0.1:8765/anthropic` (`POST /anthropic/v1/messages`)
+- **OpenAI-compatible router** (Codex / OpenAI SDKs): `http://127.0.0.1:8765/openai/v1` (with `/v1` backwards-compatible alias)
+- **Anthropic-compatible router** (Claude Code): `http://127.0.0.1:8765/anthropic` (`POST /anthropic/v1/messages`)
 
-Include `-H "Authorization: Bearer <your-key>"` or `-H "x-api-key: <your-key>"` when local API key auth is enabled in Settings. Service boot and model-load status is exposed at `GET http://127.0.0.1:8765/openai/v1/services/status`.
+Include `-H "Authorization: Bearer <your-key>"` or `-H "x-api-key: <your-key>"` when local API key authentication is enabled in Settings. Service boot and model-load status is exposed at `GET http://127.0.0.1:8765/openai/v1/services/status`.
 
-### Chat and vision (`qwen_vl`)
+### Chat & Vision (`qwen_vl`)
 
 ```bash
 curl http://127.0.0.1:8765/openai/v1/chat/completions \
@@ -149,7 +208,7 @@ curl http://127.0.0.1:8765/openai/v1/chat/completions \
   -d '{
     "model": "huihui-qwen38-27b-abliterated",
     "messages": [
-      {"role": "user", "content": "Merhaba, kendini kısaca tanıtır mısın?"}
+      {"role": "user", "content": "Introduce yourself in one sentence."}
     ],
     "stream": false
   }'
@@ -171,7 +230,7 @@ curl http://127.0.0.1:8765/anthropic/v1/messages \
   }'
 ```
 
-### Image generation (`flux`)
+### Image Generation (`flux`)
 
 ```bash
 curl http://127.0.0.1:8765/openai/v1/images/generations \
@@ -199,6 +258,8 @@ curl http://127.0.0.1:8765/openai/v1/audio/speech \
   }' --output output_tr.wav
 ```
 
+### Python OpenAI SDK
+
 ```python
 from openai import OpenAI
 
@@ -209,6 +270,8 @@ resp = client.chat.completions.create(
 )
 print(resp.choices[0].message.content)
 ```
+
+---
 
 ## Testing (Test Impact Analysis)
 
@@ -235,7 +298,7 @@ To avoid re-running every Rust, frontend, worker, and E2E suite on small edits, 
 ./scripts/test-tia.sh --dry-run --json
 ```
 
-### Flags and mapping behavior
+### Flags & Mapping Behavior
 
 - `--dry-run`: Print selected commands and exit `0` without running tests.
 - `--all`: Force the full test suite (`cargo test`, `colab-workers/tests`, `scripts/tests/test_tia.py`, `tsc --noEmit`, `tour:sha --check`, `vitest run`, and `e2e/tests`).
@@ -250,6 +313,8 @@ Mapping rules:
 - **Colab workers (`colab-workers/**`)**: Runs targeted `pytest` with `-B -p no:cacheprovider` (and maps `models_catalog.json` to `test_qwen_vl_server.py`, Rust `config::tests`, and catalog/hygiene E2E specs).
 - **E2E (`e2e/tests/**`)**: Selects impacted Tier 1/Tier 2 feature suites for changed backend/UI/worker modules (rebuild `ui/dist` and `src-tauri` release binary before running E2E against Rust/UI changes).
 - **Fallbacks**: Edits to shared build/test infrastructure (`Cargo.toml`, `ui/package.json`, `e2e/conftest.py`, `e2e/harness/**`, `e2e/shims/**`, `scripts/tia.py`) or running without `.git` (and without `--files`) fall back to the full suite; docs-only changes (`*.md` outside `e2e/`) exit `0` with no code tests.
+
+---
 
 ## License
 
