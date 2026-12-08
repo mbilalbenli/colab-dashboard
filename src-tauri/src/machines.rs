@@ -20,7 +20,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 const UNASSIGN_TIMEOUT_SECS: u64 = 45;
-const PROBE_TIMEOUT_SECS: u64 = 75;
+const PROBE_TIMEOUT_SECS: u64 = 45;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -280,48 +280,23 @@ pub async fn stop_machine(state: &Arc<AppState>, machine_id: &str) -> Result<Mac
 /// CLI's Typer app so global flags (`--auth`, `--config`) are parsed exactly like `colab` does.
 ///
 /// * `dash-unassign ENDPOINT`: re-checks the endpoint is still assigned, then unassigns it.
-/// * `dash-probe [ENDPOINT...]`: for each assignment, opens a *separate, temporary* Jupyter
-///   kernel (never the notebook's own kernel), samples GPU/CPU/RAM/disk, and shuts that kernel
-///   down again. Probes run in parallel; one `DASH_PROBE`/`DASH_PROBE_ERR` line per endpoint.
+/// * `dash-probe ENDPOINT...`: reads each named assignment's load from the runtime proxy's
+///   `GET /api/colab/resources` (the endpoint Colab's own RAM/Disk/GPU indicator polls). It
+///   never opens, connects to or shuts down a Jupyter kernel: creating a kernel per probe leaked
+///   zmq sockets in jupyter-server until `POST /api/kernels` failed and Colab recreated the VM.
+///   Endpoints must be named explicitly; with none it does nothing. One `DASH_PROBE`/
+///   `DASH_PROBE_ERR` line per endpoint.
 pub(crate) const HELPER_PY: &str = r#"import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional
 
+import requests
 import typer
 from colab_cli.cli import app
 from colab_cli.common import state
 
-REMOTE_PROBE = r'''
-import json, os, shutil, subprocess, time
-r = {}
-try:
-    out = subprocess.run(
-        ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
-         "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout
-    r["gpus"] = [[x.strip() for x in ln.split(",")] for ln in out.strip().splitlines() if ln.strip()]
-except Exception as e:
-    r["gpus"] = []
-def _cpu():
-    with open("/proc/stat") as f:
-        v = [int(x) for x in f.readline().split()[1:]]
-    return sum(v), v[3] + v[4]
-t1, i1 = _cpu(); time.sleep(0.5); t2, i2 = _cpu()
-r["cpu_pct"] = round(100.0 * (1 - (i2 - i1) / max(1, t2 - t1)), 1)
-r["cpu_cores"] = os.cpu_count()
-r["load1"] = os.getloadavg()[0]
-m = {}
-with open("/proc/meminfo") as f:
-    for ln in f:
-        k, v = ln.split(":", 1)
-        m[k] = int(v.split()[0])
-r["mem_kb"] = [m.get("MemTotal"), m.get("MemAvailable")]
-d = shutil.disk_usage("/")
-r["disk"] = [d.used, d.total]
-with open("/proc/uptime") as f:
-    r["uptime"] = float(f.read().split()[0])
-print("DASH_PROBE_JSON" + json.dumps(r))
-'''
+XSSI_PREFIX = ")]}'"
 
 
 @app.command(name="dash-unassign", hidden=True)
@@ -341,30 +316,31 @@ def _dash_unassign(endpoint: str):
 
 
 def _probe_one(a):
-    from colab_cli.runtime import ColabRuntime
-
-    rt = ColabRuntime(a.runtime_proxy_info.url, a.runtime_proxy_info.token)
+    info = a.runtime_proxy_info
+    url = info.url.rstrip("/") + "/api/colab/resources"
     try:
-        outs = rt.execute_code(REMOTE_PROBE, timeout=25)
-        for o in outs or []:
-            text = o.get("text") or ""
-            for line in text.splitlines():
-                if line.startswith("DASH_PROBE_JSON"):
-                    return a.endpoint, line[len("DASH_PROBE_JSON"):], None
-        return a.endpoint, None, "no probe output"
+        r = requests.get(
+            url,
+            headers={"X-Colab-Runtime-Proxy-Token": info.token, "X-Colab-Client-Agent": "colab-cli"},
+            params={"authuser": "0"},
+            timeout=15,
+        )
+        if r.status_code != 200:
+            return a.endpoint, None, "resources endpoint returned HTTP " + str(r.status_code)
+        body = r.text
+        if body.startswith(XSSI_PREFIX):
+            body = body.split("\n", 1)[1] if "\n" in body else ""
+        return a.endpoint, json.dumps(json.loads(body)), None
     except Exception as e:
         return a.endpoint, None, (type(e).__name__ + ": " + str(e)).replace("\n", " ")[:300]
-    finally:
-        try:
-            rt.stop(shutdown_kernel=True)
-        except Exception:
-            pass
 
 
 @app.command(name="dash-probe", hidden=True)
 def _dash_probe(endpoints: Optional[List[str]] = typer.Argument(None)):
     wanted = set(endpoints or [])
-    targets = [a for a in state.client.list_assignments() if not wanted or a.endpoint in wanted]
+    if not wanted:
+        return
+    targets = [a for a in state.client.list_assignments() if a.endpoint in wanted]
     if not targets:
         return
     with ThreadPoolExecutor(max_workers=min(6, len(targets))) as pool:
@@ -565,45 +541,61 @@ fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
+/// Maps a `GET /api/colab/resources` body to a load sample. That endpoint reports memory, disks
+/// and GPUs only; CPU, load average, uptime, GPU temperature and power stay `None`.
 pub(crate) fn parse_probe_payload(raw: &str, now: DateTime<Utc>) -> Result<MachineLoad, String> {
     let v: serde_json::Value =
         serde_json::from_str(raw.trim()).map_err(|e| format!("bad probe JSON: {e}"))?;
+    if !v.is_object() {
+        return Err("bad probe JSON: expected an object".to_string());
+    }
+    let b_to_mib = |b: f64| (b / 1024.0 / 1024.0).round();
+    let b_to_gib = |b: f64| round1(b / 1024.0 / 1024.0 / 1024.0);
+    let b_to_gb = |b: f64| round1(b / 1e9);
     let gpus = v
         .get("gpus")
         .and_then(|g| g.as_array())
         .map(|rows| {
             rows.iter()
-                .filter_map(|row| row.as_array())
-                .map(|cols| GpuLoad {
-                    name: cols.first().and_then(|c| c.as_str()).map(|s| s.trim().to_string()),
-                    util_pct: num(cols.get(1)),
-                    mem_used_mb: num(cols.get(2)),
-                    mem_total_mb: num(cols.get(3)),
-                    temp_c: num(cols.get(4)),
-                    power_w: num(cols.get(5)),
+                .filter(|row| row.is_object())
+                .map(|g| GpuLoad {
+                    name: g.get("name").and_then(|n| n.as_str()).map(|s| s.trim().to_string()),
+                    // A 0..1 fraction (`0.11` = 11 %).
+                    util_pct: num(g.get("gpuUtilization")).map(|u| round1((u * 100.0).clamp(0.0, 100.0))),
+                    mem_used_mb: num(g.get("memoryUsedBytes")).map(b_to_mib),
+                    mem_total_mb: num(g.get("memoryTotalBytes")).map(b_to_mib),
+                    temp_c: None,
+                    power_w: None,
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let mem = v.get("mem_kb").and_then(|m| m.as_array());
-    let mem_total_kb = mem.and_then(|m| num(m.first()));
-    let mem_avail_kb = mem.and_then(|m| num(m.get(1)));
-    let kb_to_gb = |kb: f64| round1(kb / 1024.0 / 1024.0);
-    let disk = v.get("disk").and_then(|d| d.as_array());
-    let b_to_gb = |b: f64| round1(b / 1e9);
+    let mem = v.get("memory");
+    let mem_total = mem.and_then(|m| num(m.get("totalBytes")));
+    let mem_free = mem.and_then(|m| num(m.get("freeBytes")));
+    let disks: Vec<&serde_json::Value> = v
+        .get("disks")
+        .and_then(|d| d.as_array())
+        .map(|d| d.iter().filter_map(|x| x.get("filesystem")).collect())
+        .unwrap_or_default();
+    let disk = disks
+        .iter()
+        .find(|fs| fs.get("label").and_then(|l| l.as_str()) == Some("kernel"))
+        .or_else(|| disks.first())
+        .copied();
     Ok(MachineLoad {
         gpus,
-        cpu_pct: num(v.get("cpu_pct")).map(|p| p.clamp(0.0, 100.0)),
-        cpu_cores: num(v.get("cpu_cores")).map(|c| c.max(0.0) as u32),
-        load_avg_1m: num(v.get("load1")).map(|l| (l * 100.0).round() / 100.0),
-        ram_used_gb: match (mem_total_kb, mem_avail_kb) {
-            (Some(t), Some(a)) => Some(kb_to_gb((t - a).max(0.0))),
+        cpu_pct: None,
+        cpu_cores: None,
+        load_avg_1m: None,
+        ram_used_gb: match (mem_total, mem_free) {
+            (Some(t), Some(f)) => Some(b_to_gib((t - f).max(0.0))),
             _ => None,
         },
-        ram_total_gb: mem_total_kb.map(kb_to_gb),
-        disk_used_gb: disk.and_then(|d| num(d.first())).map(b_to_gb),
-        disk_total_gb: disk.and_then(|d| num(d.get(1))).map(b_to_gb),
-        uptime_secs: num(v.get("uptime")),
+        ram_total_gb: mem_total.map(b_to_gib),
+        disk_used_gb: disk.and_then(|d| num(d.get("usedBytes"))).map(b_to_gb),
+        disk_total_gb: disk.and_then(|d| num(d.get("totalBytes"))).map(b_to_gb),
+        uptime_secs: None,
         sampled_at: Some(now),
         error: None,
     })
@@ -637,13 +629,30 @@ pub(crate) fn parse_probe_output(stdout: &str, now: DateTime<Utc>) -> HashMap<St
     out
 }
 
-/// Samples live load on every assigned machine. Overlapping calls are skipped (the in-flight
-/// probe's result is returned to both callers via the cache).
+/// Endpoints the load probe may touch: only machines this app started. CLI sessions and external
+/// assignments belong to other tools or projects and are never sampled.
+pub(crate) fn probe_targets(machines: &[MachineInfo]) -> Vec<String> {
+    machines
+        .iter()
+        .filter(|m| m.origin == MachineOrigin::Dashboard)
+        .filter_map(|m| m.endpoint.clone())
+        .filter(|e| is_valid_endpoint(e))
+        .collect()
+}
+
+/// Samples live load on the machines this app owns (see [`probe_targets`]). Overlapping calls are
+/// skipped (the in-flight probe's result is returned to both callers via the cache).
 pub async fn probe_machine_load(state: &Arc<AppState>) -> Result<MachinesSnapshot, String> {
     let Ok(_guard) = state.machine_probe_lock.try_lock() else {
         return Ok(snapshot(state).await);
     };
-    let (ok, stdout, stderr) = run_helper(state, &["dash-probe"], PROBE_TIMEOUT_SECS).await?;
+    let targets = probe_targets(&state.machines.lock().await.last);
+    if targets.is_empty() {
+        return Ok(snapshot(state).await);
+    }
+    let mut args: Vec<&str> = vec!["dash-probe"];
+    args.extend(targets.iter().map(String::as_str));
+    let (ok, stdout, stderr) = run_helper(state, &args, PROBE_TIMEOUT_SECS).await?;
     let loads = parse_probe_output(&stdout, Utc::now());
     if loads.is_empty() && !ok {
         let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
@@ -741,11 +750,13 @@ mod tests {
     #[test]
     fn parses_probe_output_success_and_errors() {
         let now = Utc::now();
+        // Shape captured from `GET /api/colab/resources` on a live L4 runtime (08.12).
         let out = concat!(
-            "DASH_PROBE gpu-l4-a {\"gpus\": [[\"NVIDIA L4\", \"37\", \"8120\", \"23034\", \"62\", \"17.51\"]], ",
-            "\"cpu_pct\": 9.2, \"cpu_cores\": 12, \"load1\": 1.884, \"mem_kb\": [55530568, 52331808], ",
-            "\"disk\": [34782515200, 253055008768], \"uptime\": 1621.57}\n",
-            "DASH_PROBE_ERR gpu-t4-b TimeoutError: kernel did not start\n",
+            "DASH_PROBE gpu-l4-a {\"memory\": {\"totalBytes\": 56863301632, \"freeBytes\": 39452549120}, ",
+            "\"disks\": [{\"filesystem\": {\"label\": \"kernel\", \"totalBytes\": 253055008768, \"usedBytes\": 9023508480}}], ",
+            "\"gpus\": [{\"name\": \"NVIDIA L4\", \"memoryUsedBytes\": 4123000832, \"memoryTotalBytes\": 24152899584, ",
+            "\"gpuUtilization\": 0.11, \"memoryUtilization\": 0.03, \"everUsed\": true}]}\n",
+            "DASH_PROBE_ERR gpu-t4-b resources endpoint returned HTTP 502\n",
             "[colab] unrelated banner line\n",
         );
         let loads = parse_probe_output(out, now);
@@ -753,28 +764,56 @@ mod tests {
         let a = &loads["gpu-l4-a"];
         assert_eq!(a.gpus.len(), 1);
         assert_eq!(a.gpus[0].name.as_deref(), Some("NVIDIA L4"));
-        assert_eq!(a.gpus[0].util_pct, Some(37.0));
+        assert_eq!(a.gpus[0].util_pct, Some(11.0));
+        assert_eq!(a.gpus[0].mem_used_mb, Some(3932.0));
         assert_eq!(a.gpus[0].mem_total_mb, Some(23034.0));
-        assert_eq!(a.cpu_pct, Some(9.2));
-        assert_eq!(a.cpu_cores, Some(12));
-        assert_eq!(a.load_avg_1m, Some(1.88));
         assert_eq!(a.ram_total_gb, Some(53.0));
-        assert_eq!(a.ram_used_gb, Some(3.1));
+        assert_eq!(a.ram_used_gb, Some(16.2));
+        assert_eq!(a.disk_used_gb, Some(9.0));
         assert_eq!(a.disk_total_gb, Some(253.1));
-        assert_eq!(a.uptime_secs, Some(1621.57));
+        assert_eq!(a.cpu_pct, None);
+        assert_eq!(a.uptime_secs, None);
         assert!(a.error.is_none());
-        assert!(loads["gpu-t4-b"].error.as_deref().unwrap().contains("TimeoutError"));
+        assert!(loads["gpu-t4-b"].error.as_deref().unwrap().contains("HTTP 502"));
     }
 
     #[test]
-    fn probe_payload_tolerates_missing_gpu_and_na_values() {
-        let l = parse_probe_payload(r#"{"gpus": [["Tesla T4", "[N/A]", "0", "15360", "40", "[N/A]"]], "cpu_pct": 140}"#, Utc::now()).unwrap();
-        assert_eq!(l.gpus[0].util_pct, None);
-        assert_eq!(l.gpus[0].power_w, None);
-        assert_eq!(l.cpu_pct, Some(100.0));
-        let cpu_only = parse_probe_payload(r#"{"gpus": []}"#, Utc::now()).unwrap();
+    fn probe_payload_tolerates_missing_sections() {
+        let l = parse_probe_payload(r#"{"gpus": [{"name": "Tesla T4", "gpuUtilization": 1.7}]}"#, Utc::now()).unwrap();
+        assert_eq!(l.gpus[0].util_pct, Some(100.0));
+        assert_eq!(l.gpus[0].mem_total_mb, None);
+        assert_eq!(l.ram_total_gb, None);
+        assert_eq!(l.disk_total_gb, None);
+        let cpu_only = parse_probe_payload(r#"{"memory": {"totalBytes": 1073741824, "freeBytes": 0}, "disks": []}"#, Utc::now()).unwrap();
         assert!(cpu_only.gpus.is_empty());
+        assert_eq!(cpu_only.ram_used_gb, Some(1.0));
         assert!(parse_probe_payload("not json", Utc::now()).is_err());
+        assert!(parse_probe_payload("[]", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn probe_targets_only_dashboard_machines() {
+        let mut seen = HashMap::new();
+        let machines = build_machines(
+            &[
+                sess("colabdash-flux", Some("own-1"), "L4"),
+                sess("hs-l4", Some("cli-1"), "L4"),
+                sess("?", Some("ext-1"), "L4"),
+                sess("colabdash-qwen_vl", None, "A100"),
+            ],
+            &mut seen,
+            Utc::now(),
+        );
+        assert_eq!(probe_targets(&machines), vec!["own-1".to_string()]);
+        assert!(probe_targets(&machines[1..3]).is_empty());
+    }
+
+    #[test]
+    fn helper_never_touches_kernels() {
+        assert!(HELPER_PY.contains("/api/colab/resources"));
+        for forbidden in ["ColabRuntime", "execute_code", "shutdown_kernel", "/api/kernels"] {
+            assert!(!HELPER_PY.contains(forbidden), "helper must not use {forbidden}");
+        }
     }
 
     #[cfg(unix)]

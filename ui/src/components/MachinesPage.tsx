@@ -33,7 +33,17 @@ import {
 } from '../api/tauri';
 
 const LIST_INTERVAL_MS = 30_000;
-const LOAD_INTERVAL_MS = 20_000;
+// Each probe is one HTTP read of the runtime's resource endpoint; no kernel is created.
+const LOAD_INTERVAL_MS = 60_000;
+// Machines this app did not start belong to other tools or projects; their load is never probed.
+const NOT_SAMPLED: Record<LanguageCode, string> = { tr: 'Ölçülmüyor', en: 'Not sampled' };
+
+const isSampled = (m: MachineInfo) => m.origin === 'dashboard';
+
+/** Probing runs only while the page is visible and the window has focus. */
+function pageActive(): boolean {
+  return document.visibilityState !== 'hidden' && document.hasFocus();
+}
 const HISTORY_INTERVAL_MS = 60_000;
 const SERIES_COLOR = '#818cf8';
 
@@ -209,8 +219,9 @@ const MachineCard: React.FC<{
   onRetryLoad: () => void;
 }> = ({ m, t, language, liveLoad, stopping, probeStartedAt, onStop, onRetryLoad }) => {
   const tm = t.machines;
-  const load = m.load;
-  const probing = probeStartedAt != null;
+  const sampled = isSampled(m);
+  const load = sampled ? m.load : null;
+  const probing = sampled && probeStartedAt != null;
   const now = useNow(probing);
   const elapsed = probing ? Math.max(0, Math.round((now - probeStartedAt) / 1000)) : 0;
   const hasReading = !!load && !(load.error && !load.gpus?.length && load.cpu_pct == null);
@@ -233,7 +244,7 @@ const MachineCard: React.FC<{
     <div
       className={`machine-card origin-${m.origin}${stopping ? ' is-stopping' : ''}`}
       data-testid={`machine-${m.id}`}
-      aria-busy={stopping || (liveLoad && !hasReading && !(load?.error && !probing))}
+      aria-busy={stopping || (sampled && liveLoad && !hasReading && !(load?.error && !probing))}
     >
       <div className="machine-head">
         <div className="machine-identity">
@@ -357,6 +368,8 @@ const MachineCard: React.FC<{
             </span>
           </div>
         </>
+      ) : !sampled ? (
+        <div className="machine-load-note">{NOT_SAMPLED[language]}</div>
       ) : !liveLoad ? (
         <div className="machine-load-note">{tm.loadOff}</div>
       ) : load?.error && !probing ? (
@@ -384,7 +397,6 @@ const MachineCard: React.FC<{
               {tm.loadPending}
               {probing && elapsed > 0 ? ` · ${elapsed} ${tm.secondsShort}` : ''}
             </span>
-            <span className="machine-load-hint">{tm.loadFirstHint}</span>
           </div>
         </div>
       )}
@@ -669,6 +681,7 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
   const [history, setHistory] = useState<UsageHistoryReport | null>(null);
   const [showTable, setShowTable] = useState(false);
   const probingRef = useRef(false);
+  const lastProbeAtRef = useRef(0);
   const [probeStartedAt, setProbeStartedAt] = useState<number | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
 
@@ -686,8 +699,9 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
   }, []);
 
   const refreshLoad = useCallback(async () => {
-    if (probingRef.current || document.visibilityState === 'hidden') return;
+    if (probingRef.current || !pageActive()) return;
     probingRef.current = true;
+    lastProbeAtRef.current = Date.now();
     setProbeStartedAt(Date.now());
     try {
       const s = await probeMachineLoad();
@@ -718,12 +732,23 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
   }, [refreshList]);
 
   const machineCount = snap?.machines.length ?? 0;
+  const sampledCount = snap?.machines.filter(isSampled).length ?? 0;
   useEffect(() => {
-    if (!liveLoad || machineCount === 0) return;
+    if (!liveLoad || sampledCount === 0) return;
     void refreshLoad();
     const id = setInterval(() => void refreshLoad(), LOAD_INTERVAL_MS);
-    return () => clearInterval(id);
-  }, [liveLoad, machineCount, refreshLoad]);
+    // Catch up when the user returns, but never faster than the interval.
+    const onReturn = () => {
+      if (Date.now() - lastProbeAtRef.current >= LOAD_INTERVAL_MS) void refreshLoad();
+    };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+    };
+  }, [liveLoad, sampledCount, refreshLoad]);
 
   useEffect(() => {
     void refreshHistory();
