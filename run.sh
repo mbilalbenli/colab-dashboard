@@ -68,7 +68,8 @@ needs_rebuild() {
 DID_REBUILD=false
 if [[ "$NO_BUILD" == "false" ]] && needs_rebuild; then
   echo "[run] Build is missing or out of date — rebuilding via scripts/setup.sh..."
-  "$ROOT_DIR/scripts/setup.sh"
+  # Low priority so a rebuild does not starve other work on this machine.
+  nice -n 10 "$ROOT_DIR/scripts/setup.sh"
   if [[ -n "$CURRENT_REV" ]]; then
     mkdir -p "$(dirname "$STAMP_FILE")"
     printf '%s\n' "$CURRENT_REV" > "$STAMP_FILE"
@@ -96,7 +97,11 @@ if [[ "$DID_REBUILD" == "true" ]] || running_differs; then
   if pgrep -x colab-dashboard >/dev/null 2>&1; then
     echo "[run] Stopping older running Colab Dashboard instance..."
     pkill -TERM -x colab-dashboard 2>/dev/null || true
-    sleep 1.5
+    # Give it up to 10 s to shut down cleanly (tunnels, child processes) before forcing it.
+    for _ in $(seq 1 20); do
+      pgrep -x colab-dashboard >/dev/null 2>&1 || break
+      sleep 0.5
+    done
     if pgrep -x colab-dashboard >/dev/null 2>&1; then
       pkill -KILL -x colab-dashboard 2>/dev/null || true
       sleep 0.5
