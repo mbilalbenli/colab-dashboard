@@ -284,6 +284,10 @@ pub async fn stop_machine(state: &Arc<AppState>, machine_id: &str) -> Result<Mac
 ///   (`/api/colab/resources` and `/api/status`) directly without opening any Jupyter kernel or
 ///   WebSocket, sampling GPU/VRAM/RAM/disk/uptime in parallel; emits one
 ///   `DASH_PROBE`/`DASH_PROBE_ERR` line per endpoint.
+/// * `dash-heal-kernel SESSION_NAME`: inspects `GET /api/kernels` over HTTP (no kernel spawned),
+///   verifies whether the session's recorded `kernel_id` still exists, pins the active live kernel
+///   (and reaps 0-connection orphans via `DELETE /api/kernels/{id}`) or clears a stale `kernel_id`
+///   when no live kernels remain so subsequent `colab exec` calls do not leak kernels.
 pub(crate) const HELPER_PY: &str = r#"import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -406,6 +410,72 @@ def _dash_probe(endpoints: Optional[List[str]] = typer.Argument(None)):
                 typer.echo("DASH_PROBE " + endpoint + " " + payload)
             else:
                 typer.echo("DASH_PROBE_ERR " + endpoint + " " + (err or "unknown error"))
+
+
+@app.command(name="dash-heal-kernel", hidden=True)
+def _dash_heal_kernel(session_name: str):
+    sess = state.store.get(session_name)
+    if sess is None or not getattr(sess, "url", None) or not getattr(sess, "token", None):
+        typer.echo("DASH_HEAL skipped no_session")
+        return
+
+    url = sess.url.rstrip("/")
+    headers = {
+        "X-Colab-Runtime-Proxy-Token": sess.token,
+        "X-Colab-Client-Agent": "colab-cli",
+        "Accept": "application/json",
+    }
+    resp = requests.get(f"{url}/api/kernels", headers=headers, timeout=12)
+    resp.raise_for_status()
+    kernels = json.loads(_strip_xssi(resp.text))
+    if not isinstance(kernels, list):
+        kernels = []
+    live_kernels = [k for k in kernels if isinstance(k, dict) and k.get("id")]
+    live_ids = [k["id"] for k in live_kernels]
+    recorded = getattr(sess, "kernel_id", None)
+
+    if recorded and recorded in live_ids:
+        typer.echo(f"DASH_HEAL ok {recorded} {len(live_ids)}")
+        return
+
+    if live_kernels:
+        candidates = [
+            k for k in live_kernels
+            if (k.get("execution_state") or "").lower() != "starting"
+        ] or live_kernels
+        chosen = max(candidates, key=lambda k: k.get("last_activity") or "")
+        chosen_id = chosen["id"]
+        sess.kernel_id = chosen_id
+        sess.session_id = None
+        state.store.add(sess)
+
+        reaped = 0
+        for k in live_kernels:
+            kid = k["id"]
+            if kid == chosen_id:
+                continue
+            try:
+                conns = int(k.get("connections") or 0)
+            except (TypeError, ValueError):
+                conns = 1
+            if conns == 0:
+                try:
+                    del_resp = requests.delete(f"{url}/api/kernels/{kid}", headers=headers, timeout=8)
+                    if del_resp.ok:
+                        reaped += 1
+                except Exception:
+                    pass
+
+        typer.echo(f"DASH_HEAL pinned {chosen_id} {len(live_ids)} {reaped}")
+        return
+
+    if recorded is not None or getattr(sess, "session_id", None) is not None:
+        sess.kernel_id = None
+        sess.session_id = None
+        state.store.add(sess)
+        typer.echo("DASH_HEAL cleared 0")
+    else:
+        typer.echo("DASH_HEAL clean 0")
 
 
 sys.argv = ["colab"] + sys.argv[1:]
@@ -705,6 +775,117 @@ pub async fn probe_machine_load(state: &Arc<AppState>) -> Result<MachinesSnapsho
     Ok(snapshot(state).await)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KernelHealResult {
+    Ok {
+        kernel_id: String,
+        live_count: usize,
+    },
+    Pinned {
+        kernel_id: String,
+        live_count: usize,
+        reaped: usize,
+    },
+    Cleared,
+    Clean,
+    Skipped,
+}
+
+pub(crate) fn parse_heal_output(stdout: &str) -> Option<KernelHealResult> {
+    for line in stdout.lines() {
+        let Some(rest) = line.trim().strip_prefix("DASH_HEAL ") else {
+            continue;
+        };
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        match parts.as_slice() {
+            ["ok", kernel_id, count] => {
+                let live_count = count.parse().unwrap_or(1);
+                return Some(KernelHealResult::Ok {
+                    kernel_id: (*kernel_id).to_string(),
+                    live_count,
+                });
+            }
+            ["pinned", kernel_id, count, reaped] => {
+                return Some(KernelHealResult::Pinned {
+                    kernel_id: (*kernel_id).to_string(),
+                    live_count: count.parse().unwrap_or(1),
+                    reaped: reaped.parse().unwrap_or(0),
+                });
+            }
+            ["cleared", ..] => return Some(KernelHealResult::Cleared),
+            ["clean", ..] => return Some(KernelHealResult::Clean),
+            ["skipped", ..] => return Some(KernelHealResult::Skipped),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Best-effort pre-exec kernel heal: ensures `colab`'s stored `kernel_id` points to a live kernel
+/// (or is cleared if none exist) before worker setup or `colab exec` runs, preventing
+/// `colab_cli 0.8.0` from spawning a new unrecorded kernel on every call after a container recycle.
+pub async fn heal_session_kernel(
+    state: &Arc<AppState>,
+    service: Option<ServiceId>,
+    session_name: &str,
+) {
+    match run_helper(state, &["dash-heal-kernel", session_name], 20).await {
+        Ok((true, stdout, _)) => match parse_heal_output(&stdout) {
+            Some(KernelHealResult::Pinned {
+                kernel_id,
+                live_count,
+                reaped,
+            }) => {
+                state
+                    .push_log(
+                        service,
+                        LogLevel::Info,
+                        format!(
+                            "Pinned live kernel `{kernel_id}` for `{session_name}` ({live_count} live, reaped {reaped} orphan(s))."
+                        ),
+                    )
+                    .await;
+            }
+            Some(KernelHealResult::Cleared) => {
+                state
+                    .push_log(
+                        service,
+                        LogLevel::Info,
+                        format!(
+                            "Cleared stale kernel_id for `{session_name}` (0 live kernels); next exec will pin a fresh kernel."
+                        ),
+                    )
+                    .await;
+            }
+            _ => {}
+        },
+        Ok((false, stdout, stderr)) => {
+            let detail = if !stderr.trim().is_empty() {
+                stderr.trim()
+            } else {
+                stdout.trim()
+            };
+            let tail = detail.lines().last().unwrap_or("unknown error");
+            state
+                .push_log(
+                    service,
+                    LogLevel::Warn,
+                    format!("Kernel heal pre-check for `{session_name}` exited non-zero: {tail}"),
+                )
+                .await;
+        }
+        Err(err) => {
+            state
+                .push_log(
+                    service,
+                    LogLevel::Warn,
+                    format!("Kernel heal pre-check for `{session_name}` skipped: {err}"),
+                )
+                .await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -816,6 +997,171 @@ mod tests {
         assert!(!HELPER_PY.contains("execute_code"));
         assert!(!HELPER_PY.contains("shutdown_kernel"));
         assert!(HELPER_PY.contains("/api/colab/resources"));
+        assert!(HELPER_PY.contains("dash-heal-kernel"));
+        assert!(HELPER_PY.contains("/api/kernels"));
+    }
+
+    #[test]
+    fn parses_heal_kernel_output() {
+        assert_eq!(
+            parse_heal_output("banner\nDASH_HEAL ok k-123 1\n"),
+            Some(KernelHealResult::Ok {
+                kernel_id: "k-123".into(),
+                live_count: 1,
+            })
+        );
+        assert_eq!(
+            parse_heal_output("DASH_HEAL pinned k-live 3 2\n"),
+            Some(KernelHealResult::Pinned {
+                kernel_id: "k-live".into(),
+                live_count: 3,
+                reaped: 2,
+            })
+        );
+        assert_eq!(parse_heal_output("DASH_HEAL cleared 0\n"), Some(KernelHealResult::Cleared));
+        assert_eq!(parse_heal_output("DASH_HEAL clean 0\n"), Some(KernelHealResult::Clean));
+        assert_eq!(parse_heal_output("DASH_HEAL skipped no_session\n"), Some(KernelHealResult::Skipped));
+        assert_eq!(parse_heal_output("unrelated\n"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dash_heal_kernel_pins_live_kernel_reaps_orphans_and_clears_when_empty() {
+        let Ok(py) = which_python3() else { return };
+        let dir = std::env::temp_dir().join(format!("cd-heal-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper_path = dir.join("helper.py");
+        std::fs::write(&helper_path, HELPER_PY).unwrap();
+
+        let runner = r#"
+import http.server, json, os, sys, threading, types
+
+deleted = []
+kernels_payload = []
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/api/kernels":
+            body = json.dumps(kernels_payload).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+    def do_DELETE(self):
+        deleted.append(self.path)
+        self.send_response(204)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+port = srv.server_address[1]
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+# Provide lightweight stubs for typer, colab_cli, and (if absent) requests.
+try:
+    import requests as _req  # noqa: F401
+except ImportError:
+    import urllib.request, urllib.error
+    req_mod = types.ModuleType("requests")
+    class _Resp:
+        def __init__(self, status, text):
+            self.status_code = status
+            self.ok = 200 <= status < 300
+            self.text = text
+        def raise_for_status(self):
+            if not self.ok:
+                raise RuntimeError(f"HTTP {self.status_code}")
+    def _do(method, url, headers=None, timeout=None):
+        req = urllib.request.Request(url, headers=headers or {}, method=method)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return _Resp(r.status, r.read().decode())
+    req_mod.get = lambda u, headers=None, timeout=None: _do("GET", u, headers, timeout)
+    req_mod.delete = lambda u, headers=None, timeout=None: _do("DELETE", u, headers, timeout)
+    sys.modules["requests"] = req_mod
+
+typer_mod = types.ModuleType("typer")
+cmds = {}
+class _App:
+    def command(self, name=None, hidden=False):
+        def dec(fn):
+            cmds[name or fn.__name__] = fn
+            return fn
+        return dec
+    def __call__(self):
+        pass
+typer_mod.Argument = lambda default=None: default
+typer_mod.echo = lambda msg: print(msg)
+typer_mod.Exit = SystemExit
+sys.modules["typer"] = typer_mod
+
+class _Sess:
+    def __init__(self, url, token, kernel_id, session_id):
+        self.url = url
+        self.token = token
+        self.kernel_id = kernel_id
+        self.session_id = session_id
+
+sess = _Sess(f"http://127.0.0.1:{port}", "tok-1", "k-old", "s-old")
+saved = []
+class _Store:
+    def get(self, name):
+        return sess if name == "colabdash-qwen_vl" else None
+    def add(self, s):
+        saved.append((s.kernel_id, s.session_id))
+    def list(self):
+        return {}
+
+state_obj = types.SimpleNamespace(store=_Store(), client=types.SimpleNamespace(list_assignments=lambda: []))
+colab_cli = types.ModuleType("colab_cli")
+colab_cli_cli = types.ModuleType("colab_cli.cli")
+colab_cli_cli.app = _App()
+colab_cli_common = types.ModuleType("colab_cli.common")
+colab_cli_common.state = state_obj
+sys.modules["colab_cli"] = colab_cli
+sys.modules["colab_cli.cli"] = colab_cli_cli
+sys.modules["colab_cli.common"] = colab_cli_common
+
+helper_path = sys.argv[1]
+sys.argv = ["colab"]
+with open(helper_path) as f:
+    exec(compile(f.read(), helper_path, "exec"), {"__name__": "__main__"})
+
+# Case 1: stale kernel_id; live active kernel + orphan 0-connection kernel -> pins live and reaps orphan
+kernels_payload = [
+    {"id": "k-orphan", "execution_state": "idle", "connections": 0, "last_activity": "2026-12-08T10:00:00Z"},
+    {"id": "k-live", "execution_state": "idle", "connections": 1, "last_activity": "2026-12-08T10:05:00Z"},
+]
+cmds["dash-heal-kernel"]("colabdash-qwen_vl")
+assert sess.kernel_id == "k-live", sess.kernel_id
+assert sess.session_id is None
+assert deleted == ["/api/kernels/k-orphan"], deleted
+
+# Case 2: stale kernel_id; 0 live kernels -> clears kernel_id and session_id
+sess.kernel_id = "k-gone"
+sess.session_id = "s-gone"
+kernels_payload = []
+cmds["dash-heal-kernel"]("colabdash-qwen_vl")
+assert sess.kernel_id is None and sess.session_id is None
+
+srv.shutdown()
+"#;
+        let out = std::process::Command::new(&py)
+            .args(["-c", runner, helper_path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "python helper heal test failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("DASH_HEAL pinned k-live 2 1"), "{stdout}");
+        assert!(stdout.contains("DASH_HEAL cleared 0"), "{stdout}");
     }
 
     #[test]

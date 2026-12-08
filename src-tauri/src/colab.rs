@@ -2307,6 +2307,8 @@ async fn launch_remote_worker(
         )
         .await;
 
+    crate::machines::heal_session_kernel(state, Some(service), session_name).await;
+
     let exec_script = build_remote_exec_launch_script(
         service,
         remote_script,
@@ -3102,6 +3104,8 @@ async fn start_service_inner(
     if is_service_cancelled(state, service).await {
         return Err("Startup cancelled by user".to_string());
     }
+
+    crate::machines::heal_session_kernel(state, Some(service), session_name).await;
 
     // 2. Optionally mount & verify Google Drive for Hugging Face / TTS cache persistence
     let mut drive_verified_mounted = false;
