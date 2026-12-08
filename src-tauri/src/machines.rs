@@ -280,48 +280,36 @@ pub async fn stop_machine(state: &Arc<AppState>, machine_id: &str) -> Result<Mac
 /// CLI's Typer app so global flags (`--auth`, `--config`) are parsed exactly like `colab` does.
 ///
 /// * `dash-unassign ENDPOINT`: re-checks the endpoint is still assigned, then unassigns it.
-/// * `dash-probe [ENDPOINT...]`: for each assignment, opens a *separate, temporary* Jupyter
-///   kernel (never the notebook's own kernel), samples GPU/CPU/RAM/disk, and shuts that kernel
-///   down again. Probes run in parallel; one `DASH_PROBE`/`DASH_PROBE_ERR` line per endpoint.
+/// * `dash-probe [ENDPOINT...]`: for each assignment, queries the runtime proxy's HTTP endpoints
+///   (`/api/colab/resources` and `/api/status`) directly without opening any Jupyter kernel or
+///   WebSocket, sampling GPU/VRAM/RAM/disk/uptime in parallel; emits one
+///   `DASH_PROBE`/`DASH_PROBE_ERR` line per endpoint.
 pub(crate) const HELPER_PY: &str = r#"import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from typing import List, Optional
 
+import requests
 import typer
 from colab_cli.cli import app
 from colab_cli.common import state
 
-REMOTE_PROBE = r'''
-import json, os, shutil, subprocess, time
-r = {}
-try:
-    out = subprocess.run(
-        ["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
-         "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10).stdout
-    r["gpus"] = [[x.strip() for x in ln.split(",")] for ln in out.strip().splitlines() if ln.strip()]
-except Exception as e:
-    r["gpus"] = []
-def _cpu():
-    with open("/proc/stat") as f:
-        v = [int(x) for x in f.readline().split()[1:]]
-    return sum(v), v[3] + v[4]
-t1, i1 = _cpu(); time.sleep(0.5); t2, i2 = _cpu()
-r["cpu_pct"] = round(100.0 * (1 - (i2 - i1) / max(1, t2 - t1)), 1)
-r["cpu_cores"] = os.cpu_count()
-r["load1"] = os.getloadavg()[0]
-m = {}
-with open("/proc/meminfo") as f:
-    for ln in f:
-        k, v = ln.split(":", 1)
-        m[k] = int(v.split()[0])
-r["mem_kb"] = [m.get("MemTotal"), m.get("MemAvailable")]
-d = shutil.disk_usage("/")
-r["disk"] = [d.used, d.total]
-with open("/proc/uptime") as f:
-    r["uptime"] = float(f.read().split()[0])
-print("DASH_PROBE_JSON" + json.dumps(r))
-'''
+_XSSI_PREFIX = ")]}'\n"
+
+
+def _strip_xssi(text: str) -> str:
+    if text.startswith(_XSSI_PREFIX):
+        return text[len(_XSSI_PREFIX):]
+    if text.startswith(")]}'"):
+        return text[4:].lstrip()
+    return text
+
+
+def _bytes_to_mb(val) -> Optional[float]:
+    if isinstance(val, (int, float)):
+        return round(float(val) / 1048576.0, 1)
+    return None
 
 
 @app.command(name="dash-unassign", hidden=True)
@@ -341,24 +329,69 @@ def _dash_unassign(endpoint: str):
 
 
 def _probe_one(a):
-    from colab_cli.runtime import ColabRuntime
-
-    rt = ColabRuntime(a.runtime_proxy_info.url, a.runtime_proxy_info.token)
+    url = a.runtime_proxy_info.url.rstrip("/")
+    headers = {
+        "X-Colab-Runtime-Proxy-Token": a.runtime_proxy_info.token,
+        "X-Colab-Client-Agent": "colab-cli",
+        "Accept": "application/json",
+    }
     try:
-        outs = rt.execute_code(REMOTE_PROBE, timeout=25)
-        for o in outs or []:
-            text = o.get("text") or ""
-            for line in text.splitlines():
-                if line.startswith("DASH_PROBE_JSON"):
-                    return a.endpoint, line[len("DASH_PROBE_JSON"):], None
-        return a.endpoint, None, "no probe output"
-    except Exception as e:
-        return a.endpoint, None, (type(e).__name__ + ": " + str(e)).replace("\n", " ")[:300]
-    finally:
+        resp = requests.get(f"{url}/api/colab/resources", headers=headers, timeout=15)
+        resp.raise_for_status()
+        data = json.loads(_strip_xssi(resp.text))
+        r = {}
+
+        gpus = []
+        for g in data.get("gpus") or []:
+            name = g.get("name") or ""
+            util_raw = g.get("gpuUtilization")
+            if isinstance(util_raw, (int, float)):
+                u = float(util_raw)
+                util_pct = round(min(100.0, max(0.0, u * 100.0 if u <= 1.0 else u)), 1)
+            else:
+                util_pct = None
+            gpus.append([
+                name,
+                util_pct,
+                _bytes_to_mb(g.get("memoryUsedBytes")),
+                _bytes_to_mb(g.get("memoryTotalBytes")),
+                None,
+                None,
+            ])
+        r["gpus"] = gpus
+
+        mem = data.get("memory") or {}
+        mem_total = mem.get("totalBytes")
+        mem_free = mem.get("freeBytes")
+        if isinstance(mem_total, (int, float)) and isinstance(mem_free, (int, float)):
+            r["mem_kb"] = [int(mem_total) // 1024, int(mem_free) // 1024]
+
+        disks = data.get("disks") or []
+        chosen_fs = None
+        for d in disks:
+            fs = (d or {}).get("filesystem") or {}
+            if fs.get("label") == "kernel":
+                chosen_fs = fs
+                break
+            if chosen_fs is None and isinstance(fs.get("totalBytes"), (int, float)) and fs["totalBytes"] > 0:
+                chosen_fs = fs
+        if chosen_fs is not None:
+            r["disk"] = [chosen_fs.get("usedBytes"), chosen_fs.get("totalBytes")]
+
         try:
-            rt.stop(shutdown_kernel=True)
+            st_resp = requests.get(f"{url}/api/status", headers=headers, timeout=10)
+            if st_resp.ok:
+                st = json.loads(_strip_xssi(st_resp.text))
+                started = st.get("started")
+                if isinstance(started, str) and started:
+                    dt = datetime.fromisoformat(started.replace("Z", "+00:00"))
+                    r["uptime"] = round(max(0.0, (datetime.now(timezone.utc) - dt).total_seconds()), 1)
         except Exception:
             pass
+
+        return a.endpoint, json.dumps(r), None
+    except Exception as e:
+        return a.endpoint, None, (type(e).__name__ + ": " + str(e)).replace("\n", " ")[:300]
 
 
 @app.command(name="dash-probe", hidden=True)
@@ -775,6 +808,34 @@ mod tests {
         let cpu_only = parse_probe_payload(r#"{"gpus": []}"#, Utc::now()).unwrap();
         assert!(cpu_only.gpus.is_empty());
         assert!(parse_probe_payload("not json", Utc::now()).is_err());
+    }
+
+    #[test]
+    fn helper_py_uses_zero_kernel_http_endpoints() {
+        assert!(!HELPER_PY.contains("ColabRuntime"));
+        assert!(!HELPER_PY.contains("execute_code"));
+        assert!(!HELPER_PY.contains("shutdown_kernel"));
+        assert!(HELPER_PY.contains("/api/colab/resources"));
+    }
+
+    #[test]
+    fn parses_zero_kernel_probe_payload() {
+        let now = Utc::now();
+        let l = parse_probe_payload(
+            r#"{"gpus": [["NVIDIA L4", 37.0, 1160.0, 23034.0, null, null]], "mem_kb": [55530568, 51537504], "disk": [3206336512, 253055008768], "uptime": 1363.2}"#,
+            now,
+        )
+        .unwrap();
+        assert_eq!(l.gpus.len(), 1);
+        assert_eq!(l.gpus[0].name.as_deref(), Some("NVIDIA L4"));
+        assert_eq!(l.gpus[0].util_pct, Some(37.0));
+        assert_eq!(l.gpus[0].mem_used_mb, Some(1160.0));
+        assert_eq!(l.gpus[0].mem_total_mb, Some(23034.0));
+        assert_eq!(l.gpus[0].temp_c, None);
+        assert_eq!(l.cpu_pct, None);
+        assert_eq!(l.ram_total_gb, Some(53.0));
+        assert_eq!(l.disk_total_gb, Some(253.1));
+        assert_eq!(l.uptime_secs, Some(1363.2));
     }
 
     #[cfg(unix)]

@@ -213,7 +213,15 @@ const MachineCard: React.FC<{
   const probing = probeStartedAt != null;
   const now = useNow(probing);
   const elapsed = probing ? Math.max(0, Math.round((now - probeStartedAt) / 1000)) : 0;
-  const hasReading = !!load && !(load.error && !load.gpus?.length && load.cpu_pct == null);
+  const hasReading =
+    !!load &&
+    !(
+      load.error &&
+      !load.gpus?.length &&
+      load.cpu_pct == null &&
+      load.ram_total_gb == null &&
+      load.disk_total_gb == null
+    );
   const sampledMs = load?.sampled_at ? Date.parse(load.sampled_at) : NaN;
   const stale =
     hasReading && Number.isFinite(sampledMs) && Date.now() - sampledMs > LOAD_INTERVAL_MS * 3;
