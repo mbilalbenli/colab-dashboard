@@ -390,7 +390,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
     });
 
     await user.click(screen.getByRole('button', { name: 'Settings' }));
-    expect(screen.getByTestId('drive-auth-box')).toHaveTextContent(
+    expect(await screen.findByTestId('drive-auth-box')).toHaveTextContent(
       'https://accounts.google.com/o/oauth2/auth?drive=1'
     );
 
@@ -1032,7 +1032,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
 
     await user.click(screen.getByRole('button', { name: /Chat & Vision/i }));
     expect(screen.getByTestId('global-drive-auth-banner')).toBeInTheDocument();
-    expect(screen.getByTestId('wake-drive-auth-box')).toHaveTextContent(
+    expect(await screen.findByTestId('wake-drive-auth-box')).toHaveTextContent(
       'https://accounts.google.com/o/oauth2/auth?global=1'
     );
 
@@ -1189,7 +1189,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
 
     // Navigate to FLUX Playground and verify live Tauri fetch hits /openai/v1 with Bearer key
     await user.click(screen.getByRole('button', { name: /Image Studio/i }));
-    await user.type(screen.getByPlaceholderText(/Cinematic cyberpunk/i), 'Test prompt');
+    await user.type(await screen.findByPlaceholderText(/Cinematic cyberpunk/i), 'Test prompt');
     await user.click(screen.getByRole('button', { name: 'Generate' }));
 
     await waitFor(() => {

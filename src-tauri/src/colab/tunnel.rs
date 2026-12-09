@@ -445,6 +445,10 @@ pub async fn ensure_tunnel_healthy(
             (resolve_colab_invoker(), list_sessions_for_state(state).await)
         {
             if sessions.iter().any(|s| s.name == session_name) {
+                state
+                    .metrics
+                    .tunnel_reconnects_total
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let remote_port = service.remote_port();
                 let mut ssh_reconnected = false;
                 if spawn_tunnel(state, service, &invoker, &session_name, local_port, remote_port)

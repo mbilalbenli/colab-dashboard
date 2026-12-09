@@ -769,6 +769,7 @@ pub async fn build_diagnostic_export(
                 "config": safe_cfg,
                 "services": services,
                 "usage": safe_usage,
+                "metrics": state.metrics.snapshot(),
                 "mcp_activity": mcp_activity,
                 "logs": logs,
             });

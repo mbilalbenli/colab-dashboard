@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Check,
   ImagePlus,
@@ -12,11 +12,43 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { DriveConnectionState, ModelEntry, ServiceRuntimeState } from '../types/api';
+import type { ChatThread, DriveConnectionState, ModelEntry, ServiceRuntimeState } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { chatManager } from '../store/chatManager';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { WakeStatusCard } from './WakeStatusCard';
+
+const CHAT_WINDOW_STEP = 60;
+
+interface ChatMessageBubbleProps {
+  message: ChatThread['messages'][number];
+  isStreamingTarget: boolean;
+  thinkingLabel: string;
+  streamingLabel: string;
+}
+
+const ChatMessageBubble = React.memo<ChatMessageBubbleProps>(
+  ({ message, isStreamingTarget, thinkingLabel, streamingLabel }) => (
+    <div className={`chat-bubble ${message.role}${message.error ? ' error' : ''}`}>
+      {message.images.map((img, i) => (
+        <img key={i} src={img} alt="attachment" />
+      ))}
+      {message.role === 'assistant' && message.reasoning && (
+        <details className="think-box" open={isStreamingTarget && !message.content}>
+          <summary className="think-summary">{thinkingLabel}</summary>
+          <div className="think-content">{message.reasoning}</div>
+        </details>
+      )}
+      {message.content ||
+        (message.error
+          ? message.error
+          : isStreamingTarget && !message.reasoning
+            ? streamingLabel
+            : '')}
+    </div>
+  )
+);
+ChatMessageBubble.displayName = 'ChatMessageBubble';
 
 interface ChatPlaygroundProps {
   apiBaseUrl: string;
@@ -55,6 +87,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
   const [dragOver, setDragOver] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const [visibleMsgCount, setVisibleMsgCount] = useState(CHAT_WINDOW_STEP);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -78,6 +111,17 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
   useEffect(() => {
     setMaxTokensDraft(String(activeThread?.max_tokens ?? 2048));
   }, [activeThread?.id, activeThread?.max_tokens]);
+
+  useEffect(() => {
+    setVisibleMsgCount(CHAT_WINDOW_STEP);
+  }, [activeThread?.id]);
+
+  const allMessages = activeThread?.messages ?? [];
+  const visibleMessages = useMemo(() => {
+    if (allMessages.length <= visibleMsgCount) return allMessages;
+    return allMessages.slice(allMessages.length - visibleMsgCount);
+  }, [allMessages, visibleMsgCount]);
+  const hiddenMessageCount = Math.max(0, allMessages.length - visibleMessages.length);
 
   const commitMaxTokens = () => {
     if (!activeThread) return;
@@ -425,7 +469,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
             />
           )}
 
-          {!activeThread || activeThread.messages.length === 0 ? (
+          {!activeThread || allMessages.length === 0 ? (
             <div
               style={{
                 margin: 'auto',
@@ -438,34 +482,34 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
               {t.chat.emptyState}
             </div>
           ) : (
-            activeThread.messages.map((m, idx) => {
-              const isStreamingTarget =
-                isActiveStreaming &&
-                m.role === 'assistant' &&
-                !m.error &&
-                idx === activeThread.messages.length - 1;
-              return (
-                <div key={m.id} className={`chat-bubble ${m.role}${m.error ? ' error' : ''}`}>
-                  {m.images.map((img, i) => (
-                    <img key={i} src={img} alt="attachment" />
-                  ))}
-                  {m.role === 'assistant' && m.reasoning && (
-                    <details className="think-box" open={isStreamingTarget && !m.content}>
-                      <summary className="think-summary">
-                        {t.chat.thinkingLabel}
-                      </summary>
-                      <div className="think-content">{m.reasoning}</div>
-                    </details>
-                  )}
-                  {m.content ||
-                    (m.error
-                      ? m.error
-                      : isStreamingTarget && !m.reasoning
-                        ? t.chat.streaming
-                        : '')}
+            <>
+              {hiddenMessageCount > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="chat-load-older"
+                    onClick={() => setVisibleMsgCount((c) => c + CHAT_WINDOW_STEP)}
+                  >
+                    {`+${Math.min(hiddenMessageCount, CHAT_WINDOW_STEP)} / ${hiddenMessageCount}`}
+                  </button>
                 </div>
-              );
-            })
+              )}
+              {visibleMessages.map((m, idx) => (
+                <ChatMessageBubble
+                  key={m.id}
+                  message={m}
+                  isStreamingTarget={
+                    isActiveStreaming &&
+                    m.role === 'assistant' &&
+                    !m.error &&
+                    idx === visibleMessages.length - 1
+                  }
+                  thinkingLabel={t.chat.thinkingLabel}
+                  streamingLabel={t.chat.streaming}
+                />
+              ))}
+            </>
           )}
           <div ref={messagesEndRef} />
         </div>

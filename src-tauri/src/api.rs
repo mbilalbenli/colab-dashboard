@@ -97,6 +97,71 @@ fn anthropic_v1_routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         ))
 }
 
+fn resolve_request_id(headers: &HeaderMap) -> String {
+    if let Some(raw) = headers.get("x-request-id").and_then(|v| v.to_str().ok()) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && trimmed.len() <= 64
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && b != b'\\')
+        {
+            return trimmed.to_string();
+        }
+    }
+    let hex = uuid::Uuid::new_v4().simple().to_string();
+    format!("req-{}", &hex[..8])
+}
+
+async fn request_correlation_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let req_id = resolve_request_id(req.headers());
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let started = std::time::Instant::now();
+    state
+        .metrics
+        .http_requests_total
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+    let mut resp = next.run(req).await;
+    let status = resp.status();
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+
+    if status.is_client_error() || status.is_server_error() {
+        state
+            .metrics
+            .http_errors_total
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    if let Ok(hdr_val) = HeaderValue::from_str(&req_id) {
+        resp.headers_mut().insert("x-request-id", hdr_val);
+    }
+    if status.is_server_error() {
+        tracing::warn!(
+            req_id = %req_id,
+            method = %method,
+            path = %path,
+            status = status.as_u16(),
+            duration_ms = elapsed_ms,
+            "http request failed"
+        );
+    } else if path != "/health" || status != StatusCode::OK {
+        tracing::info!(
+            req_id = %req_id,
+            method = %method,
+            path = %path,
+            status = status.as_u16(),
+            duration_ms = elapsed_ms,
+            "http request completed"
+        );
+    }
+    resp
+}
+
 pub fn build_api_router(state: Arc<AppState>, include_mcp: bool) -> Router {
     let mut router = Router::new()
         .route("/health", get(health))
@@ -114,7 +179,12 @@ pub fn build_api_router(state: Arc<AppState>, include_mcp: bool) -> Router {
         router = router.merge(mcp_routes);
     }
 
+    let corr_state = Arc::clone(&state);
     router
+        .layer(middleware::from_fn_with_state(
+            corr_state,
+            request_correlation_middleware,
+        ))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -128,9 +198,14 @@ pub fn build_mcp_router(state: Arc<AppState>) -> Router {
             openai_auth_middleware,
         ));
 
+    let corr_state = Arc::clone(&state);
     Router::new()
         .route("/health", get(health))
         .merge(mcp_routes)
+        .layer(middleware::from_fn_with_state(
+            corr_state,
+            request_correlation_middleware,
+        ))
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
@@ -493,9 +568,11 @@ async fn auth_middleware_with_mode(
 
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let services = state.services.read().await.clone();
+    let metrics = state.metrics.snapshot();
     Json(json!({
         "status": "ok",
         "services": services,
+        "metrics": metrics,
     }))
 }
 
@@ -1074,20 +1151,35 @@ mod tests {
         l.local_addr().unwrap().port()
     }
 
-    async fn pick_distinct_free_ports<const N: usize>() -> [u16; N] {
-        let mut listeners = Vec::with_capacity(N);
-        let mut ports = [0u16; N];
-        for slot in &mut ports {
-            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            *slot = l.local_addr().unwrap().port();
-            listeners.push(l);
+    struct ReservedPort(u16, Option<tokio::net::TcpListener>);
+    impl ReservedPort {
+        fn release(&mut self) -> u16 {
+            drop(self.1.take());
+            self.0
         }
-        ports
+    }
+
+    async fn reserve_distinct_ports<const N: usize>() -> [ReservedPort; N] {
+        let mut out = Vec::with_capacity(N);
+        for _ in 0..N {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let p = l.local_addr().unwrap().port();
+            out.push(ReservedPort(p, Some(l)));
+        }
+        out.try_into()
+            .unwrap_or_else(|_| panic!("expected exact port count"))
+    }
+
+    async fn pick_distinct_free_ports<const N: usize>() -> [u16; N] {
+        let reserved = reserve_distinct_ports::<N>().await;
+        reserved.map(|mut r| r.release())
     }
 
     #[tokio::test]
     async fn mcp_port_runs_independently_and_hot_rebinds() {
-        let [api_port, mcp_port_1, mcp_port_2] = pick_distinct_free_ports::<3>().await;
+        let [mut r_api, mut r_mcp_1, mut r_mcp_2] = reserve_distinct_ports::<3>().await;
+        let api_port = r_api.release();
+        let mcp_port_1 = r_mcp_1.release();
 
         let cfg = AppConfig {
             api_port,
@@ -1124,7 +1216,8 @@ mod tests {
             .unwrap();
         assert_eq!(mcp1.status(), 200);
 
-        // Live hot-rebind MCP to mcp_port_2
+        // Live hot-rebind MCP to mcp_port_2 (hold reservation until right before rebind)
+        let mcp_port_2 = r_mcp_2.release();
         reconcile_servers(Arc::clone(&state), api_port, mcp_port_2)
             .await
             .expect("hot-rebind to new mcp_port should succeed");
@@ -2128,5 +2221,67 @@ mod tests {
 
         let port = waiter.await.unwrap().expect("waiter should resolve when Running");
         assert_eq!(port, 18999);
+    }
+
+    #[tokio::test]
+    async fn correlation_id_and_runtime_metrics_track_requests_and_errors() {
+        let state = AppState::new(AppConfig {
+            auto_wake: false,
+            ..Default::default()
+        });
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+
+        // 1. Auto-generated x-request-id when omitted
+        let r1 = client
+            .get(format!("http://{addr}/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), 200);
+        let gen_id = r1
+            .headers()
+            .get("x-request-id")
+            .expect("x-request-id header should be attached")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(gen_id.starts_with("req-"), "unexpected request id: {gen_id}");
+
+        // 2. Client-supplied x-request-id echoed back & sleeping 503 increments error counter
+        let err_resp = client
+            .post(format!("http://{addr}/v1/chat/completions"))
+            .header("x-request-id", "trace-e2e-42")
+            .json(&json!({"model": "qwen2.5-vl-7b-abliterated", "messages": []}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(err_resp.status(), 503);
+        assert_eq!(
+            err_resp
+                .headers()
+                .get("x-request-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("trace-e2e-42")
+        );
+
+        let r2: Value = client
+            .get(format!("http://{addr}/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(r2["metrics"]["http_requests_total"].as_u64().unwrap() >= 3);
+        assert_eq!(r2["metrics"]["http_errors_total"].as_u64(), Some(1));
+
+        handle.abort();
     }
 }

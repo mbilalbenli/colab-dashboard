@@ -28,16 +28,58 @@ const APP_ICON_PNG_256: &[u8] = include_bytes!("../icons/128x128@2x.png");
 const APP_ICON_PNG_128: &[u8] = include_bytes!("../icons/128x128.png");
 const APP_ICON_PNG_32: &[u8] = include_bytes!("../icons/32x32.png");
 
-/// Installs user-local hicolor icons and `.desktop` entries on Linux so Wayland/KDE/GNOME
-/// taskbars, titlebars, Alt+Tab, and `notify-send` notifications display the real app icon
-/// even when launched from a local binary or AppImage.
 #[cfg(target_os = "linux")]
-fn ensure_linux_desktop_integration() {
-    let Some(data_dir) = dirs::data_dir() else {
-        return;
-    };
-    let mut changed = false;
+fn compute_desktop_integration_stamp(exec_cmd: &str, icon_value: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"colab-desktop-v1:");
+    hasher.update(exec_cmd.as_bytes());
+    hasher.update(b":");
+    hasher.update(icon_value.as_bytes());
+    for bytes in [
+        APP_ICON_PNG_512,
+        APP_ICON_PNG_256,
+        APP_ICON_PNG_128,
+        APP_ICON_PNG_32,
+    ] {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_linux_desktop_integration_in(
+    data_dir: &std::path::Path,
+    exec_cmd: &str,
+) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     let hicolor_dir = data_dir.join("icons").join("hicolor");
+    let apps_dir = data_dir.join("applications");
+    let icon_512_path = hicolor_dir
+        .join("512x512")
+        .join("apps")
+        .join("colab-dashboard.png");
+    let icon_value = icon_512_path.to_string_lossy().to_string();
+    let primary_path = apps_dir.join("colab-dashboard.desktop");
+    let alias_path = apps_dir.join("io.github.colab-dashboard.desktop");
+    let stamp_dir = data_dir.join("colab-dashboard");
+    let stamp_path = stamp_dir.join(".desktop-integration.sha256");
+
+    let expected_stamp = compute_desktop_integration_stamp(exec_cmd, &icon_value);
+    if std::fs::read_to_string(&stamp_path).ok().as_deref() == Some(expected_stamp.as_str())
+        && primary_path.is_file()
+        && alias_path.is_file()
+        && icon_512_path.is_file()
+    {
+        return None;
+    }
+
+    let mut changed = false;
     let icon_targets: &[(&str, &[u8])] = &[
         ("512x512", APP_ICON_PNG_512),
         ("256x256", APP_ICON_PNG_256),
@@ -59,28 +101,10 @@ fn ensure_linux_desktop_integration() {
         }
     }
 
-    let icon_512_path = hicolor_dir
-        .join("512x512")
-        .join("apps")
-        .join("colab-dashboard.png");
-    let icon_value = icon_512_path.to_string_lossy().to_string();
-
-    let exec_cmd = std::env::var("APPIMAGE")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .map(|p| p.to_string_lossy().to_string())
-        })
-        .unwrap_or_else(|| "colab-dashboard".to_string());
-
-    let apps_dir = data_dir.join("applications");
     if std::fs::create_dir_all(&apps_dir).is_ok() {
         let primary_desktop = format!(
             "[Desktop Entry]\nType=Application\nName=Colab Dashboard\nComment=GPU AI orchestrator for Google Colab\nExec=\"{exec_cmd}\"\nIcon={icon_value}\nTerminal=false\nCategories=Development;Utility;\nStartupWMClass=colab-dashboard\n"
         );
-        let primary_path = apps_dir.join("colab-dashboard.desktop");
         if std::fs::read_to_string(&primary_path).ok().as_deref() != Some(&primary_desktop)
             && std::fs::write(&primary_path, primary_desktop).is_ok()
         {
@@ -91,7 +115,6 @@ fn ensure_linux_desktop_integration() {
         let alias_desktop = format!(
             "[Desktop Entry]\nType=Application\nName=Colab Dashboard\nExec=\"{exec_cmd}\"\nIcon={icon_value}\nTerminal=false\nNoDisplay=true\nStartupWMClass=io.github.colab-dashboard\n"
         );
-        let alias_path = apps_dir.join("io.github.colab-dashboard.desktop");
         if std::fs::read_to_string(&alias_path).ok().as_deref() != Some(&alias_desktop)
             && std::fs::write(&alias_path, alias_desktop).is_ok()
         {
@@ -99,30 +122,64 @@ fn ensure_linux_desktop_integration() {
         }
     }
 
+    if std::fs::create_dir_all(&stamp_dir).is_ok() {
+        let _ = std::fs::write(&stamp_path, &expected_stamp);
+    }
+
     if changed {
-        let _ = std::process::Command::new("gtk-update-icon-cache")
-            .args(["-f", "-t"])
-            .arg(&hicolor_dir)
+        Some((hicolor_dir, apps_dir))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn refresh_linux_desktop_caches(hicolor_dir: &std::path::Path, apps_dir: &std::path::Path) {
+    let _ = std::process::Command::new("gtk-update-icon-cache")
+        .args(["-f", "-t"])
+        .arg(hicolor_dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let _ = std::process::Command::new("update-desktop-database")
+        .arg(apps_dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let sycoca_ok = std::process::Command::new("kbuildsycoca6")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !sycoca_ok {
+        let _ = std::process::Command::new("kbuildsycoca5")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
-        let _ = std::process::Command::new("update-desktop-database")
-            .arg(&apps_dir)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        let sycoca_ok = std::process::Command::new("kbuildsycoca6")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !sycoca_ok {
-            let _ = std::process::Command::new("kbuildsycoca5")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
+    }
+}
+
+/// Installs user-local hicolor icons and `.desktop` entries on Linux so Wayland/KDE/GNOME
+/// taskbars, titlebars, Alt+Tab, and `notify-send` notifications display the real app icon
+/// even when launched from a local binary or AppImage.
+#[cfg(target_os = "linux")]
+fn ensure_linux_desktop_integration() {
+    let Some(data_dir) = dirs::data_dir() else {
+        return;
+    };
+    let exec_cmd = std::env::var("APPIMAGE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string())
+        })
+        .unwrap_or_else(|| "colab-dashboard".to_string());
+
+    if let Some((hicolor_dir, apps_dir)) = ensure_linux_desktop_integration_in(&data_dir, &exec_cmd) {
+        std::thread::spawn(move || refresh_linux_desktop_caches(&hicolor_dir, &apps_dir));
     }
 }
 
@@ -257,6 +314,26 @@ extern "C" fn atexit_kill_child_groups() {
     }
 }
 
+fn init_tracing() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "colab_dashboard_lib=info".into());
+    let json_format = std::env::var("COLAB_DASHBOARD_LOG_FORMAT")
+        .map(|v| v.trim().eq_ignore_ascii_case("json"))
+        .unwrap_or(false);
+    if json_format {
+        let _ = tracing_subscriber::fmt()
+            .json()
+            .with_env_filter(filter)
+            .with_current_span(false)
+            .try_init();
+    } else {
+        let _ = tracing_subscriber::fmt()
+            .compact()
+            .with_env_filter(filter)
+            .try_init();
+    }
+}
+
 pub fn run() {
     #[cfg(unix)]
     let single_instance_listener = match acquire_single_instance() {
@@ -270,12 +347,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     ensure_linux_desktop_integration();
 
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "colab_dashboard_lib=info".into()),
-        )
-        .try_init();
+    init_tracing();
 
     let cfg = AppConfig::load();
     let accounts_store = accounts::AccountsStore::load_from_default_dir();
@@ -627,5 +699,29 @@ mod tests {
             "Unix socket path must stay under SUN_LEN: {}",
             long_sock.display()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn desktop_integration_stamp_skips_redundant_writes_and_invalidates_on_exec_change() {
+        let tmp = std::env::temp_dir().join(format!("cd-desktop-stamp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let cold = ensure_linux_desktop_integration_in(&tmp, "/usr/bin/colab-dashboard");
+        assert!(cold.is_some(), "cold run should write assets and request cache refresh");
+
+        let mut warm_us = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let t0 = std::time::Instant::now();
+            let warm = ensure_linux_desktop_integration_in(&tmp, "/usr/bin/colab-dashboard");
+            warm_us.push(t0.elapsed().as_micros());
+            assert!(warm.is_none(), "warm run with unchanged stamp should skip writes & cache cmds");
+        }
+        eprintln!("desktop_integration_warm_5_runs_us={warm_us:?}");
+
+        let changed_exec = ensure_linux_desktop_integration_in(&tmp, "/opt/colab-dashboard");
+        assert!(changed_exec.is_some(), "changed exec path should invalidate stamp and rewrite");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

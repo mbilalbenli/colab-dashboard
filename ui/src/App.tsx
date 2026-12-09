@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Code2,
   FileText,
@@ -71,16 +71,33 @@ import { ServiceCard } from './components/ServiceCard';
 import { ActiveVmsPanel } from './components/ActiveVmsPanel';
 import { ConsolePanel, type LogFilter } from './components/ConsolePanel';
 import { SnippetsDrawer } from './components/SnippetsDrawer';
-import { ChatPlayground } from './components/ChatPlayground';
-import { FluxPlayground } from './components/FluxPlayground';
-import { TtsPlayground } from './components/TtsPlayground';
-import { McpPage } from './components/McpPage';
-import { RouterPage } from './components/RouterPage';
-import { MachinesPage } from './components/MachinesPage';
-import { LogsPage } from './components/LogsPage';
-import { SettingsPage } from './components/SettingsPage';
 import { SpotlightTour } from './tour/SpotlightTour';
 import { TUTORIAL_SHA } from './tour/tutorialSha';
+
+const ChatPlayground = React.lazy(() =>
+  import('./components/ChatPlayground').then((m) => ({ default: m.ChatPlayground }))
+);
+const FluxPlayground = React.lazy(() =>
+  import('./components/FluxPlayground').then((m) => ({ default: m.FluxPlayground }))
+);
+const TtsPlayground = React.lazy(() =>
+  import('./components/TtsPlayground').then((m) => ({ default: m.TtsPlayground }))
+);
+const McpPage = React.lazy(() =>
+  import('./components/McpPage').then((m) => ({ default: m.McpPage }))
+);
+const RouterPage = React.lazy(() =>
+  import('./components/RouterPage').then((m) => ({ default: m.RouterPage }))
+);
+const MachinesPage = React.lazy(() =>
+  import('./components/MachinesPage').then((m) => ({ default: m.MachinesPage }))
+);
+const LogsPage = React.lazy(() =>
+  import('./components/LogsPage').then((m) => ({ default: m.LogsPage }))
+);
+const SettingsPage = React.lazy(() =>
+  import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
 
 type ViewId = TourSectionId | 'router' | 'machines';
 
@@ -1238,133 +1255,135 @@ export const App: React.FC = () => {
             </>
           )}
 
-          {view === 'chat' && (
-            <ChatPlayground
-              apiBaseUrl={state.openai_base_url ?? state.api_base_url}
-              apiKey={state.config.api_key}
-              autoWake={state.config.auto_wake}
-              runtime={state.services.qwen_vl}
-              models={modelsByService.qwen_vl}
-              selectedModelId={state.config.services.qwen_vl.selected_model_id}
-              driveState={driveState}
-              onConfirmDriveAuth={handleConfirmDriveAuth}
-              pendingPrompt={pendingPrompts.qwen_vl ?? null}
-              onPendingPromptConsumed={() =>
-                setPendingPrompts((prev) => ({ ...prev, qwen_vl: null }))
-              }
-              t={t}
-              onStartService={() => void handleStartService('qwen_vl')}
-            />
-          )}
+          <Suspense fallback={<div style={{ padding: 24, color: 'var(--text-muted)', fontSize: 13 }}>...</div>}>
+            {view === 'chat' && (
+              <ChatPlayground
+                apiBaseUrl={state.openai_base_url ?? state.api_base_url}
+                apiKey={state.config.api_key}
+                autoWake={state.config.auto_wake}
+                runtime={state.services.qwen_vl}
+                models={modelsByService.qwen_vl}
+                selectedModelId={state.config.services.qwen_vl.selected_model_id}
+                driveState={driveState}
+                onConfirmDriveAuth={handleConfirmDriveAuth}
+                pendingPrompt={pendingPrompts.qwen_vl ?? null}
+                onPendingPromptConsumed={() =>
+                  setPendingPrompts((prev) => ({ ...prev, qwen_vl: null }))
+                }
+                t={t}
+                onStartService={() => void handleStartService('qwen_vl')}
+              />
+            )}
 
-          {view === 'flux' && (
-            <FluxPlayground
-              apiBaseUrl={state.openai_base_url ?? state.api_base_url}
-              apiKey={state.config.api_key}
-              autoWake={state.config.auto_wake}
-              runtime={state.services.flux}
-              models={modelsByService.flux}
-              selectedModelId={state.config.services.flux.selected_model_id}
-              driveState={driveState}
-              onConfirmDriveAuth={handleConfirmDriveAuth}
-              pendingPrompt={pendingPrompts.flux ?? null}
-              onPendingPromptConsumed={() =>
-                setPendingPrompts((prev) => ({ ...prev, flux: null }))
-              }
-              t={t}
-              onStartService={() => void handleStartService('flux')}
-            />
-          )}
+            {view === 'flux' && (
+              <FluxPlayground
+                apiBaseUrl={state.openai_base_url ?? state.api_base_url}
+                apiKey={state.config.api_key}
+                autoWake={state.config.auto_wake}
+                runtime={state.services.flux}
+                models={modelsByService.flux}
+                selectedModelId={state.config.services.flux.selected_model_id}
+                driveState={driveState}
+                onConfirmDriveAuth={handleConfirmDriveAuth}
+                pendingPrompt={pendingPrompts.flux ?? null}
+                onPendingPromptConsumed={() =>
+                  setPendingPrompts((prev) => ({ ...prev, flux: null }))
+                }
+                t={t}
+                onStartService={() => void handleStartService('flux')}
+              />
+            )}
 
-          {view === 'tts' && (
-            <TtsPlayground
-              apiBaseUrl={state.openai_base_url ?? state.api_base_url}
-              apiKey={state.config.api_key}
-              autoWake={state.config.auto_wake}
-              runtime={state.services.tts_tr}
-              models={modelsByService.tts_tr}
-              selectedModelId={state.config.services.tts_tr.selected_model_id}
-              driveState={driveState}
-              onConfirmDriveAuth={handleConfirmDriveAuth}
-              pendingPrompt={pendingPrompts.tts_tr ?? null}
-              onPendingPromptConsumed={() =>
-                setPendingPrompts((prev) => ({ ...prev, tts_tr: null }))
-              }
-              t={t}
-              onStartService={() => void handleStartService('tts_tr')}
-            />
-          )}
+            {view === 'tts' && (
+              <TtsPlayground
+                apiBaseUrl={state.openai_base_url ?? state.api_base_url}
+                apiKey={state.config.api_key}
+                autoWake={state.config.auto_wake}
+                runtime={state.services.tts_tr}
+                models={modelsByService.tts_tr}
+                selectedModelId={state.config.services.tts_tr.selected_model_id}
+                driveState={driveState}
+                onConfirmDriveAuth={handleConfirmDriveAuth}
+                pendingPrompt={pendingPrompts.tts_tr ?? null}
+                onPendingPromptConsumed={() =>
+                  setPendingPrompts((prev) => ({ ...prev, tts_tr: null }))
+                }
+                t={t}
+                onStartService={() => void handleStartService('tts_tr')}
+              />
+            )}
 
-          {view === 'machines' && (
-            <MachinesPage t={t} language={language} onToast={showToast} />
-          )}
+            {view === 'machines' && (
+              <MachinesPage t={t} language={language} onToast={showToast} />
+            )}
 
-          {view === 'router' && (
-            <RouterPage
-              config={state.config}
-              openaiBaseUrl={
-                state.openai_base_url ??
-                `http://127.0.0.1:${state.config.api_port}/openai/v1`
-              }
-              anthropicBaseUrl={
-                state.anthropic_base_url ??
-                `http://127.0.0.1:${state.config.api_port}/anthropic`
-              }
-              compatBaseUrl={state.api_base_url}
-              catalog={state.catalog}
-              t={t}
-              onSaveConfig={handleSaveConfig}
-            />
-          )}
+            {view === 'router' && (
+              <RouterPage
+                config={state.config}
+                openaiBaseUrl={
+                  state.openai_base_url ??
+                  `http://127.0.0.1:${state.config.api_port}/openai/v1`
+                }
+                anthropicBaseUrl={
+                  state.anthropic_base_url ??
+                  `http://127.0.0.1:${state.config.api_port}/anthropic`
+                }
+                compatBaseUrl={state.api_base_url}
+                catalog={state.catalog}
+                t={t}
+                onSaveConfig={handleSaveConfig}
+              />
+            )}
 
-          {view === 'mcp' && (
-            <McpPage
-              config={state.config}
-              records={mcpRecords}
-              t={t}
-              onSaveConfig={handleSaveConfig}
-              onRecordsChange={setMcpRecords}
-            />
-          )}
+            {view === 'mcp' && (
+              <McpPage
+                config={state.config}
+                records={mcpRecords}
+                t={t}
+                onSaveConfig={handleSaveConfig}
+                onRecordsChange={setMcpRecords}
+              />
+            )}
 
-          {view === 'logs' && (
-            <LogsPage
-              logs={logs}
-              t={t}
-              onClearLogs={handleClearLogs}
-            />
-          )}
+            {view === 'logs' && (
+              <LogsPage
+                logs={logs}
+                t={t}
+                onClearLogs={handleClearLogs}
+              />
+            )}
 
-          {view === 'settings' && (
-            <SettingsPage
-              config={state.config}
-              openaiBaseUrl={state.openai_base_url}
-              anthropicBaseUrl={state.anthropic_base_url}
-              driveState={driveState}
-              accounts={accounts}
-              activeAccountId={activeAccountId}
-              activeVms={activeVmCount}
-              t={t}
-              onSaveConfig={handleSaveConfig}
-              onAddCustomModel={handleAddCustomModel}
-              onRemoveCustomModel={handleRemoveCustomModel}
-              onResetAllTours={handleResetAllTours}
-              onOpenOnboarding={handleOpenOnboarding}
-              onConnectDrive={handleConnectDrive}
-              onConfirmDriveAuth={handleConfirmDriveAuth}
-              onSwitchAccount={handleSwitchAccount}
-              onSwitchAccountWithStop={handleSwitchAccountWithStop}
-              onRemoveAccount={handleRemoveAccount}
-              onStartAddAccount={handleStartAddAccount}
-              onCompleteAddAccount={handleCompleteAddAccount}
-              onCancelAddAccount={handleCancelAddAccount}
-              onImportCliAccount={handleImportCliAccount}
-              onRefreshAllAccountsUsage={handleRefreshAllAccountsUsage}
-              updateInfo={updateInfo}
-              updateProgress={updateProgress}
-              onUpdateInfoChange={setUpdateInfo}
-            />
-          )}
+            {view === 'settings' && (
+              <SettingsPage
+                config={state.config}
+                openaiBaseUrl={state.openai_base_url}
+                anthropicBaseUrl={state.anthropic_base_url}
+                driveState={driveState}
+                accounts={accounts}
+                activeAccountId={activeAccountId}
+                activeVms={activeVmCount}
+                t={t}
+                onSaveConfig={handleSaveConfig}
+                onAddCustomModel={handleAddCustomModel}
+                onRemoveCustomModel={handleRemoveCustomModel}
+                onResetAllTours={handleResetAllTours}
+                onOpenOnboarding={handleOpenOnboarding}
+                onConnectDrive={handleConnectDrive}
+                onConfirmDriveAuth={handleConfirmDriveAuth}
+                onSwitchAccount={handleSwitchAccount}
+                onSwitchAccountWithStop={handleSwitchAccountWithStop}
+                onRemoveAccount={handleRemoveAccount}
+                onStartAddAccount={handleStartAddAccount}
+                onCompleteAddAccount={handleCompleteAddAccount}
+                onCancelAddAccount={handleCancelAddAccount}
+                onImportCliAccount={handleImportCliAccount}
+                onRefreshAllAccountsUsage={handleRefreshAllAccountsUsage}
+                updateInfo={updateInfo}
+                updateProgress={updateProgress}
+                onUpdateInfoChange={setUpdateInfo}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
 

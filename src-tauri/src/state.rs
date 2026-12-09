@@ -634,6 +634,48 @@ pub struct DashboardState {
     pub active_account_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RuntimeMetricsSnapshot {
+    pub http_requests_total: u64,
+    pub http_errors_total: u64,
+    pub provision_attempts_total: u64,
+    pub provision_failures_total: u64,
+    pub tunnel_reconnects_total: u64,
+    pub oauth_completions_total: u64,
+    pub oauth_failures_total: u64,
+    pub critical_alerts_emitted: u64,
+    pub critical_alerts_suppressed: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct RuntimeMetrics {
+    pub http_requests_total: AtomicU64,
+    pub http_errors_total: AtomicU64,
+    pub provision_attempts_total: AtomicU64,
+    pub provision_failures_total: AtomicU64,
+    pub tunnel_reconnects_total: AtomicU64,
+    pub oauth_completions_total: AtomicU64,
+    pub oauth_failures_total: AtomicU64,
+    pub critical_alerts_emitted: AtomicU64,
+    pub critical_alerts_suppressed: AtomicU64,
+}
+
+impl RuntimeMetrics {
+    pub fn snapshot(&self) -> RuntimeMetricsSnapshot {
+        RuntimeMetricsSnapshot {
+            http_requests_total: self.http_requests_total.load(Ordering::Relaxed),
+            http_errors_total: self.http_errors_total.load(Ordering::Relaxed),
+            provision_attempts_total: self.provision_attempts_total.load(Ordering::Relaxed),
+            provision_failures_total: self.provision_failures_total.load(Ordering::Relaxed),
+            tunnel_reconnects_total: self.tunnel_reconnects_total.load(Ordering::Relaxed),
+            oauth_completions_total: self.oauth_completions_total.load(Ordering::Relaxed),
+            oauth_failures_total: self.oauth_failures_total.load(Ordering::Relaxed),
+            critical_alerts_emitted: self.critical_alerts_emitted.load(Ordering::Relaxed),
+            critical_alerts_suppressed: self.critical_alerts_suppressed.load(Ordering::Relaxed),
+        }
+    }
+}
+
 pub struct AppState {
     pub config: RwLock<AppConfig>,
     pub services: RwLock<HashMap<ServiceId, ServiceRuntimeState>>,
@@ -671,6 +713,8 @@ pub struct AppState {
     pub machines: Mutex<crate::machines::MachinesCache>,
     pub machine_probe_lock: Mutex<()>,
     pub last_update_check: RwLock<Option<crate::updater::UpdateCheckResult>>,
+    pub metrics: RuntimeMetrics,
+    alert_cooldowns: std::sync::Mutex<HashMap<String, std::time::Instant>>,
 }
 
 impl AppState {
@@ -775,6 +819,8 @@ impl AppState {
             machines: Mutex::new(crate::machines::MachinesCache::default()),
             machine_probe_lock: Mutex::new(()),
             last_update_check: RwLock::new(None),
+            metrics: RuntimeMetrics::default(),
+            alert_cooldowns: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -1304,6 +1350,66 @@ impl AppState {
         }
     }
 
+    /// Redacts sensitive tokens and known emails before emitting structured tracing logs.
+    pub fn redact_for_structured_log(&self, raw: &str) -> String {
+        let cfg_guard = self.config.try_read().ok();
+        let default_cfg = AppConfig::default();
+        let cfg_ref = cfg_guard.as_deref().unwrap_or(&default_cfg);
+        let emails: Vec<String> = self
+            .accounts
+            .try_read()
+            .map(|store| store.accounts.iter().map(|a| a.email.clone()).collect())
+            .unwrap_or_default();
+        crate::diagnostics::redact_sensitive_with_emails(raw, cfg_ref, &emails).0
+    }
+
+    /// Returns `true` if a critical alert for `key` should be emitted now, or `false` if suppressed by `cooldown`.
+    pub fn should_emit_critical_alert(&self, key: &str, cooldown: std::time::Duration) -> bool {
+        let now = std::time::Instant::now();
+        let mut guard = match self.alert_cooldowns.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(last) = guard.get(key) {
+            if now.saturating_duration_since(*last) < cooldown {
+                self.metrics
+                    .critical_alerts_suppressed
+                    .fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+        }
+        guard.insert(key.to_string(), now);
+        self.metrics
+            .critical_alerts_emitted
+            .fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    pub fn emit_structured_log(
+        &self,
+        service: Option<ServiceId>,
+        level: LogLevel,
+        log_id: u64,
+        raw_message: &str,
+    ) {
+        let svc_label = service.map(|s| s.as_str()).unwrap_or("system");
+        let redacted = self.redact_for_structured_log(raw_message);
+        match level {
+            LogLevel::Error => {
+                tracing::error!(service = svc_label, log_id, message = %redacted);
+            }
+            LogLevel::Warn => {
+                tracing::warn!(service = svc_label, log_id, message = %redacted);
+            }
+            LogLevel::Info => {
+                tracing::info!(service = svc_label, log_id, message = %redacted);
+            }
+            LogLevel::Debug => {
+                tracing::debug!(service = svc_label, log_id, message = %redacted);
+            }
+        }
+    }
+
     pub async fn push_log(
         &self,
         service: Option<ServiceId>,
@@ -1311,8 +1417,11 @@ impl AppState {
         message: impl Into<String>,
     ) {
         let msg = message.into();
+        let id = self.log_seq.fetch_add(1, Ordering::Relaxed);
+        self.emit_structured_log(service, level, id, &msg);
+
         let entry = LogEntry {
-            id: self.log_seq.fetch_add(1, Ordering::Relaxed),
+            id,
             timestamp: Utc::now(),
             service,
             level,
@@ -2315,5 +2424,71 @@ mod tests {
         assert_eq!(neg.balance_cu, None);
         assert_eq!(neg.usage_rate_per_hour, None);
         assert!((neg.session_cu_spent - 0.0).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn structured_log_redaction_and_critical_alert_rate_limit() {
+        let cfg = AppConfig {
+            api_key: Some("sk-colab-supersecretapikey12345".into()),
+            hf_token: Some("hf_secretHuggingFaceToken999".into()),
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+
+        let sanitized = state.redact_for_structured_log(
+            "User bob@example.com failed with Authorization: Bearer sk-colab-supersecretapikey12345 and hf_secretHuggingFaceToken999",
+        );
+        assert!(!sanitized.contains("sk-colab-supersecretapikey12345"));
+        assert!(!sanitized.contains("hf_secretHuggingFaceToken999"));
+        assert!(!sanitized.contains("bob@example.com"));
+
+        // Capture actual structured JSON tracing output from push_log with dispatch override
+        #[derive(Clone, Default)]
+        struct SharedBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedBuf {
+            type Writer = SharedBuf;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+        let log_buf = SharedBuf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(log_buf.clone())
+            .with_current_span(false)
+            .finish();
+        let dispatch = tracing::Dispatch::new(subscriber);
+        tracing::dispatcher::with_default(&dispatch, || {
+            state.emit_structured_log(
+                Some(ServiceId::QwenVl),
+                LogLevel::Warn,
+                1,
+                "User bob@example.com auth Bearer sk-colab-supersecretapikey12345 failed",
+            );
+        });
+        let emitted = String::from_utf8(log_buf.0.lock().unwrap().clone()).unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(emitted.trim()).expect("tracing JSON output must parse cleanly");
+        assert_eq!(parsed["level"], "WARN");
+        assert_eq!(parsed["fields"]["service"], "qwen_vl");
+        assert!(!emitted.contains("sk-colab-supersecretapikey12345"));
+        assert!(!emitted.contains("bob@example.com"));
+        eprintln!("STRUCTURED_JSON_LOG_EVIDENCE={}", emitted.trim());
+
+        assert!(state.should_emit_critical_alert("provision_fail:qwen_vl", std::time::Duration::from_secs(60)));
+        assert!(!state.should_emit_critical_alert("provision_fail:qwen_vl", std::time::Duration::from_secs(60)));
+        assert!(state.should_emit_critical_alert("provision_fail:flux", std::time::Duration::from_secs(60)));
+        let snap = state.metrics.snapshot();
+        assert_eq!(snap.critical_alerts_emitted, 2);
+        assert_eq!(snap.critical_alerts_suppressed, 1);
     }
 }

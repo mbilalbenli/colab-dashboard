@@ -25,17 +25,29 @@ interface LogsPageProps {
   onClearLogs: (service?: ServiceId | null) => Promise<void>;
 }
 
+const LOG_WINDOW_STEP = 150;
+
 function formatLogTime(ts: string): string {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return ts;
   return d.toLocaleTimeString();
 }
 
+const LogRow = React.memo(({ entry }: { entry: LogEntry }) => (
+  <div className={`log-line ${entry.level}`}>
+    <span className="log-ts">{formatLogTime(entry.timestamp)}</span>
+    <span className="log-src">[{entry.service ?? 'system'}]</span>
+    <span className="log-msg">{entry.message}</span>
+  </div>
+));
+LogRow.displayName = 'LogRow';
+
 export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
   const [serviceFilter, setServiceFilter] = useState<'all' | ServiceId | 'system'>('all');
   const [levelFilter, setLevelFilter] = useState<'all' | LogLevel>('all');
   const [search, setSearch] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
+  const [visibleCount, setVisibleCount] = useState(LOG_WINDOW_STEP);
 
   const [exportFormat, setExportFormat] = useState<DiagnosticFormat>('markdown');
   const [exporting, setExporting] = useState(false);
@@ -84,10 +96,21 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
   }, [logs, serviceFilter, levelFilter, search]);
 
   useEffect(() => {
+    setVisibleCount(LOG_WINDOW_STEP);
+  }, [serviceFilter, levelFilter, search]);
+
+  const visibleLogs = useMemo(() => {
+    if (filteredLogs.length <= visibleCount) return filteredLogs;
+    return filteredLogs.slice(filteredLogs.length - visibleCount);
+  }, [filteredLogs, visibleCount]);
+
+  const hiddenLogCount = Math.max(0, filteredLogs.length - visibleLogs.length);
+
+  useEffect(() => {
     if (autoScroll && bodyRef.current) {
       bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     }
-  }, [filteredLogs, autoScroll]);
+  }, [visibleLogs, autoScroll]);
 
   const exportServiceParam: ServiceId | null =
     serviceFilter === 'qwen_vl' || serviceFilter === 'flux' || serviceFilter === 'tts_tr'
@@ -274,13 +297,26 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
               {t.logsPage.empty}
             </div>
           ) : (
-            filteredLogs.map((entry) => (
-              <div key={entry.id} className={`log-line ${entry.level}`}>
-                <span className="log-ts">{formatLogTime(entry.timestamp)}</span>
-                <span className="log-src">[{entry.service ?? 'system'}]</span>
-                <span className="log-msg">{entry.message}</span>
-              </div>
-            ))
+            <>
+              {hiddenLogCount > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="logs-load-older"
+                    onClick={() => {
+                      setAutoScroll(false);
+                      setVisibleCount((c) => c + LOG_WINDOW_STEP);
+                    }}
+                  >
+                    {`+${Math.min(hiddenLogCount, LOG_WINDOW_STEP)} / ${hiddenLogCount}`}
+                  </button>
+                </div>
+              )}
+              {visibleLogs.map((entry) => (
+                <LogRow key={entry.id} entry={entry} />
+              ))}
+            </>
           )}
         </div>
       </div>

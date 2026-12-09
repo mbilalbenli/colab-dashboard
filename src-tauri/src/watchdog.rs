@@ -938,13 +938,15 @@ async fn check_cu_guardrails(state: &Arc<AppState>) -> Option<UsageSnapshot> {
         }
 
         if let Some(reason) = kill_reason {
-            state
-                .push_log(
-                    None,
-                    LogLevel::Error,
-                    format!("CU GUARDRAIL ALERT: {reason}. Killing all active Colab VMs!"),
-                )
-                .await;
+            if state.should_emit_critical_alert("cu_guardrail", Duration::from_secs(60)) {
+                state
+                    .push_log(
+                        None,
+                        LogLevel::Error,
+                        format!("CU GUARDRAIL ALERT: {reason}. Killing all active Colab VMs!"),
+                    )
+                    .await;
+            }
             let _ = colab::kill_all_vms(state).await;
         }
 
@@ -992,20 +994,22 @@ async fn check_cu_guardrails(state: &Arc<AppState>) -> Option<UsageSnapshot> {
             state.emit_usage(&updated_usage).await;
         }
         if !was_triggered || has_managed_vm {
-            state
-                .push_log(
-                    None,
-                    LogLevel::Error,
-                    format!("CU GUARDRAIL ALERT: {reason}. Killing all active Colab VMs!"),
+            if state.should_emit_critical_alert("cu_guardrail", Duration::from_secs(60)) {
+                state
+                    .push_log(
+                        None,
+                        LogLevel::Error,
+                        format!("CU GUARDRAIL ALERT: {reason}. Killing all active Colab VMs!"),
+                    )
+                    .await;
+                crate::notifications::send_system_notification(
+                    state,
+                    crate::notifications::NotificationEvent::CuGuardrailTriggered {
+                        reason: reason.clone(),
+                    },
                 )
                 .await;
-            crate::notifications::send_system_notification(
-                state,
-                crate::notifications::NotificationEvent::CuGuardrailTriggered {
-                    reason: reason.clone(),
-                },
-            )
-            .await;
+            }
             let _ = colab::kill_all_vms(state).await;
         }
         return Some(updated_usage);

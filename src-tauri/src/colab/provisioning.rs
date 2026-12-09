@@ -358,6 +358,19 @@ pub async fn start_service_with_options(
         }
     }
     state.notify_service_status_changed(service);
+    let run_id = format!("run-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let provision_started = Instant::now();
+    state
+        .metrics
+        .provision_attempts_total
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tracing::info!(
+        run_id = %run_id,
+        service = service.as_str(),
+        gpu = desired_gpu.as_cli_arg(),
+        model_id = %model.id,
+        "provision.start"
+    );
     state
         .set_boot_stage(
             service,
@@ -452,10 +465,19 @@ pub async fn start_service_with_options(
                     Some(service),
                     LogLevel::Info,
                     format!(
-                        "Service {service} is RUNNING on http://127.0.0.1:{local_port} (model: {final_model_id})"
+                        "[{run_id}] Service {service} is RUNNING on http://127.0.0.1:{local_port} (model: {final_model_id}, {}ms)",
+                        provision_started.elapsed().as_millis()
                     ),
                 )
                 .await;
+            tracing::info!(
+                run_id = %run_id,
+                service = service.as_str(),
+                model_id = %final_model_id,
+                local_port,
+                elapsed_ms = provision_started.elapsed().as_millis() as u64,
+                "provision.ready"
+            );
             refresh_usage_best_effort(state, &format!("start_service:{service}")).await;
             crate::notifications::send_system_notification(
                 state,
@@ -501,6 +523,10 @@ pub async fn start_service_with_options(
                     .await;
             } else {
                 state
+                    .metrics
+                    .provision_failures_total
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                state
                     .set_boot_stage(
                         service,
                         BootStage::Error,
@@ -513,17 +539,22 @@ pub async fn start_service_with_options(
                     .push_log(
                         Some(service),
                         LogLevel::Error,
-                        format!("Failed to start {service}: {err}"),
+                        format!("[{run_id}] Failed to start {service}: {err}"),
                     )
                     .await;
-                crate::notifications::send_system_notification(
-                    state,
-                    crate::notifications::NotificationEvent::ServiceFailed {
-                        service,
-                        reason: err.clone(),
-                    },
-                )
-                .await;
+                if state.should_emit_critical_alert(
+                    &format!("provision_fail:{service}"),
+                    Duration::from_secs(60),
+                ) {
+                    crate::notifications::send_system_notification(
+                        state,
+                        crate::notifications::NotificationEvent::ServiceFailed {
+                            service,
+                            reason: err.clone(),
+                        },
+                    )
+                    .await;
+                }
             }
             if vm_allocated {
                 refresh_usage_best_effort(state, &format!("start_service_error:{service}")).await;

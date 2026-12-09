@@ -590,6 +590,31 @@ pub async fn complete_add_account(
     state: &Arc<AppState>,
     code_or_redirect: Option<String>,
 ) -> Result<ColabAccountSummary, String> {
+    let outcome = complete_add_account_inner(state, code_or_redirect).await;
+    match &outcome {
+        Ok(acct) => {
+            state
+                .metrics
+                .oauth_completions_total
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tracing::info!(account_id = %acct.id, "oauth.complete");
+        }
+        Err(err) => {
+            state
+                .metrics
+                .oauth_failures_total
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let sanitized = state.redact_for_structured_log(err);
+            tracing::warn!(error = %sanitized, "oauth.failed");
+        }
+    }
+    outcome
+}
+
+async fn complete_add_account_inner(
+    state: &Arc<AppState>,
+    code_or_redirect: Option<String>,
+) -> Result<ColabAccountSummary, String> {
     let manual_input = code_or_redirect
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
