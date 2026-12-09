@@ -275,7 +275,10 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
         seed: parsedSeed,
         lora_repo: loraRepo.trim() || null,
         data_url: dataUrl,
-      }).catch(() => null);
+      }).catch((err) => {
+        console.warn('[FluxPlayground] Failed to persist generated image:', err);
+        return null;
+      });
       const saved = savedRaw && typeof savedRaw.data_url === 'string' ? savedRaw : fallbackEntry;
 
       setGallery((prev) => [saved, ...prev.filter((i) => i.id !== saved.id)]);
@@ -323,19 +326,19 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
         setGallery((prev) => prev.filter((i) => i.id !== id));
       }
       if (previewItem?.id === id) setPreviewItem(null);
-    } catch {
-      setGallery((prev) => prev.filter((i) => i.id !== id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
   };
 
   const handleClearHistory = async () => {
     try {
       await clearImageHistory();
-    } catch {
-      // ignore
+      setGallery([]);
+      setPreviewItem(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
-    setGallery([]);
-    setPreviewItem(null);
   };
 
   return (

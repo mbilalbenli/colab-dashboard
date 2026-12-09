@@ -240,8 +240,11 @@ const MachineCard: React.FC<{
     m.origin === 'dashboard' && m.service
       ? t.services[m.service].title
       : m.name ?? tm.unnamed;
-  const uptimeSecs =
-    load?.uptime_secs ?? (Date.now() - Date.parse(m.first_seen_at)) / 1000;
+  const parsedFirstSeen = Date.parse(m.first_seen_at);
+  const rawUptime =
+    load?.uptime_secs ??
+    (Number.isFinite(parsedFirstSeen) ? (Date.now() - parsedFirstSeen) / 1000 : 0);
+  const uptimeSecs = Number.isFinite(rawUptime) ? Math.max(0, rawUptime) : 0;
   const uptimeIsLowerBound = load?.uptime_secs == null;
   const gpu = load?.gpus?.[0];
   const vramPct = pct(gpu?.mem_used_mb, gpu?.mem_total_mb);
@@ -690,19 +693,26 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
   const [showTable, setShowTable] = useState(false);
   const probingRef = useRef(false);
   const lastProbeAtRef = useRef(0);
+  const historyEpochRef = useRef(0);
+  const listEpochRef = useRef(0);
   const [probeStartedAt, setProbeStartedAt] = useState<number | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
 
   const refreshList = useCallback(async () => {
+    const epoch = ++listEpochRef.current;
     setLoadingList(true);
     try {
       const s = await listMachines(true);
+      if (epoch !== listEpochRef.current) return;
       setSnap(s);
       setListError(s.error);
     } catch (e) {
+      if (epoch !== listEpochRef.current) return;
       setListError(String(e));
     } finally {
-      setLoadingList(false);
+      if (epoch === listEpochRef.current) {
+        setLoadingList(false);
+      }
     }
   }, []);
 
@@ -723,13 +733,18 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
   }, []);
 
   const refreshHistory = useCallback(async () => {
+    const epoch = ++historyEpochRef.current;
     setHistoryLoading(true);
     try {
-      setHistory(await getUsageHistory(range));
+      const next = await getUsageHistory(range);
+      if (epoch !== historyEpochRef.current) return;
+      setHistory(next);
     } catch {
       /* history is best-effort */
     } finally {
-      setHistoryLoading(false);
+      if (epoch === historyEpochRef.current) {
+        setHistoryLoading(false);
+      }
     }
   }, [range]);
 

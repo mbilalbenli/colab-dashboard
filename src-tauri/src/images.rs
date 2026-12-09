@@ -76,7 +76,16 @@ impl ImageStore {
 
     pub fn load_from_paths(index_path: PathBuf, images_dir: PathBuf) -> Self {
         let items = match std::fs::read_to_string(&index_path) {
-            Ok(raw) => serde_json::from_str::<Vec<ImageHistoryMeta>>(&raw).unwrap_or_default(),
+            Ok(raw) => match serde_json::from_str::<Vec<ImageHistoryMeta>>(&raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    crate::config::quarantine_corrupt_json(
+                        &index_path,
+                        &format!("images_history.json parse error: {e}"),
+                    );
+                    Vec::new()
+                }
+            },
             Err(_) => Vec::new(),
         };
         Self {
@@ -261,6 +270,25 @@ mod tests {
 
         let after_del = store.delete(&saved.id).expect("delete");
         assert!(after_del.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_from_paths_quarantines_corrupt_images_json() {
+        let dir = std::env::temp_dir().join(format!("cd-imgs-corrupt-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let idx = dir.join("images_history.json");
+        std::fs::write(&idx, "{bad json").unwrap();
+
+        let store = ImageStore::load_from_paths(idx.clone(), dir.join("images"));
+        assert!(store.list().is_empty());
+        let quarantined = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+            .count();
+        assert_eq!(quarantined, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

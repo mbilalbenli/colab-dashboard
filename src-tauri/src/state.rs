@@ -1388,6 +1388,8 @@ impl AppState {
         active_assignments: u32,
         raw_output: String,
     ) -> UsageSnapshot {
+        let balance_cu = balance_cu.filter(|v| v.is_finite() && *v >= 0.0);
+        let usage_rate_per_hour = usage_rate_per_hour.filter(|v| v.is_finite() && *v >= 0.0);
         let today = Utc::now().format("%Y-%m-%d").to_string();
         let now = Utc::now();
 
@@ -2282,5 +2284,36 @@ mod tests {
             assert!(!is_process_group_alive_unix(0));
             assert!(!is_process_group_alive_unix(1));
         }
+    }
+
+    #[tokio::test]
+    async fn record_usage_sample_sanitizes_non_finite_and_negative_values() {
+        let state = AppState::new(AppConfig::default());
+        let valid = state
+            .record_usage_sample_for_account(None, Some(50.0), Some(1.5), 1, "ok".into())
+            .await;
+        assert_eq!(valid.balance_cu, Some(50.0));
+
+        // Poison NaN / Infinity / negative samples must never corrupt spent counters or fields
+        let poisoned = state
+            .record_usage_sample_for_account(
+                None,
+                Some(f64::NAN),
+                Some(f64::INFINITY),
+                0,
+                "nan".into(),
+            )
+            .await;
+        assert_eq!(poisoned.balance_cu, None);
+        assert_eq!(poisoned.usage_rate_per_hour, None);
+        assert!(poisoned.session_cu_spent.is_finite());
+        assert!(poisoned.daily_cu_spent.is_finite());
+
+        let neg = state
+            .record_usage_sample_for_account(None, Some(-10.0), Some(-2.0), 0, "neg".into())
+            .await;
+        assert_eq!(neg.balance_cu, None);
+        assert_eq!(neg.usage_rate_per_hour, None);
+        assert!((neg.session_cu_spent - 0.0).abs() < 1e-6);
     }
 }

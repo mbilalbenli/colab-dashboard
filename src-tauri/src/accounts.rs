@@ -200,7 +200,16 @@ impl AccountsStore {
         let mut parsed = if accounts_path.is_file() {
             let _ = enforce_private_file_perms(&accounts_path);
             match std::fs::read_to_string(&accounts_path) {
-                Ok(raw) => serde_json::from_str::<AccountsFile>(&raw).unwrap_or_default(),
+                Ok(raw) => match serde_json::from_str::<AccountsFile>(&raw) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        crate::config::quarantine_corrupt_json(
+                            &accounts_path,
+                            &format!("accounts.json parse error: {e}"),
+                        );
+                        AccountsFile::default()
+                    }
+                },
                 Err(_) => AccountsFile::default(),
             }
         } else {
@@ -356,7 +365,8 @@ impl AccountsStore {
         let auth_path = self.authorized_user_path(account_id)?;
         let sessions_path = self
             .ensure_sessions_file(account_id)
-            .unwrap_or_else(|_| self.sessions_path(account_id).unwrap());
+            .ok()
+            .or_else(|| self.sessions_path(account_id))?;
         Some(ColabAccountContext {
             account_id: account_id.to_string(),
             authorized_user_path: auth_path,
@@ -407,6 +417,7 @@ fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         ensure_private_dir(parent)?;
     }
+    let tmp = path.with_extension(format!("tmp.{}", Uuid::new_v4()));
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -416,18 +427,33 @@ fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
             .write(true)
             .truncate(true)
             .mode(0o600)
-            .open(path)
-            .map_err(|e| format!("Failed to open {} for writing: {e}", path.display()))?;
+            .open(&tmp)
+            .map_err(|e| format!("Failed to open {} for writing: {e}", tmp.display()))?;
         file.write_all(data)
             .and_then(|_| file.sync_all())
-            .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("Failed to set 0600 on {}: {e}", path.display()))?;
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                format!("Failed to write {}: {e}", tmp.display())
+            })?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Failed to set 0600 on {}: {e}", tmp.display())
+        })?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Failed to commit {}: {e}", path.display())
+        })?;
     }
     #[cfg(not(unix))]
     {
-        std::fs::write(path, data)
-            .map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+        std::fs::write(&tmp, data).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Failed to write {}: {e}", tmp.display())
+        })?;
+        std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Failed to commit {}: {e}", path.display())
+        })?;
     }
     Ok(())
 }
@@ -2491,6 +2517,29 @@ mod tests {
         assert_eq!(ok1.usage.as_ref().and_then(|u| u.balance_cu), Some(42.0));
 
         server.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_from_dir_quarantines_corrupt_accounts_json_and_writes_atomically() {
+        let root = make_temp_root("colab-accts-corrupt");
+        let accts_path = root.join("accounts.json");
+        std::fs::write(&accts_path, "{broken accounts json").unwrap();
+
+        let store = AccountsStore::load_from_dir(root.clone());
+        assert!(store.accounts.is_empty());
+
+        let quarantined: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("accounts.json.corrupt."))
+            .collect();
+        assert_eq!(
+            quarantined.len(),
+            1,
+            "corrupt accounts.json must be quarantined before falling back"
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

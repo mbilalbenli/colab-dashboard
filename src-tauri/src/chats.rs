@@ -52,7 +52,16 @@ impl ChatStore {
 
     pub fn load_from_path(path: PathBuf) -> Self {
         let threads = match std::fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str::<Vec<ChatThread>>(&raw).unwrap_or_default(),
+            Ok(raw) => match serde_json::from_str::<Vec<ChatThread>>(&raw) {
+                Ok(v) => v,
+                Err(e) => {
+                    crate::config::quarantine_corrupt_json(
+                        &path,
+                        &format!("chats.json parse error: {e}"),
+                    );
+                    Vec::new()
+                }
+            },
             Err(_) => Vec::new(),
         };
         Self { path, threads }
@@ -232,5 +241,24 @@ mod tests {
         assert_eq!(created.max_tokens, None);
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn load_from_path_quarantines_corrupt_chats_json() {
+        let dir = std::env::temp_dir().join(format!("cd-chats-corrupt-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chats.json");
+        std::fs::write(&path, "[{corrupt").unwrap();
+
+        let store = ChatStore::load_from_path(path.clone());
+        assert!(store.list().is_empty());
+        let quarantined = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+            .count();
+        assert_eq!(quarantined, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

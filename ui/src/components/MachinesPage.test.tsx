@@ -5,6 +5,7 @@ import { MachinesPage } from './MachinesPage';
 import { translations } from '../i18n/translations';
 import * as api from '../api/tauri';
 import { resetMockMachines } from '../api/tauri';
+import type { UsageHistoryReport } from '../types/api';
 
 // Runs against the mock backend in api/tauri.ts (no Tauri runtime in jsdom).
 describe('MachinesPage', () => {
@@ -102,5 +103,65 @@ describe('MachinesPage', () => {
     render(<MachinesPage t={translations.en} language="en" />);
     await screen.findByTestId('machine-gpu-a100-s-mock-dashboard');
     expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale out-of-order usage history responses when switching range rapidly', async () => {
+    const user = userEvent.setup();
+    let resolve24h!: (r: UsageHistoryReport) => void;
+    let resolve7d!: (r: UsageHistoryReport) => void;
+    const baseReport = (range: '24h' | '7d', totalSpent: number): UsageHistoryReport => ({
+      account_key: 'default',
+      range,
+      from: '2026-12-08T00:00:00Z',
+      to: '2026-12-09T00:00:00Z',
+      samples: [
+        {
+          ts: '2026-12-09T00:00:00Z',
+          balance_cu: 80.0,
+          rate_per_hour: 1.0,
+          active_assignments: 1,
+        },
+      ],
+      buckets: [
+        {
+          start: '2026-12-09T00:00:00Z',
+          end: '2026-12-09T01:00:00Z',
+          spent_cu: totalSpent,
+          topup_cu: 0,
+          peak_rate_per_hour: 1.0,
+          max_assignments: 1,
+        },
+      ],
+      total_spent_cu: totalSpent,
+      total_topup_cu: 0,
+      current_balance_cu: 80.0,
+      current_rate_per_hour: 1.0,
+      peak_rate_per_hour: 1.0,
+      avg_spent_per_hour: 1.0,
+      hours_until_empty: 80.0,
+      tracking_since: '2026-12-08T00:00:00Z',
+    });
+
+    vi.spyOn(api, 'getUsageHistory').mockImplementation((range) => {
+      if (range === '24h') {
+        return new Promise((r) => {
+          resolve24h = r;
+        });
+      }
+      return new Promise((r) => {
+        resolve7d = r;
+      });
+    });
+
+    render(<MachinesPage t={translations.en} language="en" />);
+    await user.click(screen.getByRole('tab', { name: translations.en.machines.range['7d'] }));
+
+    // Newer 7d resolves first with 42.5 CU spent; late 24h resolves after with 9.9 CU spent
+    resolve7d(baseReport('7d', 42.5));
+    await waitFor(() => expect(screen.getByText(/42\.50 CU/)).toBeInTheDocument());
+
+    resolve24h(baseReport('24h', 9.9));
+    await waitFor(() => expect(screen.getByText(/42\.50 CU/)).toBeInTheDocument());
+    expect(screen.queryByText(/9\.90 CU/)).not.toBeInTheDocument();
   });
 });

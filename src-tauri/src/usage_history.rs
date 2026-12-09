@@ -296,7 +296,8 @@ pub fn build_report(
         if ts < first_start {
             return Some(0);
         }
-        Some(((ts - first_start).num_seconds() / bucket_secs) as usize)
+        let idx = ((ts - first_start).num_seconds() / bucket_secs).clamp(0, n_buckets - 1);
+        Some(idx as usize)
     };
 
     // Include the last sample before the window so the first in-window drop is attributed.
@@ -311,7 +312,9 @@ pub fn build_report(
 
     for s in window {
         let in_window = s.ts >= from;
-        if let (Some(prev), Some(curr)) = (prev_balance, s.balance_cu) {
+        let bal = s.balance_cu.filter(|v| v.is_finite() && *v >= 0.0);
+        let rate = s.rate_per_hour.filter(|v| v.is_finite() && *v >= 0.0);
+        if let (Some(prev), Some(curr)) = (prev_balance, bal) {
             if in_window {
                 let delta = prev - curr;
                 if let Some(bi) = bucket_index(s.ts) {
@@ -328,18 +331,18 @@ pub fn build_report(
                 }
             }
         }
-        if s.balance_cu.is_some() {
-            prev_balance = s.balance_cu;
+        if bal.is_some() {
+            prev_balance = bal;
         }
         if in_window {
             if let Some(bi) = bucket_index(s.ts) {
                 let b = &mut buckets[bi];
-                if let Some(r) = s.rate_per_hour {
+                if let Some(r) = rate {
                     b.peak_rate_per_hour = Some(b.peak_rate_per_hour.map_or(r, |p| p.max(r)));
                 }
                 b.max_assignments = b.max_assignments.max(s.active_assignments);
             }
-            if let Some(r) = s.rate_per_hour {
+            if let Some(r) = rate {
                 peak_rate = Some(peak_rate.map_or(r, |p| p.max(r)));
             }
         }
@@ -352,13 +355,14 @@ pub fn build_report(
     };
     let avg_spent_per_hour = covered_hours
         .filter(|h| *h >= 0.25)
-        .map(|h| total_spent / h);
+        .map(|h| total_spent / h)
+        .filter(|v| v.is_finite() && *v >= 0.0);
 
     let last = all.last();
-    let current_balance_cu = last.and_then(|s| s.balance_cu);
-    let current_rate_per_hour = last.and_then(|s| s.rate_per_hour);
+    let current_balance_cu = last.and_then(|s| s.balance_cu).filter(|v| v.is_finite() && *v >= 0.0);
+    let current_rate_per_hour = last.and_then(|s| s.rate_per_hour).filter(|v| v.is_finite() && *v >= 0.0);
     let hours_until_empty = match (current_balance_cu, current_rate_per_hour) {
-        (Some(b), Some(r)) if r > 0.0 => Some(b / r),
+        (Some(b), Some(r)) if r > 0.0 => Some(b / r).filter(|v| v.is_finite() && *v >= 0.0),
         _ => None,
     };
 
@@ -486,5 +490,31 @@ mod tests {
         assert_eq!(account_key(None), "default");
         assert_eq!(account_key(Some("  ")), "default");
         assert_eq!(account_key(Some("../evil")), "___evil");
+    }
+
+    #[test]
+    fn build_report_sanitizes_non_finite_or_negative_samples() {
+        let now = DateTime::parse_from_rfc3339("2026-12-09T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let samples = vec![
+            UsageSample {
+                ts: now - Duration::minutes(30),
+                balance_cu: Some(100.0),
+                rate_per_hour: Some(2.0),
+                active_assignments: 1,
+            },
+            UsageSample {
+                ts: now - Duration::minutes(10),
+                balance_cu: Some(-5.0),
+                rate_per_hour: Some(f64::NAN),
+                active_assignments: 1,
+            },
+        ];
+        let rep = build_report("default".into(), &samples, UsageHistoryRange::Day, now);
+        assert!(rep.total_spent_cu.is_finite());
+        assert_eq!(rep.current_balance_cu, None);
+        assert_eq!(rep.current_rate_per_hour, None);
+        assert!(rep.hours_until_empty.is_none());
     }
 }

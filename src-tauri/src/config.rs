@@ -512,7 +512,13 @@ impl AppConfig {
 
     pub fn load_from_path(path: &Path) -> Self {
         let mut cfg = match std::fs::read_to_string(path) {
-            Ok(raw) => serde_json::from_str::<AppConfig>(&raw).unwrap_or_default(),
+            Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    quarantine_corrupt_json(path, &format!("config.json parse error: {e}"));
+                    AppConfig::default()
+                }
+            },
             Err(_) => AppConfig::default(),
         };
         cfg.normalize();
@@ -525,13 +531,52 @@ impl AppConfig {
     }
 
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
+        use std::io::Write;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create config directory: {e}"))?;
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
-        std::fs::write(path, json).map_err(|e| format!("Failed to write config file: {e}"))
+        let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
+        {
+            let mut f = std::fs::File::create(&tmp)
+                .map_err(|e| format!("Failed to create temp config file: {e}"))?;
+            f.write_all(json.as_bytes())
+                .and_then(|_| f.sync_all())
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp);
+                    format!("Failed to write temp config file: {e}")
+                })?;
+        }
+        std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Failed to commit config file: {e}")
+        })
+    }
+}
+
+pub(crate) fn quarantine_corrupt_json(path: &Path, reason: &str) {
+    let ts = chrono::Utc::now().timestamp_millis();
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.json");
+    let backup = path.with_file_name(format!("{file_name}.corrupt.{ts}"));
+    match std::fs::rename(path, &backup) {
+        Ok(()) => {
+            eprintln!(
+                "[colab-dashboard] Quarantined corrupted file `{}` -> `{}` ({reason})",
+                path.display(),
+                backup.display()
+            );
+        }
+        Err(e) => {
+            eprintln!(
+                "[colab-dashboard] Corrupted file `{}` could not be quarantined ({e}); original reason: {reason}",
+                path.display()
+            );
+        }
     }
 }
 
@@ -887,5 +932,41 @@ mod tests {
         );
         assert_eq!(GpuType::from_str_loose("g4"), Some(GpuType::G4));
         assert_eq!(GpuType::G4.vram_gb(), 96);
+    }
+
+    #[test]
+    fn load_from_path_quarantines_corrupt_json_and_save_is_atomic() {
+        let dir = std::env::temp_dir().join(format!("cd-cfg-corrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+        std::fs::write(&cfg_path, "{not valid json!!!").unwrap();
+
+        let loaded = AppConfig::load_from_path(&cfg_path);
+        assert_eq!(loaded.api_port, AppConfig::default().api_port);
+
+        let quarantined: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+            .collect();
+        assert_eq!(
+            quarantined.len(),
+            1,
+            "corrupt config.json must be quarantined before falling back to defaults"
+        );
+        assert_eq!(
+            std::fs::read_to_string(quarantined[0].path()).unwrap(),
+            "{not valid json!!!"
+        );
+
+        loaded.save_to_path(&cfg_path).unwrap();
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "atomic save must not leave .tmp files behind");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

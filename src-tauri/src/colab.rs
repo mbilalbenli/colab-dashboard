@@ -5445,33 +5445,38 @@ pub async fn stop_services(state: &Arc<AppState>, services: Vec<ServiceId>) -> R
     let mut handles = Vec::with_capacity(unique.len());
     for svc in unique {
         let st = Arc::clone(state);
-        handles.push(tokio::spawn(async move {
-            stop_service_inner(&st, svc, false).await
-        }));
+        handles.push((
+            svc,
+            tokio::spawn(async move { stop_service_inner(&st, svc, false).await }),
+        ));
     }
 
-    let mut first_err: Option<String> = None;
-    for handle in handles {
+    let mut failures: Vec<String> = Vec::new();
+    for (svc, handle) in handles {
         match handle.await {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => {
-                if first_err.is_none() {
-                    first_err = Some(e);
-                }
-            }
-            Err(e) => {
-                if first_err.is_none() {
-                    first_err = Some(format!("stop_services task failed: {e}"));
-                }
-            }
+            Ok(Err(e)) => failures.push(format!("{svc}: {e}")),
+            Err(e) => failures.push(format!("{svc}: task failed ({e})")),
         }
     }
 
     refresh_usage_best_effort(state, "stop_services").await;
-    if let Some(err) = first_err {
-        return Err(err);
+    if !failures.is_empty() {
+        return Err(format!("Failed to stop service(s): {}", failures.join("; ")));
     }
     Ok(())
+}
+
+fn format_stop_failures(outcomes: &[(ServiceId, Result<(), String>)]) -> Option<String> {
+    let failures: Vec<String> = outcomes
+        .iter()
+        .filter_map(|(svc, res)| res.as_ref().err().map(|e| format!("{svc}: {e}")))
+        .collect();
+    if failures.is_empty() {
+        None
+    } else {
+        Some(format!("Failed to stop service(s): {}", failures.join("; ")))
+    }
 }
 
 async fn stop_service_inner(
@@ -5509,6 +5514,14 @@ async fn stop_service_inner(
         .await;
 
     kill_tunnel(state, service).await;
+
+    // Wait for any cancelled start_service_with_options call to drop start_locks before running
+    // `colab stop` and resetting state to Sleeping, preventing a queued start from racing stop.
+    let start_lock = state.start_locks.get(&service).cloned();
+    let _start_guard = match start_lock {
+        Some(ref lock) => Some(lock.lock().await),
+        None => None,
+    };
 
     let session_name = service.session_name();
     let stop_args = vec!["stop".to_string(), "-s".to_string(), session_name];
@@ -7725,6 +7738,23 @@ sys.exit(0)
                 .as_ref()
                 .and_then(|r| r.gpu_model.as_deref()),
             Some("NVIDIA A100-SXM4-80GB")
+        );
+    }
+
+    #[test]
+    fn format_stop_failures_reports_all_partial_batch_errors() {
+        let out = format_stop_failures(&[
+            (ServiceId::QwenVl, Ok(())),
+            (ServiceId::Flux, Err("timeout".into())),
+            (ServiceId::TtsTr, Err("tunnel dead".into())),
+        ]);
+        let msg = out.expect("must report aggregated failures");
+        assert!(msg.contains("flux: timeout"), "{msg}");
+        assert!(msg.contains("tts_tr: tunnel dead"), "{msg}");
+        assert!(!msg.contains("qwen_vl"), "{msg}");
+        assert_eq!(
+            format_stop_failures(&[(ServiceId::QwenVl, Ok(()))]),
+            None
         );
     }
 

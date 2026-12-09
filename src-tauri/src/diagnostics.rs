@@ -285,7 +285,9 @@ fn redact_json_secret_fields(input: &str) -> (String, usize) {
                 }
             }
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         result.push(ch);
         i += ch.len_utf8();
     }
@@ -345,7 +347,9 @@ fn redact_query_secret_params(input: &str) -> (String, usize) {
             }
         }
 
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         result.push(ch);
         i += ch.len_utf8();
     }
@@ -406,7 +410,9 @@ fn redact_email_addresses(input: &str) -> (String, usize) {
                 }
             }
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         result.push(ch);
         i += ch.len_utf8();
     }
@@ -445,7 +451,9 @@ fn redact_bearer_tokens(input: &str) -> (String, usize) {
                 continue;
             }
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         result.push(ch);
         i += ch.len_utf8();
     }
@@ -487,7 +495,9 @@ where
                 continue;
             }
         }
-        let ch = input[i..].chars().next().unwrap();
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
         result.push(ch);
         i += ch.len_utf8();
     }
@@ -554,7 +564,9 @@ fn redact_home_paths(input: &str) -> (String, usize) {
             }
         }
 
-        let ch = rest.chars().next().unwrap();
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
         result.push(ch);
         i += ch.len_utf8();
     }
