@@ -29,6 +29,7 @@ import type {
   UsageSnapshot,
 } from './types/api';
 import { translations } from './i18n/translations';
+import { formatUserError } from './i18n/errorMessages';
 import { parseEligibleGpus } from './lib/gpu';
 import {
   addCustomModel,
@@ -595,15 +596,11 @@ export const App: React.FC = () => {
       void syncLogs();
       showToast(
         stopAll
-          ? language === 'tr'
-            ? 'Tüm VM\'ler kapatıldı.'
-            : 'All VMs stopped.'
-          : language === 'tr'
-          ? `${ids.length} VM durduruldu.`
-          : `Stopped ${ids.length} VM(s).`
+          ? t.toasts.allVmsStopped
+          : t.toasts.vmsStoppedCount.replace('{count}', String(ids.length))
       );
     } catch (e) {
-      showToast(String(e));
+      showToast(formatUserError(e, t));
     }
   };
 
@@ -766,7 +763,7 @@ export const App: React.FC = () => {
           : prev
       );
     } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e));
+      showToast(formatUserError(e, t));
     }
   };
 
@@ -793,11 +790,9 @@ export const App: React.FC = () => {
       mutationEpochRef.current += 1;
       const fresh = await getDashboardState();
       setState(normalizeDashboardState(fresh));
-      showToast(
-        language === 'tr' ? 'Aktif hesap değiştirildi.' : 'Switched active account.'
-      );
+      showToast(t.toasts.accountSwitched);
     } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e));
+      showToast(formatUserError(e, t));
       throw e;
     }
   };
@@ -808,11 +803,9 @@ export const App: React.FC = () => {
       const fresh = await switchAccountWithStop(accountId);
       mutationEpochRef.current += 1;
       setState(normalizeDashboardState(fresh));
-      showToast(
-        language === 'tr' ? 'Aktif hesap değiştirildi.' : 'Switched active account.'
-      );
+      showToast(t.toasts.accountSwitched);
     } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e));
+      showToast(formatUserError(e, t));
       throw e;
     }
   };
@@ -824,9 +817,9 @@ export const App: React.FC = () => {
       mutationEpochRef.current += 1;
       const fresh = await getDashboardState();
       setState(normalizeDashboardState(fresh));
-      showToast(language === 'tr' ? 'Hesap silindi.' : 'Account removed.');
+      showToast(t.toasts.accountRemoved);
     } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e));
+      showToast(formatUserError(e, t));
       throw e;
     }
   };
@@ -842,7 +835,7 @@ export const App: React.FC = () => {
       return await startAddAccount();
     } catch (e) {
       if (attemptEpoch === oauthAttemptEpochRef.current) {
-        showToast(e instanceof Error ? e.message : String(e));
+        showToast(formatUserError(e, t));
       }
       throw e;
     }
@@ -864,17 +857,13 @@ export const App: React.FC = () => {
         return created;
       }
       setState(normalizeDashboardState(fresh));
-      showToast(
-        language === 'tr'
-          ? `Hesap eklendi: ${created.email}`
-          : `Account added: ${created.email}`
-      );
+      showToast(t.toasts.accountAdded.replace('{email}', created.email));
       return created;
     } catch (e) {
       if (attemptEpoch !== oauthAttemptEpochRef.current) {
         return undefined as unknown as ColabAccountSummary;
       }
-      showToast(e instanceof Error ? e.message : String(e));
+      showToast(formatUserError(e, t));
       throw e;
     }
   };
@@ -886,14 +875,10 @@ export const App: React.FC = () => {
       mutationEpochRef.current += 1;
       const fresh = await getDashboardState();
       setState(normalizeDashboardState(fresh));
-      showToast(
-        language === 'tr'
-          ? `CLI hesabı içe aktarıldı: ${imported.email}`
-          : `Imported CLI account: ${imported.email}`
-      );
+      showToast(t.toasts.cliAccountImported.replace('{email}', imported.email));
       return imported;
     } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e));
+      showToast(formatUserError(e, t));
       throw e;
     }
   };
@@ -912,7 +897,7 @@ export const App: React.FC = () => {
       });
       return list;
     } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e));
+      showToast(formatUserError(e, t));
       throw e;
     }
   };
@@ -944,7 +929,7 @@ export const App: React.FC = () => {
         setActiveTour('dashboard');
       }, 160);
     } catch (e) {
-      showToast(String(e));
+      showToast(formatUserError(e, t));
     }
   };
 
@@ -952,14 +937,14 @@ export const App: React.FC = () => {
     const catalog = await addCustomModel(model);
     const fresh = await getDashboardState();
     setState(normalizeDashboardState({ ...fresh, catalog }));
-    showToast(language === 'tr' ? 'Özel model eklendi.' : 'Custom model added.');
+    showToast(t.toasts.customModelAdded);
   };
 
   const handleRemoveCustomModel = async (modelId: string) => {
     const catalog = await removeCustomModel(modelId);
     const fresh = await getDashboardState();
     setState(normalizeDashboardState({ ...fresh, catalog }));
-    showToast(language === 'tr' ? 'Özel model silindi.' : 'Custom model removed.');
+    showToast(t.toasts.customModelRemoved);
   };
 
   const handleClearLogs = async (service?: ServiceId | null) => {
@@ -1024,10 +1009,11 @@ export const App: React.FC = () => {
           <h1>{t.appName}</h1>
         </div>
 
-        <nav className="sidebar-nav">
+        <nav className="sidebar-nav" aria-label={t.appName}>
           <button
             type="button"
             className={`nav-item ${view === 'dashboard' ? 'active' : ''}`}
+            aria-current={view === 'dashboard' ? 'page' : undefined}
             onClick={() => setView('dashboard')}
           >
             <LayoutDashboard size={16} />
@@ -1037,6 +1023,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-item ${view === 'chat' ? 'active' : ''}`}
+            aria-current={view === 'chat' ? 'page' : undefined}
             onClick={() => setView('chat')}
           >
             <MessageSquare size={16} />
@@ -1047,6 +1034,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-item ${view === 'flux' ? 'active' : ''}`}
+            aria-current={view === 'flux' ? 'page' : undefined}
             onClick={() => setView('flux')}
           >
             <ImageIcon size={16} />
@@ -1057,6 +1045,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-item ${view === 'tts' ? 'active' : ''}`}
+            aria-current={view === 'tts' ? 'page' : undefined}
             onClick={() => setView('tts')}
           >
             <Volume2 size={16} />
@@ -1069,6 +1058,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-item ${view === 'machines' ? 'active' : ''}`}
+            aria-current={view === 'machines' ? 'page' : undefined}
             data-testid="nav-machines"
             onClick={() => setView('machines')}
           >
@@ -1082,6 +1072,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-item ${view === 'router' ? 'active' : ''}`}
+            aria-current={view === 'router' ? 'page' : undefined}
             data-tour="topbar-api"
             onClick={() => setView('router')}
           >
@@ -1092,6 +1083,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-item ${view === 'mcp' ? 'active' : ''}`}
+            aria-current={view === 'mcp' ? 'page' : undefined}
             onClick={() => setView('mcp')}
           >
             <Plug size={16} />
@@ -1104,6 +1096,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-item ${view === 'logs' ? 'active' : ''}`}
+            aria-current={view === 'logs' ? 'page' : undefined}
             onClick={() => setView('logs')}
           >
             <FileText size={16} />
@@ -1113,6 +1106,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-item ${view === 'settings' ? 'active' : ''}`}
+            aria-current={view === 'settings' ? 'page' : undefined}
             onClick={() => setView('settings')}
           >
             <Settings size={16} />

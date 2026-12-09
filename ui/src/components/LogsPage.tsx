@@ -262,6 +262,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
               />
               <input
                 className="input"
+                aria-label={t.logsPage.searchPlaceholder}
                 style={{ paddingLeft: 30, height: 34 }}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -274,6 +275,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
             <button
               type="button"
               className="btn btn-sm"
+              aria-pressed={autoScroll}
               onClick={() => setAutoScroll((v) => !v)}
             >
               {autoScroll ? <Pause size={12} /> : <Play size={12} />}
@@ -309,7 +311,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
                       setVisibleCount((c) => c + LOG_WINDOW_STEP);
                     }}
                   >
-                    {`+${Math.min(hiddenLogCount, LOG_WINDOW_STEP)} / ${hiddenLogCount}`}
+                    {t.logsPage.loadOlder.replace('{count}', String(hiddenLogCount))}
                   </button>
                 </div>
               )}

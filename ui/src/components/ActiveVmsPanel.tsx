@@ -43,7 +43,7 @@ export const ActiveVmsPanel: React.FC<ActiveVmsPanelProps> = ({
   if (activeIds.length === 0) return null;
 
   return (
-    <section className="active-vms-panel" data-testid="active-vms-panel">
+    <section className="active-vms-panel" data-testid="active-vms-panel" aria-label={t.services.resources.panelTitle}>
       <div className="active-vms-header">
         <span className="active-vms-title">
           <Monitor size={14} />

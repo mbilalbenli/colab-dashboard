@@ -110,6 +110,8 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
         </div>
         <button
           type="button"
+          role="switch"
+          aria-checked={draft.auto_check_updates ?? true}
           className={`switch ${(draft.auto_check_updates ?? true) ? 'on' : ''}`}
           onClick={() =>
             setDraft((d) => ({

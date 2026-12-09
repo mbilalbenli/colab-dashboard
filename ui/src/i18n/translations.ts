@@ -201,6 +201,7 @@ export interface Translations {
     savedTo: string;
     copiedClipboard: string;
     redactedCount: string;
+    loadOlder: string;
   };
   tour: {
     back: string;
@@ -229,6 +230,7 @@ export interface Translations {
     temperature: string;
     maxTokens: string;
     thinkingLabel: string;
+    loadOlder: string;
   };
   router: {
     title: string;
@@ -482,6 +484,26 @@ export interface Translations {
     driveConfiguringPill: string;
     fallbackActiveNotice: string;
   };
+  toasts: {
+    allVmsStopped: string;
+    vmsStoppedCount: string;
+    accountSwitched: string;
+    accountRemoved: string;
+    accountAdded: string;
+    cliAccountImported: string;
+    customModelAdded: string;
+    customModelRemoved: string;
+  };
+  errors: {
+    authExpired: string;
+    activeVmsBlock: string;
+    oauthCancelled: string;
+    oauthTimeout: string;
+    serviceSleeping: string;
+    timeout: string;
+    connectionRefused: string;
+    generic: string;
+  };
 }
 
 export const translations: Record<Language, Translations> = {
@@ -709,6 +731,7 @@ export const translations: Record<Language, Translations> = {
       savedTo: 'Kaydedildi:',
       copiedClipboard: 'Panoya kopyalandı',
       redactedCount: 'gizli alan/yol maskelendi',
+      loadOlder: 'Daha eski kayıtları yükle ({count})',
     },
     tour: {
       back: 'Geri',
@@ -745,6 +768,7 @@ export const translations: Record<Language, Translations> = {
       temperature: 'Sıcaklık',
       maxTokens: 'Maks. Token',
       thinkingLabel: 'Düşünme Süreci',
+      loadOlder: 'Daha eski mesajları yükle ({count})',
     },
     router: {
       title: 'API Router (OpenAI & Anthropic)',
@@ -914,7 +938,7 @@ export const translations: Record<Language, Translations> = {
       activeBadge: 'Aktif',
       switch: 'Geç',
       remove: 'Sil',
-      empty: 'Kayıtlı hesap yok. Başlamak için "+ Hesap Ekle" veya "CLI Hesabını İçe Aktar" kullanın.',
+      empty: 'Kayıtlı hesap yok. "+ Hesap Ekle" veya "CLI Hesabını İçe Aktar" ile başlayın.',
       activeVmWarning:
         'Çalışan VM varken hesap değiştirilemez ve aktif hesap silinemez. Önce aktif servisleri durdurun.',
       dailySpent: 'Günlük',
@@ -972,11 +996,11 @@ export const translations: Record<Language, Translations> = {
     },
     updates: {
       title: 'Uygulama Güncellemeleri',
-      subtitle: 'GitHub Releases üzerinden yeni sürümleri kontrol edin ve tek tıkla güncelleyin.',
+      subtitle: 'Yeni sürümleri GitHub Releases üzerinden kontrol edin ve uygulama içinden güncelleyin.',
       currentVersion: 'Mevcut Sürüm',
       latestVersion: 'Son Sürüm',
       autoCheckLabel: 'Açılışta otomatik güncelleme kontrolü',
-      autoCheckDesc: 'Uygulama açıldığında GitHub Releases üzerinde yeni sürüm olup olmadığını arka planda kontrol eder.',
+      autoCheckDesc: 'Açılışta arka planda GitHub Releases güncellemelerini kontrol eder.',
       checkBtn: 'Güncellemeleri Kontrol Et',
       checking: 'Kontrol ediliyor...',
       installBtn: 'Şimdi Güncelle ve Yeniden Başlat',
@@ -1013,6 +1037,26 @@ export const translations: Record<Language, Translations> = {
       driveSetupPill: 'Kalıcı Drive Bağla',
       driveConfiguringPill: 'Bağlanıyor...',
       fallbackActiveNotice: 'Hızlı mod aktif — asıl model: {model}',
+    },
+    toasts: {
+      allVmsStopped: "Tüm VM'ler kapatıldı.",
+      vmsStoppedCount: '{count} VM durduruldu.',
+      accountSwitched: 'Aktif hesap değiştirildi.',
+      accountRemoved: 'Hesap silindi.',
+      accountAdded: 'Hesap eklendi: {email}',
+      cliAccountImported: 'CLI hesabı içe aktarıldı: {email}',
+      customModelAdded: 'Özel model eklendi.',
+      customModelRemoved: 'Özel model silindi.',
+    },
+    errors: {
+      authExpired: 'Oturum süresi doldu. Ayarlardan Google hesabınızı yeniden bağlayın.',
+      activeVmsBlock: 'Aktif VM çalışırken hesap değiştirilemez veya kaldırılamaz. Önce servisleri durdurun.',
+      oauthCancelled: 'Google oturum açma işlemi iptal edildi.',
+      oauthTimeout: 'Tarayıcı girişi zaman aşımına uğradı. Lütfen tekrar deneyin.',
+      serviceSleeping: 'Servis uyku modunda. İstek göndermeden önce başlatın.',
+      timeout: 'İstek zaman aşımına uğradı. Bağlantıyı ve Colab durumunu kontrol edip tekrar deneyin.',
+      connectionRefused: 'Yerel API sunucusuna bağlanılamadı. Sunucunun çalıştığından emin olun.',
+      generic: 'İşlem tamamlanamadı. Ayrıntılar için Günlükler sekmesini kontrol edin.',
     },
   },
   en: {
@@ -1239,6 +1283,7 @@ export const translations: Record<Language, Translations> = {
       savedTo: 'Saved to:',
       copiedClipboard: 'Copied to clipboard',
       redactedCount: 'secrets/paths redacted',
+      loadOlder: 'Load older logs ({count})',
     },
     tour: {
       back: 'Back',
@@ -1275,6 +1320,7 @@ export const translations: Record<Language, Translations> = {
       temperature: 'Temperature',
       maxTokens: 'Max Tokens',
       thinkingLabel: 'Thinking Process',
+      loadOlder: 'Load older messages ({count})',
     },
     router: {
       title: 'API Router (OpenAI & Anthropic)',
@@ -1444,7 +1490,7 @@ export const translations: Record<Language, Translations> = {
       activeBadge: 'Active',
       switch: 'Switch',
       remove: 'Remove',
-      empty: 'No accounts configured yet. Click "+ Add Account" or "Import CLI Account" to get started.',
+      empty: 'No accounts linked yet. Add a Google account or import from Colab CLI.',
       activeVmWarning:
         'Active VMs are running. Stop active services before switching accounts or removing the active account.',
       dailySpent: 'Daily',
@@ -1492,7 +1538,7 @@ export const translations: Record<Language, Translations> = {
       driveLabel: 'Google Drive model cache (Recommended)',
       driveReady: 'Enabled',
       driveBody:
-        'Caches downloaded model weights on Google Drive so subsequent Colab sessions skip full downloads.',
+        'Stores model weights on Google Drive to skip full re-downloads across Colab sessions.',
       drivePathLabel: 'Drive cache path',
       enableDrive: 'Enable Drive Cache',
       enablingDrive: 'Saving...',
@@ -1502,11 +1548,11 @@ export const translations: Record<Language, Translations> = {
     },
     updates: {
       title: 'App Updates',
-      subtitle: 'Check GitHub Releases for new versions and self-update with one click.',
+      subtitle: 'Check GitHub Releases for new versions and install updates in-app.',
       currentVersion: 'Current Version',
       latestVersion: 'Latest Version',
       autoCheckLabel: 'Check for updates automatically on startup',
-      autoCheckDesc: 'Silently checks GitHub Releases in the background when the app launches.',
+      autoCheckDesc: 'Checks GitHub Releases in the background at startup.',
       checkBtn: 'Check for Updates',
       checking: 'Checking...',
       installBtn: 'Update & Restart Now',
@@ -1543,6 +1589,26 @@ export const translations: Record<Language, Translations> = {
       driveSetupPill: 'Connect Permanent Drive',
       driveConfiguringPill: 'Connecting...',
       fallbackActiveNotice: 'Fast fallback active (primary: {model})',
+    },
+    toasts: {
+      allVmsStopped: 'All VMs stopped.',
+      vmsStoppedCount: 'Stopped {count} VM(s).',
+      accountSwitched: 'Switched active account.',
+      accountRemoved: 'Account removed.',
+      accountAdded: 'Account added: {email}',
+      cliAccountImported: 'Imported CLI account: {email}',
+      customModelAdded: 'Custom model added.',
+      customModelRemoved: 'Custom model removed.',
+    },
+    errors: {
+      authExpired: 'Authentication expired. Reconnect your Google account in Settings.',
+      activeVmsBlock: 'Stop active VMs before switching or removing the active account.',
+      oauthCancelled: 'Google sign-in was cancelled.',
+      oauthTimeout: 'Browser sign-in timed out. Please try again.',
+      serviceSleeping: 'Service is sleeping. Start it before sending requests.',
+      timeout: 'Request timed out. Check your connection and Colab status, then retry.',
+      connectionRefused: 'Could not connect to the local API server. Make sure it is running.',
+      generic: 'Action could not be completed. Check Logs for details.',
     },
   },
 };

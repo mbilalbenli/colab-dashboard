@@ -132,6 +132,7 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
           <button
             type="button"
             className="btn btn-icon"
+            aria-label={showHfToken ? t.settings.hideKey : t.settings.showKey}
             onClick={() => setShowHfToken((v) => !v)}
           >
             {showHfToken ? <EyeOff size={15} /> : <Eye size={15} />}
@@ -145,6 +146,9 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
         </span>
         <button
           type="button"
+          role="switch"
+          aria-checked={draft.use_drive_cache}
+          aria-label={t.settings.useDriveCache}
           className={`switch ${draft.use_drive_cache ? 'on' : ''}`}
           onClick={() => setDraft((p) => ({ ...p, use_drive_cache: !p.use_drive_cache }))}
         />

@@ -491,7 +491,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
                     data-testid="chat-load-older"
                     onClick={() => setVisibleMsgCount((c) => c + CHAT_WINDOW_STEP)}
                   >
-                    {`+${Math.min(hiddenMessageCount, CHAT_WINDOW_STEP)} / ${hiddenMessageCount}`}
+                    {t.chat.loadOlder.replace('{count}', String(hiddenMessageCount))}
                   </button>
                 </div>
               )}

@@ -37,7 +37,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
   }, [logs, autoScroll, collapsed]);
 
   return (
-    <section className="console-card">
+    <section className="console-card" aria-label={t.dashboard.logsTitle}>
       <div className="console-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Terminal size={15} color="#818cf8" />
@@ -67,7 +67,9 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             ).map((tab) => (
               <button
                 key={tab.id}
+                type="button"
                 className={`tab-btn ${filter === tab.id ? 'active' : ''}`}
+                aria-pressed={filter === tab.id}
                 onClick={() => onFilterChange(tab.id)}
               >
                 {tab.label}
@@ -99,8 +101,11 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
           </button>
 
           <button
+            type="button"
             className="btn btn-sm btn-ghost"
             onClick={() => setCollapsed((c) => !c)}
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? t.dashboard.logsExpand : t.dashboard.logsCollapse}
             title={collapsed ? t.dashboard.logsExpand : t.dashboard.logsCollapse}
           >
             {collapsed ? <ChevronUp size={15} /> : <ChevronDown size={15} />}

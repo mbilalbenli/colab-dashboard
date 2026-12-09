@@ -89,7 +89,7 @@ export const WakeStatusCard: React.FC<WakeStatusCardProps> = ({
       : '';
 
   return (
-    <div className="wake-card booting">
+    <div className="wake-card booting" role="status" aria-live="polite">
       <div className="wake-card-row">
         <span className="wake-card-title">
           <Loader2 size={14} className="spin" color="#fbbf24" />
@@ -104,7 +104,7 @@ export const WakeStatusCard: React.FC<WakeStatusCardProps> = ({
         </span>
       </div>
 
-      <div className="progress-track">
+      <div className="progress-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={stageLabel}>
         <div className="progress-fill" style={{ width: `${pct}%` }} />
       </div>
 

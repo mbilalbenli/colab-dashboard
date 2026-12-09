@@ -12,8 +12,8 @@
   --border-focus: #6366f1;
 
   --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-secondary: #a8b7cc;
+  --text-muted: #8292a8;
 
   --accent: #6366f1;
   --accent-hover: #818cf8;
@@ -3231,7 +3231,30 @@ body,
 .skeleton-pill { width: 62px; height: 16px; border-radius: 99px; }
 .skeleton-btn { width: 72px; height: 26px; border-radius: var(--radius-sm); }
 .skeleton-chart { height: 150px; border-radius: var(--radius-md); margin-bottom: 14px; }
-@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .skeleton,
+  .spin {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
+}
 
 .machine-card { position: relative; transition: opacity 0.2s ease; }
 .machine-card-skeleton { border-style: dashed; }

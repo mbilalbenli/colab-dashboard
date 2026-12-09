@@ -62,7 +62,7 @@ export const ModelsSection: React.FC<ModelsSectionProps> = ({
   };
 
   return (
-    <div className="card" data-tour="settings-custom-models">
+    <div className="card" data-tour="settings-custom-models" aria-label={t.settings.customModelsSection}>
       <h3 style={{ fontSize: 15 }}>{t.settings.customModelsSection}</h3>
 
       <form onSubmit={handleAddModel} className="row-3" style={{ alignItems: 'end' }}>
@@ -80,6 +80,7 @@ export const ModelsSection: React.FC<ModelsSectionProps> = ({
           <label>{t.settings.modelNameLabel}</label>
           <input
             className="input"
+            aria-label={t.settings.modelNameLabel}
             value={cmName}
             onChange={(e) => setCmName(e.target.value)}
             placeholder="My Model"
@@ -91,6 +92,7 @@ export const ModelsSection: React.FC<ModelsSectionProps> = ({
           <label>{t.settings.hfRepoLabel}</label>
           <input
             className="input"
+            aria-label={t.settings.hfRepoLabel}
             value={cmRepo}
             onChange={(e) => setCmRepo(e.target.value)}
             placeholder="org/model-repo-id"

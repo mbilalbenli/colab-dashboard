@@ -236,6 +236,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </span>
             <button
               type="button"
+              role="switch"
+              aria-checked={draft.auto_wake}
+              aria-label={t.settings.autoWakeTitle}
               className={`switch ${draft.auto_wake ? 'on' : ''}`}
               onClick={() => setDraft((p) => ({ ...p, auto_wake: !p.auto_wake }))}
             />
@@ -265,6 +268,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </button>
               <button
                 type="button"
+                role="switch"
+                aria-checked={draft.notifications_enabled !== false}
+                aria-label={t.settings.notificationsTitle}
                 className={`switch ${draft.notifications_enabled !== false ? 'on' : ''}`}
                 onClick={() =>
                   setDraft((p) => ({
@@ -282,6 +288,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </span>
             <button
               type="button"
+              role="switch"
+              aria-checked={draft.notifications_enabled !== false && draft.notification_sound !== false}
+              aria-label={t.settings.notificationSoundTitle}
               className={`switch ${
                 draft.notifications_enabled !== false && draft.notification_sound !== false
                   ? 'on'
@@ -493,6 +502,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </span>
             <button
               type="button"
+              role="switch"
+              aria-checked={draft.close_to_tray}
+              aria-label={t.settings.closeToTrayTitle}
               className={`switch ${draft.close_to_tray ? 'on' : ''}`}
               onClick={() => setDraft((p) => ({ ...p, close_to_tray: !p.close_to_tray }))}
             />
@@ -504,6 +516,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </span>
             <button
               type="button"
+              role="switch"
+              aria-checked={draft.mcp_enabled ?? true}
+              aria-label={t.settings.mcpEnabledTitle}
               className={`switch ${(draft.mcp_enabled ?? true) ? 'on' : ''}`}
               onClick={() =>
                 setDraft((p) => ({ ...p, mcp_enabled: !(p.mcp_enabled ?? true) }))
@@ -517,6 +532,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </span>
             <button
               type="button"
+              role="switch"
+              aria-checked={draft.mcp_require_approval ?? false}
+              aria-label={t.settings.mcpApprovalTitle}
               className={`switch ${(draft.mcp_require_approval ?? false) ? 'on' : ''}`}
               onClick={() =>
                 setDraft((p) => ({

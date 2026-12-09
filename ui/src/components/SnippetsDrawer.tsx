@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Code2, Copy, X } from 'lucide-react';
 import type { Translations } from '../i18n/translations';
 
@@ -31,6 +31,15 @@ export const SnippetsDrawer: React.FC<SnippetsDrawerProps> = ({
 }) => {
   const [tab, setTab] = useState<SnippetTab>('chat');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -187,13 +196,25 @@ print(msg.content[0].text)`,
 
   return (
     <div className="drawer-backdrop" onClick={onClose}>
-      <div className="drawer-panel" data-testid="snippets-drawer" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="drawer-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.snippets.title}
+        data-testid="snippets-drawer"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
           <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Code2 size={18} color="#818cf8" />
             {t.snippets.title}
           </h3>
-          <button type="button" className="btn btn-ghost btn-icon" onClick={onClose}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon"
+            aria-label={t.onboarding.dismiss}
+            onClick={onClose}
+          >
             <X size={16} />
           </button>
         </div>

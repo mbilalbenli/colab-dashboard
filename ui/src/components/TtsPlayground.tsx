@@ -305,7 +305,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
             )}
           </div>
 
-          {error && <div className="service-error-box">{error}</div>}
+          {error && <div className="service-error-box" role="alert">{error}</div>}
 
           <button
             type="button"

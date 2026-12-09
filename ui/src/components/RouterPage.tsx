@@ -145,6 +145,8 @@ export const RouterPage: React.FC<RouterPageProps> = ({
               <button
                 type="button"
                 className="btn btn-sm"
+                aria-label={showKey ? t.settings.hideKey : t.settings.showKey}
+                title={showKey ? t.settings.hideKey : t.settings.showKey}
                 onClick={() => setShowKey((v) => !v)}
               >
                 {showKey ? <EyeOff size={13} /> : <Eye size={13} />}
@@ -153,6 +155,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                 type="button"
                 className="btn btn-sm"
                 onClick={() => setApiKeyDraft(generateApiKey())}
+                aria-label={t.settings.generateKey}
                 title={t.settings.generateKey}
               >
                 <RefreshCw size={13} />
@@ -160,6 +163,8 @@ export const RouterPage: React.FC<RouterPageProps> = ({
               <button
                 type="button"
                 className="btn btn-sm"
+                aria-label={t.settings.copyKey}
+                title={t.settings.copyKey}
                 onClick={() => void copyText('key', apiKeyDraft)}
               >
                 {copiedId === 'key' ? <Check size={13} color="#10b981" /> : <Copy size={13} />}

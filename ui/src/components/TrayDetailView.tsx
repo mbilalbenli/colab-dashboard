@@ -439,7 +439,8 @@ export const TrayDetailView: React.FC = () => {
                           className="btn btn-xs btn-ghost"
                           disabled={probing}
                           onClick={() => void handleProbe()}
-                          title={lang === 'tr' ? 'Kaynakları ölç' : 'Probe resources'}
+                          aria-label={t.machines.refresh}
+                          title={t.machines.refresh}
                         >
                           <RefreshCw
                             size={11}
@@ -453,6 +454,7 @@ export const TrayDetailView: React.FC = () => {
                           className="btn btn-xs btn-danger-soft"
                           disabled={stoppingKey === row.key}
                           onClick={() => void handleStop(row)}
+                          aria-label={t.services.stop}
                           title={t.services.stop}
                         >
                           <Square size={10} />
