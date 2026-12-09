@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy, ExternalLink, HardDrive } from 'lucide-react';
+import { openExternalUrl } from '../api/tauri';
 import type { DriveConnectionState } from '../types/api';
 import type { Translations } from '../i18n/translations';
 
@@ -58,8 +59,10 @@ export const DriveAuthBanner: React.FC<DriveAuthBannerProps> = ({
       <p className="drive-auth-prompt">{t.drive.authRequiredBody}</p>
       <a
         href={driveState.drive_auth_url}
-        target="_blank"
-        rel="noopener noreferrer"
+        onClick={(e) => {
+          e.preventDefault();
+          void openExternalUrl(driveState.drive_auth_url!);
+        }}
         className="drive-auth-url"
       >
         {driveState.drive_auth_url}
@@ -67,8 +70,10 @@ export const DriveAuthBanner: React.FC<DriveAuthBannerProps> = ({
       <div className="drive-auth-actions">
         <a
           href={driveState.drive_auth_url}
-          target="_blank"
-          rel="noopener noreferrer"
+          onClick={(e) => {
+            e.preventDefault();
+            void openExternalUrl(driveState.drive_auth_url!);
+          }}
           className="btn btn-sm"
         >
           <ExternalLink size={13} />

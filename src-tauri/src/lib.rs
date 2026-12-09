@@ -126,6 +126,61 @@ fn ensure_linux_desktop_integration() {
     }
 }
 
+fn validate_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL cannot be empty.".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed.to_string()),
+        other => Err(format!("Unsupported URL scheme `{other}`; only http and https are allowed.")),
+    }
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let valid_url = validate_external_url(&url)?;
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&valid_url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to open browser via xdg-open: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&valid_url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to open browser via open: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &valid_url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to open browser via start: {e}"))?;
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    Err("Unsupported operating system for opening external URLs.".to_string())
+}
+
 #[tauri::command]
 fn open_main_dashboard(app: tauri::AppHandle, tab: Option<String>) {
     if let Some(win) = app.get_webview_window("main") {
@@ -139,11 +194,31 @@ fn open_main_dashboard(app: tauri::AppHandle, tab: Option<String>) {
 }
 
 #[cfg(unix)]
+fn single_instance_socket_path_for(
+    runtime_base: &std::path::Path,
+    config_dir: Option<&std::path::Path>,
+    home_dir: Option<&std::path::Path>,
+) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+
+    let scope = config_dir
+        .or(home_dir)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "default".to_string());
+    let digest = Sha256::digest(scope.as_bytes());
+    let suffix: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    // Keep socket filename compact inside runtime_dir/temp_dir so Unix SUN_LEN (108 bytes) is never exceeded.
+    runtime_base.join(format!("cd-{suffix}.sock"))
+}
+
+#[cfg(unix)]
 fn single_instance_socket_path() -> std::path::PathBuf {
-    let base = dirs::runtime_dir()
-        .or_else(dirs::cache_dir)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("colab-dashboard.instance.sock")
+    let base = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
+    single_instance_socket_path_for(
+        &base,
+        dirs::config_dir().as_deref(),
+        dirs::home_dir().as_deref(),
+    )
 }
 
 /// Ensures only one desktop instance runs at a time (preventing duplicate system tray icons).
@@ -431,6 +506,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_main_dashboard,
+            open_external_url,
             commands::get_dashboard_state,
             commands::get_config,
             commands::save_config,
@@ -475,9 +551,11 @@ pub fn run() {
             commands::list_accounts,
             commands::start_add_account,
             commands::complete_add_account,
+            commands::cancel_add_account,
             commands::import_cli_account,
             commands::remove_account,
             commands::switch_account,
+            commands::switch_account_with_stop,
             commands::refresh_all_accounts_usage,
             commands::list_machines,
             commands::stop_machine,
@@ -499,4 +577,55 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_external_url_allows_only_http_and_https() {
+        assert_eq!(
+            validate_external_url(" https://accounts.google.com/o/oauth2/auth?x=1 ").unwrap(),
+            "https://accounts.google.com/o/oauth2/auth?x=1"
+        );
+        assert!(validate_external_url("http://127.0.0.1:8765/health").is_ok());
+        assert!(validate_external_url("").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn single_instance_socket_path_isolates_distinct_config_dirs() {
+        let runtime = std::path::Path::new("/run/user/1000");
+        let a = single_instance_socket_path_for(
+            runtime,
+            Some(std::path::Path::new("/home/user/.config")),
+            Some(std::path::Path::new("/home/user")),
+        );
+        let b = single_instance_socket_path_for(
+            runtime,
+            Some(std::path::Path::new("/tmp/e2e-sandbox-1/.config")),
+            Some(std::path::Path::new("/tmp/e2e-sandbox-1")),
+        );
+        let a2 = single_instance_socket_path_for(
+            runtime,
+            Some(std::path::Path::new("/home/user/.config")),
+            Some(std::path::Path::new("/home/user")),
+        );
+        assert_ne!(a, b);
+        assert_eq!(a, a2);
+        let long_cfg = std::path::PathBuf::from(format!("/tmp/{}", "a".repeat(180)));
+        let long_sock = single_instance_socket_path_for(
+            std::path::Path::new("/tmp"),
+            Some(&long_cfg),
+            None,
+        );
+        assert!(
+            long_sock.to_string_lossy().len() < 100,
+            "Unix socket path must stay under SUN_LEN: {}",
+            long_sock.display()
+        );
+    }
 }

@@ -286,6 +286,11 @@ describe('App Tauri IPC & Live Events Integration', () => {
           return pending;
         }
         case 'complete_add_account': {
+          const codeOrRedirect = args?.codeOrRedirect as string | null | undefined;
+          if (codeOrRedirect == null) {
+            // Simulate waiting on browser loopback until manual code or callback arrives
+            return new Promise<ColabAccountSummary>(() => {});
+          }
           const added: ColabAccountSummary = {
             id: 'acc-c',
             email: 'accc@example.com',
@@ -418,12 +423,18 @@ describe('App Tauri IPC & Live Events Integration', () => {
       expect(screen.getByText('55.0')).toBeInTheDocument();
     });
 
-    // Add account in Settings via manual code paste
+    // Add account in Settings: auto-opens external URL + auto-starts loopback + allows manual paste
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     await user.click(screen.getByRole('button', { name: /add account/i }));
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('start_add_account');
+      expect(invokeMock).toHaveBeenCalledWith('open_external_url', {
+        url: 'https://accounts.google.com/o/oauth2/v2/auth?state=abc',
+      });
+      expect(invokeMock).toHaveBeenCalledWith('complete_add_account', {
+        codeOrRedirect: null,
+      });
       expect(screen.getByTestId('oauth-pending-box')).toBeInTheDocument();
     });
 
@@ -845,10 +856,13 @@ describe('App Tauri IPC & Live Events Integration', () => {
 
     await user.click(screen.getByRole('button', { name: 'Settings' }));
 
-    // 1. Cancel mid-loopback -> abandoned complete_add_account(null) rejects -> NO .toast error flash
+    // 1. Cancel mid-auto-loopback -> calls cancel_add_account & abandoned complete_add_account(null) rejects -> NO .toast error flash
     await user.click(screen.getByRole('button', { name: /add account/i }));
-    await user.click(screen.getByRole('button', { name: /Complete Automatic Sign-In/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('oauth-loopback-waiting')).toBeInTheDocument();
+    });
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(invokeMock).toHaveBeenCalledWith('cancel_add_account');
     expect(screen.queryByTestId('oauth-pending-box')).not.toBeInTheDocument();
 
     await act(async () => {
@@ -858,9 +872,11 @@ describe('App Tauri IPC & Live Events Integration', () => {
     expect(container.querySelector('.toast')).toBeNull();
     expect(screen.queryByTestId('accounts-error-box')).not.toBeInTheDocument();
 
-    // 2. Manual Submit Code mid-loopback -> manual succeeds -> abandoned loopback rejects -> NO error toast & manual account preserved
+    // 2. Manual Submit Code mid-auto-loopback -> manual succeeds -> abandoned loopback rejects -> NO error toast & manual account preserved
     await user.click(screen.getByRole('button', { name: /add account/i }));
-    await user.click(screen.getByRole('button', { name: /Complete Automatic Sign-In/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('oauth-loopback-waiting')).toBeInTheDocument();
+    });
 
     const manualInput = screen.getByPlaceholderText(/http:\/\/127\.0\.0\.1:/i);
     await user.type(manualInput, 'manual-code-race');

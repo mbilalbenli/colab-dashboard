@@ -670,6 +670,7 @@ pub async fn build_diagnostic_export(
                 label: format!("Account {}", idx + 1),
                 added_at: acct.added_at.clone(),
                 is_active: acct.is_active,
+                reauth_required: acct.reauth_required,
                 usage: safe_usage,
             }
         })
@@ -946,6 +947,7 @@ Windows path: C:\\Users\\charlie\\AppData\\Local\\colab
             added_at: "2026-11-28T00:00:00Z".to_string(),
             is_active: true,
             usage: None,
+            ..Default::default()
         }];
         let sample = concat!(
             "ssh root@colab-runtime -o ProxyCommand=colab\n",
@@ -988,6 +990,7 @@ Windows path: C:\\Users\\charlie\\AppData\\Local\\colab
                     label: "Personal Secret Label".to_string(),
                     added_at: "2026-11-28T00:00:00Z".to_string(),
                     last_usage: None,
+                    ..Default::default()
                 },
                 true,
             )
@@ -1180,6 +1183,7 @@ Windows path: C:\\Users\\charlie\\AppData\\Local\\colab
                     label: "Türkçe Hesap 🚀".to_string(),
                     added_at: "2026-11-28T00:00:00Z".to_string(),
                     last_usage: None,
+                    ..Default::default()
                 },
                 true,
             )
@@ -1218,6 +1222,7 @@ Windows path: C:\\Users\\charlie\\AppData\\Local\\colab
             added_at: "2026-11-28T00:00:00Z".to_string(),
             is_active: true,
             usage: None,
+            ..Default::default()
         }];
 
         let primary = "x—y abc—defghijklmnop ğüşöçıİ 🚀 a — b ?code=abc&refresh_token=1//abcd1234 Bearer secret123";

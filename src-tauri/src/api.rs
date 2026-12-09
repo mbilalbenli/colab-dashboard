@@ -143,14 +143,38 @@ async fn stop_listener(
         let _ = tx.send(());
     }
     if let Some(mut handle) = task.take() {
-        if tokio::time::timeout(std::time::Duration::from_secs(2), &mut handle)
+        if tokio::time::timeout(std::time::Duration::from_millis(250), &mut handle)
             .await
             .is_err()
         {
             handle.abort();
             let _ = handle.await;
         }
+        tokio::task::yield_now().await;
     }
+}
+
+async fn bind_localhost_listener(
+    addr: SocketAddr,
+    retry_on_addr_in_use: bool,
+) -> std::io::Result<tokio::net::TcpListener> {
+    let attempts = if retry_on_addr_in_use { 12 } else { 1 };
+    for attempt in 0..attempts {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.set_reuseaddr(true)?;
+        match socket.bind(addr) {
+            Ok(()) => return socket.listen(1024),
+            Err(e)
+                if retry_on_addr_in_use
+                    && e.kind() == std::io::ErrorKind::AddrInUse
+                    && attempt + 1 < attempts =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("loop always returns on final attempt")
 }
 
 fn spawn_bound_server(
@@ -235,7 +259,8 @@ pub async fn reconcile_servers(
     // Bind new listeners before spawning so port conflicts fail cleanly
     let new_api_listener = if need_restart_api {
         let addr = SocketAddr::from(([127, 0, 0, 1], api_port));
-        match tokio::net::TcpListener::bind(addr).await {
+        let self_rebind = prev_api_port == Some(api_port) || prev_mcp_port == Some(api_port);
+        match bind_localhost_listener(addr, self_rebind).await {
             Ok(l) => Some(l),
             Err(e) => {
                 restore_previous_servers(
@@ -255,7 +280,8 @@ pub async fn reconcile_servers(
 
     let new_mcp_listener = if !want_shared && need_restart_mcp {
         let addr = SocketAddr::from(([127, 0, 0, 1], mcp_port));
-        match tokio::net::TcpListener::bind(addr).await {
+        let self_rebind = prev_api_port == Some(mcp_port) || prev_mcp_port == Some(mcp_port);
+        match bind_localhost_listener(addr, self_rebind).await {
             Ok(l) => Some(l),
             Err(e) => {
                 drop(new_api_listener);

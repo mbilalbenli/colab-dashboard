@@ -108,6 +108,10 @@ export interface Translations {
     switchAccount: string;
     switchVmWarning: string;
     manageAccounts: string;
+    addAccount: string;
+    refreshAccountsUsage: string;
+    stopAndSwitch: string;
+    reauthNeeded: string;
   };
   status: {
     sleeping: string;
@@ -392,9 +396,14 @@ export interface Translations {
     oauthOpenLink: string;
     oauthCopyUrl: string;
     oauthCompleteLoopback: string;
+    oauthAutoWaiting: string;
+    oauthRetryWait: string;
     oauthManualLabel: string;
     oauthManualPlaceholder: string;
     oauthManualSubmit: string;
+    reauthRequired: string;
+    reauthAction: string;
+    stopAndSwitch: string;
     cancel: string;
   };
   drive: {
@@ -587,6 +596,10 @@ export const translations: Record<Language, Translations> = {
       switchAccount: 'Hesap değiştir',
       switchVmWarning: 'Hesap değiştirmek için önce çalışan VM\'leri durdurun.',
       manageAccounts: 'Hesapları Yönet',
+      addAccount: '+ Hesap Ekle',
+      refreshAccountsUsage: 'CU Yenile',
+      stopAndSwitch: 'Servisleri durdur ve geç',
+      reauthNeeded: 'Yeniden giriş',
     },
     status: {
       sleeping: 'Uyuyor',
@@ -913,9 +926,14 @@ export const translations: Record<Language, Translations> = {
       oauthOpenLink: 'Yetki Bağlantısını Aç',
       oauthCopyUrl: 'URL Kopyala',
       oauthCompleteLoopback: 'Otomatik Girişi Tamamla (Loopback)',
+      oauthAutoWaiting: 'Tarayıcı açıldı — Google onayı otomatik bekleniyor…',
+      oauthRetryWait: 'Tekrar Otomatik Bekle',
       oauthManualLabel: 'Manuel Kod veya Yönlendirme URL\'si',
       oauthManualPlaceholder: 'http://127.0.0.1:.../callback?code=... veya yetki kodu',
       oauthManualSubmit: 'Kodu Gönder',
+      reauthRequired: 'Yeniden giriş gerekli',
+      reauthAction: 'Yeniden Giriş Yap',
+      stopAndSwitch: 'Servisleri Durdur ve Geç',
       cancel: 'İptal',
     },
     drive: {
@@ -1108,6 +1126,10 @@ export const translations: Record<Language, Translations> = {
       switchAccount: 'Switch account',
       switchVmWarning: 'Stop active VMs before switching accounts.',
       manageAccounts: 'Manage Accounts',
+      addAccount: '+ Add Account',
+      refreshAccountsUsage: 'Refresh Usage',
+      stopAndSwitch: 'Stop services & switch',
+      reauthNeeded: 'Re-auth',
     },
     status: {
       sleeping: 'Sleeping',
@@ -1434,9 +1456,14 @@ export const translations: Record<Language, Translations> = {
       oauthOpenLink: 'Open Auth Link',
       oauthCopyUrl: 'Copy URL',
       oauthCompleteLoopback: 'Complete Automatic Sign-In (Loopback)',
+      oauthAutoWaiting: 'Browser opened — waiting automatically for Google sign-in…',
+      oauthRetryWait: 'Retry Auto-Sign-In',
       oauthManualLabel: 'Manual Code or Redirect URL',
       oauthManualPlaceholder: 'http://127.0.0.1:.../callback?code=... or auth code',
       oauthManualSubmit: 'Submit Code',
+      reauthRequired: 'Re-auth required',
+      reauthAction: 'Re-authenticate',
+      stopAndSwitch: 'Stop services & switch',
       cancel: 'Cancel',
     },
     drive: {

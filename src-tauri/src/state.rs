@@ -479,13 +479,15 @@ pub struct UsageSnapshot {
     pub account_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ColabAccountSummary {
     pub id: String,
     pub email: String,
     pub label: String,
     pub added_at: String,
     pub is_active: bool,
+    #[serde(default)]
+    pub reauth_required: bool,
     #[serde(default)]
     pub usage: Option<UsageSnapshot>,
 }
@@ -968,6 +970,17 @@ impl AppState {
     pub async fn set_app_handle(&self, handle: tauri::AppHandle) {
         let mut guard = self.app_handle.write().await;
         *guard = Some(handle);
+    }
+
+    pub async fn focus_main_window(&self) {
+        if let Some(handle) = self.app_handle.read().await.as_ref() {
+            use tauri::Manager;
+            if let Some(win) = handle.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }
     }
 
     pub fn notify_service_status_changed(&self, service: ServiceId) {
@@ -1569,6 +1582,7 @@ impl AppState {
                 label: acct.label.clone(),
                 added_at: acct.added_at.clone(),
                 is_active: guard.active_account_id.as_deref() == Some(acct.id.as_str()),
+                reauth_required: acct.reauth_required,
                 usage: usage_map
                     .get(&acct.id)
                     .cloned()
@@ -1668,6 +1682,7 @@ impl AppState {
                 if !record.label.trim().is_empty() {
                     existing.label = record.label.trim().to_string();
                 }
+                existing.reauth_required = record.reauth_required;
                 existing.id.clone()
             } else {
                 guard.accounts.push(record.clone());
@@ -1705,6 +1720,28 @@ impl AppState {
             .into_iter()
             .find(|a| a.id == target_id)
             .ok_or_else(|| format!("Failed to retrieve upserted account `{target_id}`"))
+    }
+
+    pub async fn set_account_reauth_required(&self, account_id: &str, reauth_required: bool) {
+        let changed = {
+            let mut guard = self.accounts.write().await;
+            if let Some(acct) = guard.accounts.iter_mut().find(|a| a.id == account_id) {
+                if acct.reauth_required != reauth_required {
+                    acct.reauth_required = reauth_required;
+                    if guard.root_dir().is_some() {
+                        let _ = guard.save();
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.emit_accounts_snapshot().await;
+        }
     }
 
     pub async fn remove_account_state(
@@ -2049,6 +2086,7 @@ mod tests {
                     label: "A".to_string(),
                     added_at: "2026-11-28T00:00:00Z".to_string(),
                     last_usage: None,
+                    ..Default::default()
                 },
                 true,
             )
@@ -2062,6 +2100,7 @@ mod tests {
                     label: "B".to_string(),
                     added_at: "2026-11-28T00:00:00Z".to_string(),
                     last_usage: None,
+                    ..Default::default()
                 },
                 false,
             )
@@ -2120,6 +2159,7 @@ mod tests {
                     label: "Primary".to_string(),
                     added_at: "2026-11-28T00:00:00Z".to_string(),
                     last_usage: None,
+                    ..Default::default()
                 },
                 true,
             )
@@ -2154,6 +2194,7 @@ mod tests {
                     label: "Only".to_string(),
                     added_at: "2026-11-28T00:00:00Z".to_string(),
                     last_usage: None,
+                    ..Default::default()
                 },
                 true,
             )

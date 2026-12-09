@@ -306,23 +306,25 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
     expect(row2).toHaveTextContent('0.00 CU/hr');
     expect(row2).toHaveTextContent('Daily: 0.8');
 
-    // Contiguous "Add Account" button required by E2E
+    // Contiguous "Add Account" button auto-opens browser and auto-completes loopback in one click
     const addBtn = screen.getByRole('button', { name: /add account/i });
     await user.click(addBtn);
-    expect(onStartAddAccount).toHaveBeenCalledTimes(1);
-    expect(openSpy).toHaveBeenCalledWith(
-      pendingInfo.auth_url,
-      '_blank',
-      'noopener,noreferrer'
+    await waitFor(() => {
+      expect(onStartAddAccount).toHaveBeenCalledTimes(1);
+      expect(openSpy).toHaveBeenCalledWith(
+        pendingInfo.auth_url,
+        '_blank',
+        'noopener,noreferrer'
+      );
+      expect(onCompleteAddAccount).toHaveBeenCalledWith(null);
+    });
+
+    // Re-open with pending loopback and test manual fallback submission
+    onCompleteAddAccount.mockImplementationOnce(
+      () => new Promise<ColabAccountSummary>(() => {})
     );
-
-    // Loopback completion
-    await user.click(screen.getByRole('button', { name: /Complete Automatic Sign-In/i }));
-    expect(onCompleteAddAccount).toHaveBeenCalledWith(null);
-
-    // Re-open and test manual fallback submission
     await user.click(addBtn);
-    const manualInput = screen.getByPlaceholderText(t.accounts.oauthManualPlaceholder);
+    const manualInput = await screen.findByPlaceholderText(t.accounts.oauthManualPlaceholder);
     await user.type(manualInput, 'http://127.0.0.1:43210/callback?code=authcode123&state=teststate');
     await user.click(screen.getByRole('button', { name: t.accounts.oauthManualSubmit }));
     expect(onCompleteAddAccount).toHaveBeenCalledWith(
@@ -482,15 +484,12 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
       />
     );
 
-    // 1. Manual submit supersedes in-flight loopback
+    // 1. Manual submit supersedes auto-started in-flight loopback
     await user.click(screen.getByRole('button', { name: /add account/i }));
-    const loopbackBtn = screen.getByRole('button', { name: /Complete Automatic Sign-In/i });
+    expect(await screen.findByTestId('oauth-loopback-waiting')).toBeInTheDocument();
     const cancelBtn = screen.getByRole('button', { name: t.accounts.cancel });
     const manualInput = screen.getByPlaceholderText(t.accounts.oauthManualPlaceholder);
     const submitBtn = screen.getByRole('button', { name: t.accounts.oauthManualSubmit });
-
-    await user.click(loopbackBtn);
-    expect(loopbackBtn).toBeDisabled();
     expect(cancelBtn).toBeEnabled();
 
     await user.type(manualInput, 'manual-fallback-code');
@@ -511,7 +510,7 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
       expect(screen.queryByTestId('oauth-pending-box')).not.toBeInTheDocument();
     });
 
-    // 2. Cancel supersedes in-flight loopback and clears any prior error
+    // 2. Cancel supersedes auto-started in-flight loopback and clears any prior error
     let rejectLoopback2!: (err: Error) => void;
     onCompleteAddAccount.mockImplementationOnce(
       () =>
@@ -521,7 +520,7 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
     );
 
     await user.click(screen.getByRole('button', { name: /add account/i }));
-    await user.click(screen.getByRole('button', { name: /Complete Automatic Sign-In/i }));
+    expect(await screen.findByTestId('oauth-loopback-waiting')).toBeInTheDocument();
     const cancelBtn2 = screen.getByRole('button', { name: t.accounts.cancel });
     expect(cancelBtn2).toBeEnabled();
     await user.click(cancelBtn2);
@@ -723,10 +722,50 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
     );
 
     await user.click(screen.getByRole('button', { name: /add account/i }));
-    await user.click(screen.getByRole('button', { name: /Complete Automatic Sign-In/i }));
+    expect(await screen.findByTestId('oauth-loopback-waiting')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: t.accounts.cancel }));
 
     expect(onCancelAddAccount).toHaveBeenCalledTimes(1);
+    openSpy.mockRestore();
+  });
+
+  it('surfaces reauth_required badge/button and stop-and-switch action when active VMs exist', async () => {
+    const user = userEvent.setup();
+    const accounts = makeAccounts();
+    accounts[1].reauth_required = true;
+    const onStartAddAccount = vi.fn().mockResolvedValue({
+      auth_url: 'https://accounts.google.com/o/oauth2/v2/auth?state=reauth',
+      state: 'reauth',
+      redirect_uri: 'http://127.0.0.1:43210/callback',
+    });
+    const onSwitchAccountWithStop = vi.fn().mockResolvedValue(undefined);
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+
+    render(
+      <SettingsPage
+        config={makeConfig()}
+        accounts={accounts}
+        activeAccountId="acc-1"
+        activeVms={1}
+        t={t}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        onAddCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onRemoveCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+        onStartAddAccount={onStartAddAccount}
+        onCompleteAddAccount={vi.fn(() => new Promise<ColabAccountSummary>(() => {}))}
+        onSwitchAccountWithStop={onSwitchAccountWithStop}
+      />
+    );
+
+    expect(screen.getByTestId('account-reauth-badge-acc-2')).toHaveTextContent(
+      t.accounts.reauthRequired
+    );
+    await user.click(screen.getByTestId('account-stop-switch-acc-2'));
+    expect(onSwitchAccountWithStop).toHaveBeenCalledWith('acc-2');
+
+    await user.click(screen.getByTestId('account-reauth-btn-acc-2'));
+    expect(onStartAddAccount).toHaveBeenCalledTimes(1);
     openSpy.mockRestore();
   });
 

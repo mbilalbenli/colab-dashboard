@@ -7183,6 +7183,7 @@ sys.exit(0)
                     label: "User".to_string(),
                     added_at: "2026-11-29T00:00:00Z".to_string(),
                     last_usage: None,
+                    ..Default::default()
                 },
                 true,
             )

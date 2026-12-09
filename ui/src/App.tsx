@@ -32,6 +32,7 @@ import { translations } from './i18n/translations';
 import { parseEligibleGpus } from './lib/gpu';
 import {
   addCustomModel,
+  cancelAddAccount,
   checkColabSetup,
   clearLogs,
   completeAddAccount,
@@ -59,6 +60,7 @@ import {
   stopServices,
   subscribeToBackendEvents,
   switchAccount,
+  switchAccountWithStop,
   syncTutorialSha,
 } from './api/tauri';
 import { TopBar } from './components/TopBar';
@@ -783,6 +785,21 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSwitchAccountWithStop = async (accountId: string): Promise<void> => {
+    mutationEpochRef.current += 1;
+    try {
+      const fresh = await switchAccountWithStop(accountId);
+      mutationEpochRef.current += 1;
+      setState(normalizeDashboardState(fresh));
+      showToast(
+        language === 'tr' ? 'Aktif hesap değiştirildi.' : 'Switched active account.'
+      );
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : String(e));
+      throw e;
+    }
+  };
+
   const handleRemoveAccount = async (accountId: string): Promise<void> => {
     mutationEpochRef.current += 1;
     try {
@@ -799,6 +816,7 @@ export const App: React.FC = () => {
 
   const handleCancelAddAccount = useCallback(() => {
     oauthAttemptEpochRef.current += 1;
+    void cancelAddAccount();
   }, []);
 
   const handleStartAddAccount = async (): Promise<OAuthPendingInfo> => {
@@ -1116,6 +1134,9 @@ export const App: React.FC = () => {
           onStopServices={handleStopSelectedVms}
           onRefreshUsage={handleRefreshUsage}
           onSwitchAccount={handleSwitchAccount}
+          onSwitchAccountWithStop={handleSwitchAccountWithStop}
+          onAddAccountShortcut={() => setView('settings')}
+          onRefreshAllAccountsUsage={handleRefreshAllAccountsUsage}
           onOpenAccountSettings={() => setView('settings')}
           onOpenUpdateSettings={() => setView('settings')}
           onOpenSnippets={() => setSnippetsOpen(true)}
@@ -1332,6 +1353,7 @@ export const App: React.FC = () => {
               onConnectDrive={handleConnectDrive}
               onConfirmDriveAuth={handleConfirmDriveAuth}
               onSwitchAccount={handleSwitchAccount}
+              onSwitchAccountWithStop={handleSwitchAccountWithStop}
               onRemoveAccount={handleRemoveAccount}
               onStartAddAccount={handleStartAddAccount}
               onCompleteAddAccount={handleCompleteAddAccount}

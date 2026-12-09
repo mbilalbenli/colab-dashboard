@@ -14,6 +14,7 @@ import {
   RefreshCw,
   RotateCcw,
   User,
+  UserPlus,
 } from 'lucide-react';
 import type {
   ColabAccountSummary,
@@ -44,6 +45,9 @@ interface TopBarProps {
   onStopServices: (services: ServiceId[], stopAll: boolean) => Promise<void>;
   onRefreshUsage: () => Promise<void>;
   onSwitchAccount?: (accountId: string) => Promise<void>;
+  onSwitchAccountWithStop?: (accountId: string) => Promise<void>;
+  onAddAccountShortcut?: () => void;
+  onRefreshAllAccountsUsage?: () => Promise<ColabAccountSummary[]>;
   onOpenAccountSettings?: () => void;
   onOpenUpdateSettings?: () => void;
   onOpenSnippets?: () => void;
@@ -74,6 +78,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onStopServices,
   onRefreshUsage,
   onSwitchAccount,
+  onSwitchAccountWithStop,
+  onAddAccountShortcut,
+  onRefreshAllAccountsUsage,
   onOpenAccountSettings,
   onOpenUpdateSettings,
   onOpenSnippets,
@@ -94,6 +101,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [switchError, setSwitchError] = useState<string | null>(null);
+  const [pendingStopSwitchId, setPendingStopSwitchId] = useState<string | null>(null);
+  const [refreshingAccounts, setRefreshingAccounts] = useState(false);
 
   const apiMenuRef = useRef<HTMLDivElement | null>(null);
   const tourMenuRef = useRef<HTMLDivElement | null>(null);
@@ -238,9 +247,15 @@ export const TopBar: React.FC<TopBarProps> = ({
       setAccountMenuOpen(false);
       return;
     }
+    if (activeVms > 0 && onSwitchAccountWithStop) {
+      setPendingStopSwitchId(accountId);
+      setSwitchError(null);
+      return;
+    }
     if (!onSwitchAccount) return;
     setSwitchingId(accountId);
     setSwitchError(null);
+    setPendingStopSwitchId(null);
     try {
       await onSwitchAccount(accountId);
       setAccountMenuOpen(false);
@@ -248,6 +263,33 @@ export const TopBar: React.FC<TopBarProps> = ({
       setSwitchError(err instanceof Error ? err.message : String(err));
     } finally {
       setSwitchingId(null);
+    }
+  };
+
+  const handleConfirmStopAndSwitch = async (accountId: string) => {
+    if (!onSwitchAccountWithStop) return;
+    setSwitchingId(accountId);
+    setSwitchError(null);
+    try {
+      await onSwitchAccountWithStop(accountId);
+      setPendingStopSwitchId(null);
+      setAccountMenuOpen(false);
+    } catch (err) {
+      setSwitchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSwitchingId(null);
+    }
+  };
+
+  const handleRefreshAllAccounts = async () => {
+    if (!onRefreshAllAccountsUsage || refreshingAccounts) return;
+    setRefreshingAccounts(true);
+    try {
+      await onRefreshAllAccountsUsage();
+    } catch (err) {
+      setSwitchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRefreshingAccounts(false);
     }
   };
 
@@ -459,6 +501,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               onClick={() => {
                 setAccountMenuOpen((v) => !v);
                 setSwitchError(null);
+                setPendingStopSwitchId(null);
               }}
               title={activeAccount ? activeAccount.email : t.topbar.noAccount}
               aria-expanded={accountMenuOpen}
@@ -492,6 +535,34 @@ export const TopBar: React.FC<TopBarProps> = ({
                   </div>
                 )}
 
+                {pendingStopSwitchId && (
+                  <div
+                    className="account-dropdown-warn"
+                    data-testid="topbar-stop-switch-confirm"
+                    style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}
+                  >
+                    <span>{t.topbar.switchVmWarning}</span>
+                    <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setPendingStopSwitchId(null)}
+                      >
+                        {t.topbar.cancel}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        data-testid="topbar-stop-and-switch-btn"
+                        disabled={switchingId === pendingStopSwitchId}
+                        onClick={() => void handleConfirmStopAndSwitch(pendingStopSwitchId)}
+                      >
+                        {t.topbar.stopAndSwitch}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {accounts.length === 0 ? (
                   <div className="account-dropdown-empty">{t.topbar.noAccount}</div>
                 ) : (
@@ -517,6 +588,19 @@ export const TopBar: React.FC<TopBarProps> = ({
                               ? `${acc.usage.balance_cu.toFixed(1)} CU`
                               : '—'}
                           </span>
+                          {acc.reauth_required && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                padding: '1px 5px',
+                                borderRadius: 999,
+                                background: 'var(--amber-soft)',
+                                color: 'var(--amber)',
+                              }}
+                            >
+                              {t.topbar.reauthNeeded}
+                            </span>
+                          )}
                           {isAct && (
                             <span className="account-active-badge">{t.accounts.activeBadge}</span>
                           )}
@@ -526,19 +610,47 @@ export const TopBar: React.FC<TopBarProps> = ({
                   })
                 )}
 
-                {onOpenAccountSettings && (
+                {(onAddAccountShortcut || onRefreshAllAccountsUsage || onOpenAccountSettings) && (
                   <>
                     <div className="tour-dropdown-sep" />
-                    <button
-                      type="button"
-                      className="tour-dropdown-item reset"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        onOpenAccountSettings();
-                      }}
-                    >
-                      <span>{t.topbar.manageAccounts}</span>
-                    </button>
+                    {onAddAccountShortcut && (
+                      <button
+                        type="button"
+                        className="tour-dropdown-item"
+                        data-testid="topbar-add-account-btn"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          onAddAccountShortcut();
+                        }}
+                      >
+                        <UserPlus size={13} />
+                        <span>{t.topbar.addAccount}</span>
+                      </button>
+                    )}
+                    {onRefreshAllAccountsUsage && (
+                      <button
+                        type="button"
+                        className="tour-dropdown-item"
+                        data-testid="topbar-refresh-accounts-btn"
+                        disabled={refreshingAccounts}
+                        onClick={() => void handleRefreshAllAccounts()}
+                      >
+                        <RefreshCw size={13} className={refreshingAccounts ? 'spin' : ''} />
+                        <span>{t.topbar.refreshAccountsUsage}</span>
+                      </button>
+                    )}
+                    {onOpenAccountSettings && (
+                      <button
+                        type="button"
+                        className="tour-dropdown-item reset"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          onOpenAccountSettings();
+                        }}
+                      >
+                        <span>{t.topbar.manageAccounts}</span>
+                      </button>
+                    )}
                   </>
                 )}
               </div>

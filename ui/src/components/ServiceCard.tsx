@@ -11,6 +11,7 @@ import {
   Square,
   Volume2,
 } from 'lucide-react';
+import { openExternalUrl } from '../api/tauri';
 import type {
   DriveConnectionState,
   DriveStatus,
@@ -443,8 +444,10 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
             <div className="drive-auth-actions">
               <a
                 href={driveAuthUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternalUrl(driveAuthUrl);
+                }}
                 className="btn btn-sm"
               >
                 <ExternalLink size={12} />

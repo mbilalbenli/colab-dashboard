@@ -40,6 +40,16 @@ export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);
 }
 
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriEnv()) {
+    await invoke<void>('open_external_url', { url });
+    return;
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
 function defaultProgress(): ServiceBootProgress {
   return {
     stage: 'idle',
@@ -895,6 +905,7 @@ export async function completeAddAccount(
       label: `Account ${seq}`,
       added_at: new Date().toISOString(),
       is_active: isFirst,
+      reauth_required: false,
       usage,
     };
     mockState.accounts.push(created);
@@ -909,6 +920,14 @@ export async function completeAddAccount(
   return invoke<ColabAccountSummary>('complete_add_account', {
     codeOrRedirect: codeOrRedirect ?? null,
   });
+}
+
+export async function cancelAddAccount(): Promise<void> {
+  if (!isTauriEnv()) {
+    mockPendingOAuth = null;
+    return;
+  }
+  await invoke<void>('cancel_add_account');
 }
 
 export async function importCliAccount(): Promise<ColabAccountSummary> {
@@ -997,6 +1016,15 @@ export async function switchAccount(accountId: string): Promise<void> {
     return;
   }
   await invoke<void>('switch_account', { accountId });
+}
+
+export async function switchAccountWithStop(accountId: string): Promise<DashboardState> {
+  if (!isTauriEnv()) {
+    await killAllVms();
+    await switchAccount(accountId);
+    return getDashboardState();
+  }
+  return invoke<DashboardState>('switch_account_with_stop', { accountId });
 }
 
 export async function refreshAllAccountsUsage(): Promise<ColabAccountSummary[]> {

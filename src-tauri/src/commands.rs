@@ -576,6 +576,12 @@ pub async fn complete_add_account(
 }
 
 #[tauri::command]
+pub async fn cancel_add_account(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    accounts::cancel_add_account(state.inner()).await;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn import_cli_account(
     state: State<'_, Arc<AppState>>,
 ) -> Result<ColabAccountSummary, String> {
@@ -596,6 +602,16 @@ pub async fn switch_account(
     account_id: String,
 ) -> Result<(), String> {
     accounts::switch_account(state.inner(), account_id).await
+}
+
+#[tauri::command]
+pub async fn switch_account_with_stop(
+    state: State<'_, Arc<AppState>>,
+    account_id: String,
+) -> Result<DashboardState, String> {
+    colab::kill_all_vms(state.inner()).await?;
+    accounts::switch_account(state.inner(), account_id).await?;
+    Ok(state.dashboard_snapshot().await)
 }
 
 #[tauri::command]

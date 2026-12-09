@@ -6,6 +6,7 @@ use crate::state::{
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -88,12 +89,14 @@ fn oauth_callback_timeout_secs() -> u64 {
         .unwrap_or(DEFAULT_OAUTH_CALLBACK_TIMEOUT_SECS)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AccountRecord {
     pub id: String,
     pub email: String,
     pub label: String,
     pub added_at: String,
+    #[serde(default)]
+    pub reauth_required: bool,
     #[serde(default)]
     pub last_usage: Option<UsageSnapshot>,
 }
@@ -151,6 +154,7 @@ pub struct OAuthClientConfig {
 }
 
 pub type OAuthCallbackResult = Result<(String, Option<String>), String>;
+pub type OAuthCompletionResult = Result<ColabAccountSummary, String>;
 
 pub struct PendingOAuthSession {
     pub state: String,
@@ -158,6 +162,7 @@ pub struct PendingOAuthSession {
     pub redirect_uri: String,
     pub client: OAuthClientConfig,
     pub rx: Option<oneshot::Receiver<OAuthCallbackResult>>,
+    pub manual_tx: Option<oneshot::Sender<(String, oneshot::Sender<OAuthCompletionResult>)>>,
     pub task: tokio::task::JoinHandle<()>,
 }
 
@@ -509,7 +514,37 @@ pub(crate) fn python_command_from_shebang(shebang: &str) -> Option<(String, Vec<
     Some((exe.to_string(), extra_args))
 }
 
-fn find_installed_colab_cli_oauth_config() -> Option<OAuthClientConfig> {
+const CLI_HELPER_TIMEOUT_SECS: u64 = 5;
+
+async fn run_command_stdout_with_timeout(
+    program: &str,
+    args: &[String],
+    timeout_secs: u64,
+) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let child = cmd.spawn().ok()?;
+    let out = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let trimmed = text.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+async fn find_installed_colab_cli_oauth_config() -> Option<OAuthClientConfig> {
     if let Some(bin) = colab::resolve_colab_bin() {
         // Check Python shebang on Unix/script wrappers first without spawning a process
         if let Ok(content) = std::fs::read_to_string(&bin) {
@@ -537,20 +572,15 @@ fn find_installed_colab_cli_oauth_config() -> Option<OAuthClientConfig> {
                                 }
                             }
                         }
-                        if let Ok(out) = std::process::Command::new(&exe)
-                            .args(&extra_args)
-                            .args([
-                                "-c",
-                                "import importlib.resources, colab_cli; print(importlib.resources.files(colab_cli).joinpath('oauth_config.json').read_text())",
-                            ])
-                            .output()
+                        let mut args = extra_args;
+                        args.push("-c".to_string());
+                        args.push("import importlib.resources, colab_cli; print(importlib.resources.files(colab_cli).joinpath('oauth_config.json').read_text())".to_string());
+                        if let Some(raw) =
+                            run_command_stdout_with_timeout(&exe, &args, CLI_HELPER_TIMEOUT_SECS)
+                                .await
                         {
-                            if out.status.success() {
-                                if let Ok(raw) = String::from_utf8(out.stdout) {
-                                    if let Ok(cfg) = parse_oauth_client_config_str(&raw) {
-                                        return Some(cfg);
-                                    }
-                                }
+                            if let Ok(cfg) = parse_oauth_client_config_str(&raw) {
+                                return Some(cfg);
                             }
                         }
                     }
@@ -561,20 +591,16 @@ fn find_installed_colab_cli_oauth_config() -> Option<OAuthClientConfig> {
 
     #[cfg(target_os = "windows")]
     if matches!(colab::resolve_colab_invoker(), Some(colab::ColabInvoker::Wsl)) {
-        if let Ok(out) = std::process::Command::new("wsl")
-            .args([
-                "python3",
-                "-c",
-                "import importlib.resources, colab_cli; print(importlib.resources.files(colab_cli).joinpath('oauth_config.json').read_text())",
-            ])
-            .output()
+        let args = vec![
+            "python3".to_string(),
+            "-c".to_string(),
+            "import importlib.resources, colab_cli; print(importlib.resources.files(colab_cli).joinpath('oauth_config.json').read_text())".to_string(),
+        ];
+        if let Some(raw) =
+            run_command_stdout_with_timeout("wsl", &args, CLI_HELPER_TIMEOUT_SECS).await
         {
-            if out.status.success() {
-                if let Ok(raw) = String::from_utf8(out.stdout) {
-                    if let Ok(cfg) = parse_oauth_client_config_str(&raw) {
-                        return Some(cfg);
-                    }
-                }
+            if let Ok(cfg) = parse_oauth_client_config_str(&raw) {
+                return Some(cfg);
             }
         }
     }
@@ -582,7 +608,9 @@ fn find_installed_colab_cli_oauth_config() -> Option<OAuthClientConfig> {
     None
 }
 
-pub fn resolve_oauth_client_config(store_root: Option<&Path>) -> Result<OAuthClientConfig, String> {
+pub async fn resolve_oauth_client_config(
+    store_root: Option<&Path>,
+) -> Result<OAuthClientConfig, String> {
     if let Ok(cid) = std::env::var("COLAB_OAUTH_CLIENT_ID") {
         let trimmed = cid.trim();
         if !trimmed.is_empty() {
@@ -628,7 +656,7 @@ pub fn resolve_oauth_client_config(store_root: Option<&Path>) -> Result<OAuthCli
         }
     }
 
-    if let Some(cfg) = find_installed_colab_cli_oauth_config() {
+    if let Some(cfg) = find_installed_colab_cli_oauth_config().await {
         return Ok(cfg);
     }
 
@@ -734,11 +762,11 @@ async fn run_oauth_loopback_listener(
         let (status_line, body) = match &parsed {
             Ok(_) => (
                 "HTTP/1.1 200 OK",
-                "<!doctype html><html><body style=\"font-family:sans-serif;padding:2rem\"><h2>Authorization complete</h2><p>You can close this window and return to Colab Dashboard.</p></body></html>",
+                "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;background:#0b0e14;color:#f1f5f9;padding:2.5rem;text-align:center\"><h2>Authorization complete</h2><p style=\"color:#94a3b8\">Returning to Colab Dashboard. You may close this tab.</p><script>setTimeout(function(){try{window.close();}catch(e){}},600);</script></body></html>",
             ),
             Err(_) => (
                 "HTTP/1.1 400 Bad Request",
-                "<!doctype html><html><body style=\"font-family:sans-serif;padding:2rem\"><h2>Authorization failed</h2><p>You can close this window and return to Colab Dashboard.</p></body></html>",
+                "<!doctype html><html><body style=\"font-family:system-ui,sans-serif;background:#0b0e14;color:#f1f5f9;padding:2.5rem;text-align:center\"><h2>Authorization failed</h2><p style=\"color:#94a3b8\">Return to Colab Dashboard and retry or paste the code manually.</p></body></html>",
             ),
         };
         let resp = format!(
@@ -760,7 +788,7 @@ pub async fn start_add_account(state: &Arc<AppState>) -> Result<OAuthPendingInfo
         let guard = state.accounts.read().await;
         guard.root_dir().map(|p| p.to_path_buf())
     };
-    let client = resolve_oauth_client_config(store_root.as_deref())?;
+    let client = resolve_oauth_client_config(store_root.as_deref()).await?;
 
     // Cancel any existing pending flow cleanly
     {
@@ -813,6 +841,7 @@ pub async fn start_add_account(state: &Arc<AppState>) -> Result<OAuthPendingInfo
             redirect_uri: redirect_uri.clone(),
             client,
             rx: Some(rx),
+            manual_tx: None,
             task,
         });
     }
@@ -963,54 +992,19 @@ fn generate_account_id(email: &str) -> String {
     format!("acct_{hex_part}")
 }
 
-pub async fn complete_add_account(
+async fn finish_oauth_add_account(
     state: &Arc<AppState>,
-    code_or_redirect: Option<String>,
+    client: &OAuthClientConfig,
+    code_verifier: &str,
+    redirect_uri: &str,
+    auth_code: &str,
 ) -> Result<ColabAccountSummary, String> {
-    let mut pending = {
-        let mut guard = state.pending_oauth.lock().await;
-        guard
-            .take()
-            .ok_or_else(|| "No OAuth account flow is currently pending.".to_string())?
-    };
-
-    let manual_input = code_or_redirect
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let is_manual = manual_input.is_some();
-
-    let (auth_code, returned_state) = if let Some(input) = manual_input {
-        pending.task.abort();
-        parse_oauth_callback_input(&input)?
-    } else {
-        let rx = pending
-            .rx
-            .take()
-            .ok_or_else(|| "OAuth callback channel unavailable.".to_string())?;
-        let timeout_secs = oauth_callback_timeout_secs();
-        let res = tokio::time::timeout(Duration::from_secs(timeout_secs), rx)
-            .await
-            .map_err(|_| {
-                format!("Timed out after {timeout_secs}s waiting for OAuth browser callback.")
-            })?
-            .map_err(|_| "OAuth callback listener closed before receiving authorization code.".to_string())?;
-        res?
-    };
-
-    if let Some(st) = returned_state {
-        if st != pending.state {
-            return Err("OAuth state mismatch — rejecting callback for security.".to_string());
-        }
-    } else if !is_manual {
-        return Err("OAuth loopback callback did not include expected `state` parameter.".to_string());
-    }
-
     let token_resp = exchange_authorization_code(
         &state.http_client,
-        &pending.client,
-        &auth_code,
-        &pending.code_verifier,
-        &pending.redirect_uri,
+        client,
+        auth_code,
+        code_verifier,
+        redirect_uri,
     )
     .await?;
 
@@ -1044,11 +1038,11 @@ pub async fn complete_add_account(
 
     let creds = AuthorizedUserCredentials {
         cred_type: default_authorized_user_type(),
-        client_id: pending.client.client_id.clone(),
-        client_secret: pending.client.client_secret.clone(),
+        client_id: client.client_id.clone(),
+        client_secret: client.client_secret.clone(),
         refresh_token,
         token: Some(token_resp.access_token.clone()),
-        token_uri: Some(oauth_token_url(&pending.client.token_uri)),
+        token_uri: Some(oauth_token_url(&client.token_uri)),
         scopes: Some(scopes),
         expiry: Some(expires_at.to_rfc3339()),
         account: Some(email.clone()),
@@ -1079,6 +1073,7 @@ pub async fn complete_add_account(
         email: email.clone(),
         label: name.unwrap_or_else(|| email.clone()),
         added_at: Utc::now().to_rfc3339(),
+        reauth_required: false,
         last_usage: None,
     };
 
@@ -1092,12 +1087,149 @@ pub async fn complete_add_account(
         .await;
 
     let _ = refresh_account_usage(state, &summary.id).await;
+    state.focus_main_window().await;
     Ok(state
         .list_account_summaries()
         .await
         .into_iter()
         .find(|a| a.id == summary.id)
         .unwrap_or(summary))
+}
+
+pub async fn cancel_add_account(state: &Arc<AppState>) {
+    let mut guard = state.pending_oauth.lock().await;
+    if let Some(pending) = guard.take() {
+        pending.task.abort();
+    }
+}
+
+pub async fn complete_add_account(
+    state: &Arc<AppState>,
+    code_or_redirect: Option<String>,
+) -> Result<ColabAccountSummary, String> {
+    let manual_input = code_or_redirect
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let Some(input) = manual_input {
+        let forwarded_rx = {
+            let mut guard = state.pending_oauth.lock().await;
+            let pending = guard
+                .as_mut()
+                .ok_or_else(|| "No OAuth account flow is currently pending.".to_string())?;
+            if let Some(tx) = pending.manual_tx.take() {
+                let (res_tx, res_rx) = oneshot::channel();
+                if tx.send((input.clone(), res_tx)).is_ok() {
+                    Some(res_rx)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some(res_rx) = forwarded_rx {
+            return res_rx
+                .await
+                .map_err(|_| "OAuth completion cancelled before manual code resolved.".to_string())?;
+        }
+
+        let pending = {
+            let mut guard = state.pending_oauth.lock().await;
+            guard
+                .take()
+                .ok_or_else(|| "No OAuth account flow is currently pending.".to_string())?
+        };
+        pending.task.abort();
+        let (auth_code, returned_state) = parse_oauth_callback_input(&input)?;
+        if let Some(st) = returned_state {
+            if st != pending.state {
+                return Err("OAuth state mismatch — rejecting callback for security.".to_string());
+            }
+        }
+        return finish_oauth_add_account(
+            state,
+            &pending.client,
+            &pending.code_verifier,
+            &pending.redirect_uri,
+            &auth_code,
+        )
+        .await;
+    }
+
+    let (expected_state, code_verifier, redirect_uri, client, rx, manual_rx) = {
+        let mut guard = state.pending_oauth.lock().await;
+        let pending = guard
+            .as_mut()
+            .ok_or_else(|| "No OAuth account flow is currently pending.".to_string())?;
+        let rx = pending
+            .rx
+            .take()
+            .ok_or_else(|| "OAuth callback channel unavailable.".to_string())?;
+        let (m_tx, m_rx) = oneshot::channel();
+        pending.manual_tx = Some(m_tx);
+        (
+            pending.state.clone(),
+            pending.code_verifier.clone(),
+            pending.redirect_uri.clone(),
+            pending.client.clone(),
+            rx,
+            m_rx,
+        )
+    };
+
+    let timeout_secs = oauth_callback_timeout_secs();
+    tokio::select! {
+        loopback_res = tokio::time::timeout(Duration::from_secs(timeout_secs), rx) => {
+            {
+                let mut guard = state.pending_oauth.lock().await;
+                if let Some(pending) = guard.take() {
+                    pending.task.abort();
+                }
+            }
+            let inner = loopback_res
+                .map_err(|_| {
+                    format!("Timed out after {timeout_secs}s waiting for OAuth browser callback.")
+                })?
+                .map_err(|_| {
+                    "OAuth callback listener closed before receiving authorization code.".to_string()
+                })?;
+            let (auth_code, returned_state) = inner?;
+            match returned_state {
+                Some(st) if st == expected_state => {}
+                Some(_) => {
+                    return Err("OAuth state mismatch — rejecting callback for security.".to_string());
+                }
+                None => {
+                    return Err("OAuth loopback callback did not include expected `state` parameter.".to_string());
+                }
+            }
+            finish_oauth_add_account(state, &client, &code_verifier, &redirect_uri, &auth_code).await
+        }
+        manual_msg = manual_rx => {
+            {
+                let mut guard = state.pending_oauth.lock().await;
+                if let Some(pending) = guard.take() {
+                    pending.task.abort();
+                }
+            }
+            let Ok((input, res_tx)) = manual_msg else {
+                return Err("OAuth sign-in cancelled.".to_string());
+            };
+            let result = match parse_oauth_callback_input(&input) {
+                Ok((_auth_code, Some(st))) if st != expected_state => {
+                    Err("OAuth state mismatch — rejecting callback for security.".to_string())
+                }
+                Ok((auth_code, _)) => {
+                    finish_oauth_add_account(state, &client, &code_verifier, &redirect_uri, &auth_code).await
+                }
+                Err(e) => Err(e),
+            };
+            let _ = res_tx.send(result.clone());
+            result
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1122,7 +1254,7 @@ struct CliStoredTokenJson {
     universe_domain: Option<String>,
 }
 
-fn read_cli_token_raw() -> Result<String, String> {
+async fn read_cli_token_raw() -> Result<String, String> {
     if let Ok(override_path) = std::env::var("COLAB_CLI_TOKEN_PATH") {
         let trimmed = override_path.trim();
         if !trimmed.is_empty() {
@@ -1132,25 +1264,18 @@ fn read_cli_token_raw() -> Result<String, String> {
         }
     }
 
-    // Try installed `colab` Python keyring
+    // Try installed `colab` Python keyring with bounded timeout so a locked keyring cannot hang UI.
     if let Some(bin) = colab::resolve_colab_bin() {
         if let Ok(content) = std::fs::read_to_string(&bin) {
             if let Some(shebang) = content.lines().next().and_then(|l| l.strip_prefix("#!")) {
                 if let Some((exe, extra_args)) = python_command_from_shebang(shebang) {
-                    if let Ok(out) = std::process::Command::new(&exe)
-                        .args(&extra_args)
-                        .args([
-                            "-c",
-                            "import keyring; val = keyring.get_password('google-colab-cli', 'oauth_token'); print(val or '')",
-                        ])
-                        .output()
+                    let mut args = extra_args;
+                    args.push("-c".to_string());
+                    args.push("import keyring; val = keyring.get_password('google-colab-cli', 'oauth_token'); print(val or '')".to_string());
+                    if let Some(s) =
+                        run_command_stdout_with_timeout(&exe, &args, CLI_HELPER_TIMEOUT_SECS).await
                     {
-                        if out.status.success() {
-                            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                            if !s.is_empty() {
-                                return Ok(s);
-                            }
-                        }
+                        return Ok(s);
                     }
                 }
             }
@@ -1158,36 +1283,38 @@ fn read_cli_token_raw() -> Result<String, String> {
     }
 
     #[cfg(target_os = "linux")]
-    if let Ok(out) = std::process::Command::new("secret-tool")
-        .args(["lookup", "service", "google-colab-cli", "username", "oauth_token"])
-        .output()
+    if let Some(s) = run_command_stdout_with_timeout(
+        "secret-tool",
+        &[
+            "lookup".to_string(),
+            "service".to_string(),
+            "google-colab-cli".to_string(),
+            "username".to_string(),
+            "oauth_token".to_string(),
+        ],
+        CLI_HELPER_TIMEOUT_SECS,
+    )
+    .await
     {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Ok(s);
-            }
-        }
+        return Ok(s);
     }
 
     #[cfg(target_os = "macos")]
-    if let Ok(out) = std::process::Command::new("security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "google-colab-cli",
-            "-a",
-            "oauth_token",
-            "-w",
-        ])
-        .output()
+    if let Some(s) = run_command_stdout_with_timeout(
+        "security",
+        &[
+            "find-generic-password".to_string(),
+            "-s".to_string(),
+            "google-colab-cli".to_string(),
+            "-a".to_string(),
+            "oauth_token".to_string(),
+            "-w".to_string(),
+        ],
+        CLI_HELPER_TIMEOUT_SECS,
+    )
+    .await
     {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Ok(s);
-            }
-        }
+        return Ok(s);
     }
 
     if let Some(cfg_dir) = dirs::config_dir() {
@@ -1216,7 +1343,7 @@ fn read_cli_token_raw() -> Result<String, String> {
 }
 
 pub async fn import_cli_account(state: &Arc<AppState>) -> Result<ColabAccountSummary, String> {
-    let raw = read_cli_token_raw()?;
+    let raw = read_cli_token_raw().await?;
     let parsed: CliStoredTokenJson = serde_json::from_str(&raw)
         .map_err(|e| format!("Corrupted google-colab-cli token JSON: {e}"))?;
 
@@ -1232,7 +1359,7 @@ pub async fn import_cli_account(state: &Arc<AppState>) -> Result<ColabAccountSum
         let guard = state.accounts.read().await;
         guard.root_dir().map(|p| p.to_path_buf())
     };
-    let fallback_client = resolve_oauth_client_config(store_root.as_deref()).ok();
+    let fallback_client = resolve_oauth_client_config(store_root.as_deref()).await.ok();
 
     let client_id = parsed
         .client_id
@@ -1321,6 +1448,7 @@ pub async fn import_cli_account(state: &Arc<AppState>) -> Result<ColabAccountSum
         email: email.clone(),
         label: name.unwrap_or_else(|| email.clone()),
         added_at: Utc::now().to_rfc3339(),
+        reauth_required: false,
         last_usage: None,
     };
 
@@ -1403,7 +1531,18 @@ pub async fn ensure_valid_access_token(
         }
     }
 
-    let refreshed = refresh_oauth_access_token(&state.http_client, &creds).await?;
+    let refreshed = match refresh_oauth_access_token(&state.http_client, &creds).await {
+        Ok(r) => {
+            state.set_account_reauth_required(account_id, false).await;
+            r
+        }
+        Err(err) => {
+            if is_reauth_error(&err) {
+                state.set_account_reauth_required(account_id, true).await;
+            }
+            return Err(err);
+        }
+    };
     let access_token = refreshed.access_token;
     let expires_at = Utc::now() + ChronoDuration::seconds(refreshed.expires_in.unwrap_or(3600));
     creds.token = Some(access_token.clone());
@@ -1475,6 +1614,15 @@ async fn fetch_ccu_info_for_account(
     Err("Colab /tun/m/ccu-info failed after token refresh retry".to_string())
 }
 
+pub fn is_reauth_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("invalid_grant")
+        || lower.contains("unauthorized_client")
+        || lower.contains("invalid_token")
+        || lower.contains("revoked")
+        || lower.contains("401")
+}
+
 async fn refresh_account_usage_unlocked(
     state: &Arc<AppState>,
     account_id: &str,
@@ -1483,13 +1631,17 @@ async fn refresh_account_usage_unlocked(
     let (ccu, raw_json) = match fetch_ccu_info_for_account(state, account_id).await {
         Ok(res) => res,
         Err(err) => {
-            if is_active && colab::is_usage_auth_error(&err) {
-                state.set_cli_authenticated(Some(false)).await;
+            if is_reauth_error(&err) || colab::is_usage_auth_error(&err) {
+                state.set_account_reauth_required(account_id, true).await;
+                if is_active {
+                    state.set_cli_authenticated(Some(false)).await;
+                }
             }
             return Err(err);
         }
     };
 
+    state.set_account_reauth_required(account_id, false).await;
     if is_active {
         state.set_cli_authenticated(Some(true)).await;
     }
@@ -1535,10 +1687,20 @@ pub async fn refresh_all_accounts_usage(
         return Ok(Vec::new());
     }
 
+    const REFRESH_CONCURRENCY: usize = 4;
+    let results: Vec<(String, Result<UsageSnapshot, String>)> = stream::iter(account_ids)
+        .map(|id| async move {
+            let res = refresh_account_usage_unlocked(state, &id).await;
+            (id, res)
+        })
+        .buffer_unordered(REFRESH_CONCURRENCY)
+        .collect()
+        .await;
+
     let mut successes = 0usize;
     let mut first_err: Option<String> = None;
-    for id in account_ids {
-        match refresh_account_usage_unlocked(state, &id).await {
+    for (id, res) in results {
+        match res {
             Ok(_) => successes += 1,
             Err(e) => {
                 state
@@ -1676,6 +1838,7 @@ mod tests {
             label: "Alice".to_string(),
             added_at: "2026-11-28T00:00:00Z".to_string(),
             last_usage: None,
+            ..Default::default()
         });
         store.active_account_id = Some("acc_1".to_string());
         store.save().unwrap();
@@ -1775,6 +1938,7 @@ mod tests {
                     label: "A".to_string(),
                     added_at: "2026-11-28T00:00:00Z".to_string(),
                     last_usage: None,
+                    ..Default::default()
                 },
                 true,
             )
@@ -1788,6 +1952,7 @@ mod tests {
                     label: "B".to_string(),
                     added_at: "2026-11-28T00:00:00Z".to_string(),
                     last_usage: None,
+                    ..Default::default()
                 },
                 false,
             )
@@ -1830,6 +1995,7 @@ mod tests {
                     label: "A".to_string(),
                     added_at: "2026-11-28T00:00:00Z".to_string(),
                     last_usage: None,
+                    ..Default::default()
                 },
                 true,
             )
@@ -1843,6 +2009,7 @@ mod tests {
                     label: "B".to_string(),
                     added_at: "2026-11-28T00:00:00Z".to_string(),
                     last_usage: None,
+                    ..Default::default()
                 },
                 false,
             )
@@ -2158,5 +2325,172 @@ mod tests {
             Some(("/opt/venv/bin/python3".to_string(), Vec::new()))
         );
         assert_eq!(python_command_from_shebang("   "), None);
+    }
+
+    #[tokio::test]
+    async fn complete_add_account_manual_supersedes_active_loopback_and_cancel_aborts() {
+        let _env_guard = ACCOUNTS_TEST_ENV_LOCK.lock().await;
+        let root = make_temp_root("colab-oauth-race");
+
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async move {
+                    Json(json!({
+                        "access_token": "mock-at-race",
+                        "refresh_token": "mock-rt-race",
+                        "expires_in": 3600
+                    }))
+                }),
+            )
+            .route(
+                "/userinfo",
+                get(|| async move {
+                    Json(json!({ "email": "race@example.com", "name": "Race User" }))
+                }),
+            )
+            .route(
+                "/tun/m/ccu-info",
+                get(|| async move {
+                    ")]}\'\n{\"currentBalance\":50.0,\"consumptionRateHourly\":0.5,\"assignmentsCount\":0}"
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("http://{addr}");
+        let tok_url = format!("{base}/token");
+        let ui_url = format!("{base}/userinfo");
+        let auth_url = format!("{base}/auth");
+        let _vars = EnvVarGuard::set(&[
+            ("COLAB_OAUTH_CLIENT_ID", Some("test-cid")),
+            ("COLAB_OAUTH_CLIENT_SECRET", Some("test-csec")),
+            ("OAUTH_AUTH_URL", Some(&auth_url)),
+            ("OAUTH_TOKEN_URL", Some(&tok_url)),
+            ("OAUTH_USERINFO_URL", Some(&ui_url)),
+            ("COLAB_API_BASE_URL", Some(&base)),
+        ]);
+
+        let store = AccountsStore::load_from_dir(root.clone());
+        let state = AppState::new_with_accounts(AppConfig::default(), store);
+
+        // 1. Start OAuth & begin waiting on loopback, then submit manual code concurrently.
+        let _pending1 = start_add_account(&state).await.unwrap();
+        let state_loop = Arc::clone(&state);
+        let loopback_handle = tokio::spawn(async move { complete_add_account(&state_loop, None).await });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let manual_res = complete_add_account(&state, Some("code_race".to_string())).await;
+        let loop_res = loopback_handle.await.unwrap();
+        assert_eq!(manual_res.unwrap().email, "race@example.com");
+        assert_eq!(loop_res.unwrap().email, "race@example.com");
+
+        // 2. Start OAuth & begin waiting on loopback, then cancel_add_account aborts immediately.
+        let _pending2 = start_add_account(&state).await.unwrap();
+        let state_cancel = Arc::clone(&state);
+        let cancel_handle = tokio::spawn(async move { complete_add_account(&state_cancel, None).await });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        cancel_add_account(&state).await;
+        let cancelled = tokio::time::timeout(Duration::from_secs(2), cancel_handle)
+            .await
+            .expect("cancel must wake waiting loopback immediately")
+            .unwrap();
+        assert!(cancelled.is_err());
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn refresh_all_accounts_usage_marks_reauth_required_on_invalid_grant_and_runs_concurrently() {
+        let _env_guard = ACCOUNTS_TEST_ENV_LOCK.lock().await;
+        let root = make_temp_root("colab-reauth-parallel");
+
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|Form(params): Form<HashMap<String, String>>| async move {
+                    if params.get("refresh_token").map(String::as_str) == Some("rt-revoked") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": "invalid_grant", "error_description": "Token expired or revoked"})),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({
+                        "access_token": "at-ok",
+                        "expires_in": 3600
+                    }))
+                    .into_response()
+                }),
+            )
+            .route(
+                "/tun/m/ccu-info",
+                get(|| async move {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    ")]}\'\n{\"currentBalance\":42.0,\"consumptionRateHourly\":0.0,\"assignmentsCount\":0}"
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("http://{addr}");
+        let tok_url = format!("{base}/token");
+        let _vars = EnvVarGuard::set(&[
+            ("OAUTH_TOKEN_URL", Some(&tok_url)),
+            ("COLAB_API_BASE_URL", Some(&base)),
+        ]);
+
+        let store = AccountsStore::load_from_dir(root.clone());
+        let state = AppState::new_with_accounts(AppConfig::default(), store);
+
+        for (id, rt) in [("acc_ok1", "rt-ok-1"), ("acc_ok2", "rt-ok-2"), ("acc_bad", "rt-revoked")] {
+            state
+                .upsert_account_record(
+                    AccountRecord {
+                        id: id.to_string(),
+                        email: format!("{id}@example.com"),
+                        label: id.to_string(),
+                        added_at: "2026-12-09T00:00:00Z".to_string(),
+                        ..Default::default()
+                    },
+                    id == "acc_ok1",
+                )
+                .await
+                .unwrap();
+            let guard = state.accounts.read().await;
+            guard
+                .write_authorized_user(
+                    id,
+                    &AuthorizedUserCredentials {
+                        cred_type: "authorized_user".into(),
+                        client_id: "cid".into(),
+                        client_secret: "csec".into(),
+                        refresh_token: rt.into(),
+                        token: None,
+                        token_uri: Some(tok_url.clone()),
+                        scopes: None,
+                        expiry: None,
+                        account: Some(format!("{id}@example.com")),
+                        universe_domain: None,
+                    },
+                )
+                .unwrap();
+        }
+
+        let summaries = refresh_all_accounts_usage(&state).await.unwrap();
+        let bad = summaries.iter().find(|a| a.id == "acc_bad").unwrap();
+        let ok1 = summaries.iter().find(|a| a.id == "acc_ok1").unwrap();
+        assert!(bad.reauth_required, "revoked token must flag reauth_required");
+        assert!(!ok1.reauth_required);
+        assert_eq!(ok1.usage.as_ref().and_then(|u| u.balance_cu), Some(42.0));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

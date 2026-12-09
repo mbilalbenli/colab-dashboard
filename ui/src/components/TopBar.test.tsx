@@ -638,4 +638,72 @@ describe('TopBar', () => {
     expect(screen.getByTestId('shutdown-confirm-dialog')).toHaveTextContent(t.services.tts_tr.title);
     expect(onStopServices).not.toHaveBeenCalled();
   });
+
+  it('supports TopBar add account, refresh all accounts usage, and stop-and-switch when active VMs exist', async () => {
+    const user = userEvent.setup();
+    const onSwitchAccount = vi.fn().mockResolvedValue(undefined);
+    const onSwitchAccountWithStop = vi.fn().mockResolvedValue(undefined);
+    const onAddAccountShortcut = vi.fn();
+    const onRefreshAllAccountsUsage = vi.fn().mockResolvedValue([]);
+
+    render(
+      <TopBar
+        usage={makeUsage()}
+        usageLoading={false}
+        activeVms={1}
+        services={makeServices({ qwen_vl: { status: 'running' } })}
+        apiBaseUrl="http://127.0.0.1:8765/v1"
+        completedTourSections={[]}
+        accounts={[
+          {
+            id: 'acc-1',
+            email: 'a@example.com',
+            label: 'A',
+            added_at: '2026-12-09T00:00:00Z',
+            is_active: true,
+            usage: makeUsage(),
+          },
+          {
+            id: 'acc-2',
+            email: 'b@example.com',
+            label: 'B',
+            added_at: '2026-12-09T00:00:00Z',
+            is_active: false,
+            reauth_required: true,
+            usage: makeUsage({ account_id: 'acc-2', balance_cu: 12.0 }),
+          },
+        ]}
+        activeAccountId="acc-1"
+        t={t}
+        onStopServices={vi.fn().mockResolvedValue(undefined)}
+        onRefreshUsage={vi.fn().mockResolvedValue(undefined)}
+        onSwitchAccount={onSwitchAccount}
+        onSwitchAccountWithStop={onSwitchAccountWithStop}
+        onAddAccountShortcut={onAddAccountShortcut}
+        onRefreshAllAccountsUsage={onRefreshAllAccountsUsage}
+        onStartTourSection={vi.fn()}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    await user.click(screen.getByTestId('topbar-account-switcher'));
+    expect(screen.getByText(t.topbar.reauthNeeded)).toBeInTheDocument();
+
+    // Clicking another account while VM is active reveals stop-and-switch confirmation
+    await user.click(screen.getByText('b@example.com'));
+    expect(onSwitchAccount).not.toHaveBeenCalled();
+    expect(screen.getByTestId('topbar-stop-switch-confirm')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('topbar-stop-and-switch-btn'));
+    await waitFor(() => {
+      expect(onSwitchAccountWithStop).toHaveBeenCalledWith('acc-2');
+    });
+
+    await user.click(screen.getByTestId('topbar-account-switcher'));
+    await user.click(screen.getByTestId('topbar-refresh-accounts-btn'));
+    expect(onRefreshAllAccountsUsage).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByTestId('topbar-add-account-btn'));
+    expect(onAddAccountShortcut).toHaveBeenCalledTimes(1);
+  });
 });

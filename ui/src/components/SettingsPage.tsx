@@ -42,6 +42,7 @@ import {
   checkForUpdates,
   clearPersistentDrive,
   installUpdate,
+  openExternalUrl,
   testNotification,
 } from '../api/tauri';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
@@ -63,6 +64,7 @@ interface SettingsPageProps {
   onConnectDrive?: () => Promise<DriveConnectionState | void>;
   onConfirmDriveAuth?: () => Promise<DriveConnectionState | void>;
   onSwitchAccount?: (accountId: string) => Promise<void>;
+  onSwitchAccountWithStop?: (accountId: string) => Promise<void>;
   onRemoveAccount?: (accountId: string) => Promise<void>;
   onStartAddAccount?: () => Promise<OAuthPendingInfo>;
   onCompleteAddAccount?: (codeOrRedirect?: string | null) => Promise<ColabAccountSummary>;
@@ -113,6 +115,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onConnectDrive,
   onConfirmDriveAuth,
   onSwitchAccount,
+  onSwitchAccountWithStop,
   onRemoveAccount,
   onStartAddAccount,
   onCompleteAddAccount,
@@ -386,20 +389,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       if (attempt !== oauthAttemptRef.current) return;
       setPendingOAuth(info);
       setManualOAuthInput('');
-      if (typeof window !== 'undefined' && typeof window.open === 'function') {
-        try {
-          window.open(info.auth_url, '_blank', 'noopener,noreferrer');
-        } catch {
-          // ignore popup blocker / jsdom limitations
-        }
+      setOauthStarting(false);
+      void openExternalUrl(info.auth_url).catch(() => {
+        // Fallback link + Copy URL remain visible in oauth-pending-box
+      });
+      if (onCompleteAddAccount) {
+        void handleCompleteAddAccount(null);
       }
     } catch (err) {
       if (attempt !== oauthAttemptRef.current) return;
       setAccountError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (attempt === oauthAttemptRef.current) {
-        setOauthStarting(false);
-      }
+      setOauthStarting(false);
     }
   };
 
@@ -460,6 +460,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setAccountError(null);
     try {
       await onSwitchAccount(accountId);
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const handleSwitchAccountWithStop = async (accountId: string) => {
+    if (!onSwitchAccountWithStop) return;
+    setAccountBusy(true);
+    setAccountError(null);
+    try {
+      await onSwitchAccountWithStop(accountId);
     } catch (err) {
       setAccountError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -999,8 +1012,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <p className="drive-auth-prompt">{t.settings.driveAuthPrompt}</p>
               <a
                 href={driveState.drive_auth_url}
-                target="_blank"
-                rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternalUrl(driveState.drive_auth_url!);
+                }}
                 className="drive-auth-url"
               >
                 {driveState.drive_auth_url}
@@ -1222,8 +1237,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             <a
               href={pendingOAuth.auth_url}
-              target="_blank"
-              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                void openExternalUrl(pendingOAuth.auth_url);
+              }}
               className="drive-auth-url"
             >
               {pendingOAuth.auth_url}
@@ -1232,8 +1249,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="drive-auth-actions">
               <a
                 href={pendingOAuth.auth_url}
-                target="_blank"
-                rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternalUrl(pendingOAuth.auth_url);
+                }}
                 className="btn btn-sm"
               >
                 <ExternalLink size={13} />
@@ -1243,15 +1262,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 {copiedOAuthUrl ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
                 {t.accounts.oauthCopyUrl}
               </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-success"
-                disabled={accountBusy || oauthInFlight}
-                onClick={() => void handleCompleteAddAccount(null)}
-              >
-                <Check size={13} />
-                {t.accounts.oauthCompleteLoopback}
-              </button>
+              {loopbackWaiting ? (
+                <span
+                  data-testid="oauth-loopback-waiting"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--emerald)' }}
+                >
+                  <RefreshCw size={13} className="spin" />
+                  {t.accounts.oauthAutoWaiting}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-success"
+                  disabled={accountBusy || manualSubmitting}
+                  onClick={() => void handleCompleteAddAccount(null)}
+                >
+                  <Check size={13} />
+                  {t.accounts.oauthRetryWait}
+                </button>
+              )}
             </div>
 
             <div className="field" style={{ marginTop: 4 }}>
@@ -1302,6 +1331,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       {isAct && (
                         <span className="account-active-badge">{t.accounts.activeBadge}</span>
                       )}
+                      {acc.reauth_required && (
+                        <span
+                          className="account-reauth-badge"
+                          data-testid={`account-reauth-badge-${acc.id}`}
+                          style={{
+                            fontSize: 11,
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                            background: 'var(--amber-soft)',
+                            color: 'var(--amber)',
+                            fontWeight: 600,
+                          }}
+                        >
+                          {t.accounts.reauthRequired}
+                        </span>
+                      )}
                     </div>
 
                     <div className="account-row-metrics">
@@ -1330,14 +1375,38 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   </div>
 
                   <div className="account-row-actions">
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={isAct || listActionBusy || !onSwitchAccount}
-                      onClick={() => void handleSwitchAccount(acc.id)}
-                    >
-                      {t.accounts.switch}
-                    </button>
+                    {acc.reauth_required && onStartAddAccount && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        data-testid={`account-reauth-btn-${acc.id}`}
+                        disabled={listActionBusy}
+                        onClick={() => void handleStartAddAccount()}
+                      >
+                        <RefreshCw size={13} />
+                        {t.accounts.reauthAction}
+                      </button>
+                    )}
+                    {!isAct && activeVms > 0 && onSwitchAccountWithStop ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        data-testid={`account-stop-switch-${acc.id}`}
+                        disabled={listActionBusy}
+                        onClick={() => void handleSwitchAccountWithStop(acc.id)}
+                      >
+                        {t.accounts.stopAndSwitch}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={isAct || listActionBusy || !onSwitchAccount}
+                        onClick={() => void handleSwitchAccount(acc.id)}
+                      >
+                        {t.accounts.switch}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-sm btn-danger-soft"
@@ -1528,8 +1597,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           {effectiveUpdateInfo?.release_url && (
             <a
               href={effectiveUpdateInfo.release_url}
-              target="_blank"
-              rel="noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                void openExternalUrl(effectiveUpdateInfo.release_url!);
+              }}
               className="btn btn-sm"
               style={{ textDecoration: 'none' }}
             >

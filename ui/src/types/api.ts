@@ -169,6 +169,7 @@ export interface ColabAccountSummary {
   label: string;
   added_at: string;
   is_active: boolean;
+  reauth_required?: boolean;
   usage: UsageSnapshot | null;
 }
 

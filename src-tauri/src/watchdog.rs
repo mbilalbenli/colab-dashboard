@@ -1432,6 +1432,7 @@ mod tests {
                 label: "A".to_string(),
                 added_at: "2026-11-28T00:00:00Z".to_string(),
                 last_usage: None,
+                ..Default::default()
             },
             AccountRecord {
                 id: "acc_b".to_string(),
@@ -1439,6 +1440,7 @@ mod tests {
                 label: "B".to_string(),
                 added_at: "2026-11-28T00:00:00Z".to_string(),
                 last_usage: None,
+                ..Default::default()
             },
         ];
         store.active_account_id = Some("acc_a".to_string());

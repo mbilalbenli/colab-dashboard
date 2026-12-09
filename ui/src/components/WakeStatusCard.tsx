@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, Loader2, Play } from 'lucide-react';
+import { openExternalUrl } from '../api/tauri';
 import type { BootStage, DriveConnectionState, ServiceRuntimeState } from '../types/api';
 import type { Translations } from '../i18n/translations';
 
@@ -118,8 +119,10 @@ export const WakeStatusCard: React.FC<WakeStatusCardProps> = ({
           <p className="drive-auth-prompt">{t.drive.authRequiredBody}</p>
           <a
             href={driveState.drive_auth_url}
-            target="_blank"
-            rel="noopener noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              void openExternalUrl(driveState.drive_auth_url!);
+            }}
             className="drive-auth-url"
           >
             {driveState.drive_auth_url}
@@ -127,8 +130,10 @@ export const WakeStatusCard: React.FC<WakeStatusCardProps> = ({
           <div className="drive-auth-actions">
             <a
               href={driveState.drive_auth_url}
-              target="_blank"
-              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                void openExternalUrl(driveState.drive_auth_url!);
+              }}
               className="btn btn-sm"
             >
               <ExternalLink size={13} />
