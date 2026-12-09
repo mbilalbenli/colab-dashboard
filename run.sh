@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_PATH="$ROOT_DIR/src-tauri/target/release/colab-dashboard"
 UI_DIST="$ROOT_DIR/ui/dist"
-STAMP_FILE="$ROOT_DIR/src-tauri/target/release/.build-rev"
+FINGERPRINT_FILE="$ROOT_DIR/src-tauri/target/release/.build-fingerprint"
 
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
 
@@ -17,22 +17,14 @@ for arg in "$@"; do
   esac
 done
 
-CURRENT_REV=""
-if command -v git >/dev/null 2>&1 && git -C "$ROOT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  CURRENT_REV="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || true)"
-fi
-
-needs_rebuild() {
-  if [[ "$REBUILD" == "true" ]]; then
-    return 0
-  fi
-  if [[ ! -x "$BIN_PATH" || ! -d "$UI_DIST" ]]; then
-    return 0
-  fi
-  if [[ -n "$CURRENT_REV" ]]; then
-    if [[ ! -f "$STAMP_FILE" ]] || [[ "$(cat "$STAMP_FILE" 2>/dev/null || true)" != "$CURRENT_REV" ]]; then
-      return 0
-    fi
+compute_source_fingerprint() {
+  local rev="nogit"
+  local dirty=""
+  if command -v git >/dev/null 2>&1 && git -C "$ROOT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    rev="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo nogit)"
+    dirty="$(git -C "$ROOT_DIR" status --porcelain --untracked-files=all -- \
+      src-tauri ui/src ui/index.html ui/package.json ui/vite.config.ts ui/tsconfig.json colab-workers 2>/dev/null \
+      | sha256sum | awk '{print $1}')"
   fi
 
   local watch_paths=()
@@ -56,12 +48,30 @@ needs_rebuild() {
     fi
   done
 
+  local tree_hash="empty"
   if [[ ${#watch_paths[@]} -gt 0 ]]; then
-    if find "${watch_paths[@]}" -type f -newer "$BIN_PATH" -print -quit 2>/dev/null | grep -q .; then
-      return 0
-    fi
+    tree_hash="$(find "${watch_paths[@]}" \
+      \( -name target -o -name node_modules -o -name dist -o -name __pycache__ -o -name .pytest_cache \) -prune \
+      -o -type f -printf '%p %s %T@\n' 2>/dev/null \
+      | LC_ALL=C sort \
+      | sha256sum | awk '{print $1}')"
   fi
 
+  printf '%s:%s:%s\n' "$rev" "$dirty" "$tree_hash"
+}
+
+SOURCE_FINGERPRINT="$(compute_source_fingerprint)"
+
+needs_rebuild() {
+  if [[ "$REBUILD" == "true" ]]; then
+    return 0
+  fi
+  if [[ ! -x "$BIN_PATH" || ! -f "$UI_DIST/index.html" ]]; then
+    return 0
+  fi
+  if [[ ! -f "$FINGERPRINT_FILE" ]] || [[ "$(cat "$FINGERPRINT_FILE" 2>/dev/null || true)" != "$SOURCE_FINGERPRINT" ]]; then
+    return 0
+  fi
   return 1
 }
 
@@ -70,10 +80,8 @@ if [[ "$NO_BUILD" == "false" ]] && needs_rebuild; then
   echo "[run] Build is missing or out of date — rebuilding via scripts/setup.sh..."
   # Low priority so a rebuild does not starve other work on this machine.
   nice -n 10 "$ROOT_DIR/scripts/setup.sh"
-  if [[ -n "$CURRENT_REV" ]]; then
-    mkdir -p "$(dirname "$STAMP_FILE")"
-    printf '%s\n' "$CURRENT_REV" > "$STAMP_FILE"
-  fi
+  mkdir -p "$(dirname "$FINGERPRINT_FILE")"
+  compute_source_fingerprint > "$FINGERPRINT_FILE"
   DID_REBUILD=true
 fi
 

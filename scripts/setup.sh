@@ -109,6 +109,27 @@ cd "$TAURI_DIR"
 cargo build --release --features custom-protocol
 ok "Release binary ready: $TAURI_DIR/target/release/colab-dashboard"
 
+# Record source fingerprint so run.sh recognizes this fresh build without a redundant rebuild.
+if command -v sha256sum >/dev/null 2>&1; then
+  REV="nogit"
+  DIRTY=""
+  if command -v git >/dev/null 2>&1 && git -C "$ROOT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    REV="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo nogit)"
+    DIRTY="$(git -C "$ROOT_DIR" status --porcelain --untracked-files=all -- \
+      src-tauri ui/src ui/index.html ui/package.json ui/vite.config.ts ui/tsconfig.json colab-workers 2>/dev/null \
+      | sha256sum | awk '{print $1}')"
+  fi
+  TREE_HASH="$(find \
+    "$ROOT_DIR/src-tauri/src" "$ROOT_DIR/src-tauri/icons" \
+    "$ROOT_DIR/src-tauri/Cargo.toml" "$ROOT_DIR/src-tauri/Cargo.lock" \
+    "$ROOT_DIR/src-tauri/tauri.conf.json" "$ROOT_DIR/src-tauri/build.rs" \
+    "$ROOT_DIR/ui/src" "$ROOT_DIR/ui/index.html" "$ROOT_DIR/ui/package.json" \
+    "$ROOT_DIR/ui/vite.config.ts" "$ROOT_DIR/ui/tsconfig.json" "$ROOT_DIR/colab-workers" \
+    \( -name target -o -name node_modules -o -name dist -o -name __pycache__ -o -name .pytest_cache \) -prune \
+    -o -type f -printf '%p %s %T@\n' 2>/dev/null | LC_ALL=C sort | sha256sum | awk '{print $1}')"
+  printf '%s:%s:%s\n' "$REV" "$DIRTY" "$TREE_HASH" > "$TAURI_DIR/target/release/.build-fingerprint"
+fi
+
 echo ""
 ok "Setup complete! Launch the app anytime with: ./run.sh"
 info "Tip: Run 'colab usage' once in your terminal if you haven't signed into Google Colab yet."

@@ -52,6 +52,12 @@ cd ../ui && bun run test -- --run && bun run build
 - `ensure_linux_desktop_integration()` in `src-tauri/src/lib.rs` writes `32x32`, `128x128`, `256x256`, and `512x512` PNGs as both `colab-dashboard.png` and `io.github.colab-dashboard.png` under `~/.local/share/icons/hicolor/`, writes `colab-dashboard.desktop` and `io.github.colab-dashboard.desktop` using an absolute `Icon=` path, and refreshes `gtk-update-icon-cache`, `update-desktop-database`, and `kbuildsycoca6` before creating the GTK window.
 - Keep all window/tray icons synced with `src-tauri/icons/`.
 
+## Release Policy (Not Every Task Requires a Release)
+
+- **Normal development, bug fixes, refactors, and documentation updates do NOT require a GitHub Release or version bump.** Commit directly to `main` and rely on `./run.sh` for local `--features custom-protocol` builds.
+- Only cut a new release (`vX.Y.Z` git tag + GitHub Release) when the user explicitly requests a release or a milestone release bundle is ready.
+- Never push `v*` tags automatically as part of routine coding tasks.
+
 ## Version Bump & Release Checklist
 
 When releasing a new version `vX.Y.Z`, update the version string in all of these files:
