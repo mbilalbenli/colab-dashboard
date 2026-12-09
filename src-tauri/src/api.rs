@@ -1074,11 +1074,20 @@ mod tests {
         l.local_addr().unwrap().port()
     }
 
+    async fn pick_distinct_free_ports<const N: usize>() -> [u16; N] {
+        let mut listeners = Vec::with_capacity(N);
+        let mut ports = [0u16; N];
+        for slot in &mut ports {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            *slot = l.local_addr().unwrap().port();
+            listeners.push(l);
+        }
+        ports
+    }
+
     #[tokio::test]
     async fn mcp_port_runs_independently_and_hot_rebinds() {
-        let api_port = pick_free_port().await;
-        let mcp_port_1 = pick_free_port().await;
-        let mcp_port_2 = pick_free_port().await;
+        let [api_port, mcp_port_1, mcp_port_2] = pick_distinct_free_ports::<3>().await;
 
         let cfg = AppConfig {
             api_port,
@@ -1563,8 +1572,7 @@ mod tests {
     async fn port_rebind_conflict_restores_previous_listener() {
         let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let busy_port = occupied.local_addr().unwrap().port();
-        let api_port = pick_free_port().await;
-        let mcp_port = pick_free_port().await;
+        let [api_port, mcp_port] = pick_distinct_free_ports::<2>().await;
 
         let state = AppState::new(AppConfig {
             api_port,
@@ -2096,8 +2104,10 @@ mod tests {
 
     #[tokio::test]
     async fn ensure_service_ready_single_flight_waits_for_starting_transition() {
-        let mut cfg = AppConfig::default();
-        cfg.auto_wake = true;
+        let cfg = AppConfig {
+            auto_wake: true,
+            ..Default::default()
+        };
         let state = AppState::new(cfg);
         {
             let mut services = state.services.write().await;

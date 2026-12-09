@@ -1,0 +1,2250 @@
+#[cfg(test)]
+mod inner_tests {
+    use super::super::*;
+    use super::super::cli::*;
+    use super::super::drive::*;
+    use super::super::progress::*;
+    use super::super::provisioning::*;
+    use super::super::tunnel::*;
+    use super::super::worker::*;
+    use crate::accounts::ColabAccountContext;
+    use crate::config::{GpuType, ServiceId};
+    use crate::state::{
+        kill_child_group, AppState, BootStage, DriveConnectionState, DriveStatus, ServiceStatus,
+        VmResources,
+    };
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
+
+    #[test]
+    fn parses_colab_usage_output() {
+        let sample = "\
+Current balance: 2500.00 compute units
+Usage rate: 1.96/hr
+Active assignments: 2
+";
+        let parsed = parse_usage_output(sample);
+        assert_eq!(parsed.balance_cu, Some(2500.0));
+        assert_eq!(parsed.usage_rate_per_hour, Some(1.96));
+        assert_eq!(parsed.active_assignments, 2);
+    }
+
+    #[test]
+    fn parses_sessions_output_real_and_table_formats() {
+        let empty = "[colab] No active sessions found on server.\n";
+        assert!(parse_sessions_output(empty).is_empty());
+
+        let real_v08 = "[colabdash-qwen_vl] gpu-l4-s-ass1a0-1mghciw89liz1 | Hardware: L4 | Shape: Standard | Variant: GPU\n";
+        let parsed = parse_sessions_output(real_v08);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "colabdash-qwen_vl");
+        assert_eq!(
+            parsed[0].endpoint.as_deref(),
+            Some("gpu-l4-s-ass1a0-1mghciw89liz1")
+        );
+        assert_eq!(parsed[0].hardware.as_deref(), Some("L4"));
+        assert_eq!(parsed[0].shape.as_deref(), Some("Standard"));
+        assert_eq!(parsed[0].variant.as_deref(), Some("GPU"));
+
+        let browser = "[?] gpu-t4-s-xyz | Hardware: T4 | Shape: Standard | Variant: GPU\n";
+        let parsed = parse_sessions_output(browser);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, "?");
+        assert_eq!(parsed[0].endpoint.as_deref(), Some("gpu-t4-s-xyz"));
+
+        let table = "\
+Session        GPU   Status
+-------------  ----  -------
+colabdash-flux L4    Running
+colabdash-qwen_vl A100 Running
+";
+        let list: Vec<String> = parse_sessions_output(table)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(list, vec!["colabdash-flux", "colabdash-qwen_vl"]);
+    }
+
+    #[test]
+    fn remote_launch_uses_pid_file_never_pkill_f() {
+        let cmd = build_remote_launch_command(
+            ServiceId::QwenVl,
+            "/content/qwen_vl_server.py",
+            8000,
+            "huihui-ai/Qwen2.5-VL-7B-Instruct-abliterated",
+            "fastapi uvicorn",
+            &["PORT=8000".to_string()],
+            "",
+        );
+        assert!(!cmd.contains("pkill -f"), "must not self-kill via pkill -f");
+        assert!(!cmd.contains("fi && nohup"), "must not chain setup with && directly into &");
+        assert!(cmd.contains("</dev/null"));
+        assert!(cmd.contains("/content/logs/qwen_vl.pid"));
+        assert!(cmd.contains("nohup bash -c"));
+        assert!(cmd.contains("disown"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_launch_command_detaches_and_writes_pidfile() {
+        let temp_dir = std::env::temp_dir().join(format!("colab-launch-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let pid_file = temp_dir.join("worker.pid");
+        let log_file = temp_dir.join("worker.log");
+
+        // Mirror exact build_remote_launch_command structure in temp_dir
+        let cmd_str = format!(
+            "{{ mkdir -p {dir} && PIDFILE={pid} && if [ -f \"$PIDFILE\" ]; then kill \"$(cat \"$PIDFILE\")\" 2>/dev/null || true; rm -f \"$PIDFILE\"; fi; }} || exit 1; setsid nohup bash -c 'sleep 3' </dev/null >{log} 2>&1 & echo $! > \"$PIDFILE\"; disown $! 2>/dev/null || true",
+            dir = shell_escape_single(&temp_dir.display().to_string()),
+            pid = shell_escape_single(&pid_file.display().to_string()),
+            log = shell_escape_single(&log_file.display().to_string()),
+        );
+
+        let started = std::time::Instant::now();
+        let out = std::process::Command::new("bash")
+            .args(["-lc", &cmd_str])
+            .output()
+            .expect("bash should execute launch command");
+        assert!(out.status.success(), "launch command failed: {:?}", out);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "launch command did not detach immediately (took {:?})",
+            started.elapsed()
+        );
+
+        let pid_raw = std::fs::read_to_string(&pid_file).expect("PIDFILE should be created");
+        let pid: u32 = pid_raw.trim().parse().expect("PIDFILE should contain numeric PID");
+        assert!(pid > 0);
+        let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn resolve_ssh_identity_ignores_id_rsa() {
+        let temp_dir = std::env::temp_dir().join(format!("colab-ssh-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        std::fs::write(temp_dir.join("id_rsa"), "fake-rsa").unwrap();
+        assert_eq!(resolve_ssh_identity_in(&temp_dir), None);
+
+        std::fs::write(temp_dir.join("id_ecdsa"), "fake-ecdsa").unwrap();
+        assert_eq!(
+            resolve_ssh_identity_in(&temp_dir),
+            Some(temp_dir.join("id_ecdsa"))
+        );
+
+        std::fs::write(temp_dir.join("id_ed25519"), "fake-ed25519").unwrap();
+        assert_eq!(
+            resolve_ssh_identity_in(&temp_dir),
+            Some(temp_dir.join("id_ed25519"))
+        );
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn parses_worker_health_stages_and_errors() {
+        assert_eq!(parse_stage_str("starting"), Some(BootStage::HealthCheck));
+        assert_eq!(
+            parse_stage_str("downloading"),
+            Some(BootStage::DownloadingModel)
+        );
+
+        let loading: WorkerHealthResponse = serde_json::from_str(
+            r#"{"status":"loading","loaded":false,"stage":"downloading","percent":42.5,"detail":"weights"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            evaluate_worker_health(&loading),
+            WorkerHealthEval::Loading {
+                stage: BootStage::DownloadingModel,
+                percent: Some(42.5),
+                detail: Some("weights".to_string()),
+            }
+        );
+
+        let ready: WorkerHealthResponse = serde_json::from_str(
+            r#"{"status":"ok","loaded":true,"stage":"ready","percent":100.0}"#,
+        )
+        .unwrap();
+        assert_eq!(evaluate_worker_health(&ready), WorkerHealthEval::Ready);
+
+        let err: WorkerHealthResponse = serde_json::from_str(
+            r#"{"status":"error","loaded":false,"stage":"error","error":"CUDA OOM"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            evaluate_worker_health(&err),
+            WorkerHealthEval::Error("CUDA OOM".to_string())
+        );
+
+        let legacy: WorkerHealthResponse = serde_json::from_str(r#"{"status":"ok"}"#).unwrap();
+        assert_eq!(evaluate_worker_health(&legacy), WorkerHealthEval::Ready);
+    }
+
+    #[test]
+    fn pip_packages_include_tts_engine_deps() {
+        let qwen = pip_packages_for_service(
+            ServiceId::QwenVl,
+            "huihui-qwen38-27b-abliterated",
+            "huihui-ai/Huihui-Qwen3.8-27B-abliterated",
+        );
+        assert!(qwen.contains("'transformers>=5.2.0'"));
+        assert!(qwen.contains("'torchao>=0.16.0'"));
+        assert!(qwen.contains("huggingface_hub"));
+
+        let flux = pip_packages_for_service(
+            ServiceId::Flux,
+            "krea-2-turbo-uncensored",
+            "unsloth/Krea-2-Turbo",
+        );
+        assert!(flux.contains("'diffusers>=0.43.0'"));
+        assert!(flux.contains("'transformers>=5.2.0'"));
+        assert!(flux.contains("huggingface_hub"));
+
+        let xtts = pip_packages_for_service(ServiceId::TtsTr, "coqui-xtts-v2-tr", "coqui/XTTS-v2");
+        assert!(xtts.contains("coqui-tts"));
+        assert!(!xtts.contains("chatterbox-tts"));
+
+        let chatter = pip_packages_for_service(
+            ServiceId::TtsTr,
+            "chatterbox-multilingual-tr",
+            "ResembleAI/chatterbox",
+        );
+        assert!(chatter.contains("chatterbox-tts"));
+
+        let f5 = pip_packages_for_service(
+            ServiceId::TtsTr,
+            "f5-tts-turkish",
+            "marduk-ra/F5-TTS-Turkish",
+        );
+        assert!(f5.contains("f5-tts"));
+
+        let piper = pip_packages_for_service(
+            ServiceId::TtsTr,
+            "piper-tr-dfki",
+            "rhasspy/piper-voices",
+        );
+        assert!(piper.contains("piper-tts"));
+    }
+
+    #[test]
+    fn default_lora_env_propagates_to_remote_launch_command() {
+        let mut env_parts = vec!["PORT=8000".to_string()];
+        append_default_lora_env(&mut env_parts, None);
+        append_default_lora_env(&mut env_parts, Some("   "));
+        assert_eq!(env_parts.len(), 1);
+
+        append_default_lora_env(
+            &mut env_parts,
+            Some("Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora"),
+        );
+        let cmd = build_remote_launch_command(
+            ServiceId::Flux,
+            "/content/flux_server.py",
+            8000,
+            "unsloth/Krea-2-Turbo",
+            "diffusers",
+            &env_parts,
+            "",
+        );
+        assert!(
+            cmd.contains("LORA_REPO=") && cmd.contains("Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora"),
+            "launch command should pass LORA_REPO env: {cmd}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn process_group_cleanup_terminates_descendants() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & wait"]);
+        crate::state::configure_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id().expect("pid should exist");
+
+        kill_child_group(&mut child, Some(pid)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let still_alive = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!still_alive, "process group should be terminated");
+    }
+
+    #[test]
+    fn parses_structured_and_fallback_progress_lines() {
+        let structured = r#"[COLAB_PROGRESS] {"stage":"downloading_model","percent":42.5,"detail":"model-00001-of-00004.safetensors"}"#;
+        let p = parse_progress_line(structured).expect("should parse structured JSON");
+        assert_eq!(p.stage, Some(BootStage::DownloadingModel));
+        assert_eq!(p.percent, Some(42.5));
+        assert_eq!(
+            p.detail.as_deref(),
+            Some("model-00001-of-00004.safetensors")
+        );
+
+        let tqdm = "Fetching 4 files:  75%|███████▌  | 3/4 [00:12<00:04,  4.00s/it]";
+        let p2 = parse_progress_line(tqdm).expect("should parse tqdm");
+        assert_eq!(p2.stage, Some(BootStage::DownloadingModel));
+        assert_eq!(p2.percent, Some(75.0));
+
+        let shards = "Loading checkpoint shards:  50%|█████     | 2/4 [00:05<00:05]";
+        let p3 = parse_progress_line(shards).expect("should parse checkpoint shards");
+        assert_eq!(p3.stage, Some(BootStage::LoadingModel));
+        assert_eq!(p3.percent, Some(50.0));
+
+        let pip = "Installing collected packages: fastapi, uvicorn";
+        let p4 = parse_progress_line(pip).expect("should parse pip line");
+        assert_eq!(p4.stage, Some(BootStage::InstallingDeps));
+    }
+
+    #[test]
+    fn is_usage_auth_error_classifies_auth_failures_vs_transient_errors() {
+        assert!(is_usage_auth_error("Not logged in; run colab login"));
+        assert!(is_usage_auth_error("HTTP 401 Unauthorized"));
+        assert!(is_usage_auth_error("Please authenticate with OAuth"));
+        assert!(is_usage_auth_error("Missing credentials"));
+        assert!(!is_usage_auth_error("timed out after 15s"));
+        assert!(!is_usage_auth_error("HTTP 429 Too Many Requests"));
+        assert!(!is_usage_auth_error("connection refused"));
+    }
+
+    #[test]
+    fn drive_auth_url_parser_extracts_colab_cli_prompt() {
+        let mut parser = DriveAuthLineParser::default();
+        assert_eq!(
+            parser.feed_line("[colab] REQUIRED: Google Drive Authorization needed."),
+            None
+        );
+        assert_eq!(parser.feed_line("Please visit:"), None);
+        assert_eq!(parser.feed_line(""), None);
+        assert_eq!(
+            parser.feed_line("https://accounts.google.com/o/oauth2/auth?client_id=test&scope=drive"),
+            Some("https://accounts.google.com/o/oauth2/auth?client_id=test&scope=drive".to_string())
+        );
+        assert_eq!(
+            parser.feed_line("[colab] Opened the authorization page in your default browser."),
+            None
+        );
+    }
+
+    #[test]
+    fn drive_check_output_parser_handles_mounted_and_unmounted() {
+        assert!(
+            parse_drive_check_output("warning line\n__COLAB_DRIVE_CHECK__{\"mounted\": true}\n")
+                .unwrap()
+        );
+        assert!(
+            !parse_drive_check_output("__COLAB_DRIVE_CHECK__{\"mounted\": false}\n").unwrap()
+        );
+        assert!(parse_drive_check_output("random stdout without marker").is_err());
+    }
+
+    #[test]
+    fn drive_cache_env_and_flag_strictly_gated_on_verified_mount() {
+        // Unmounted -> never exports HF_HOME / TTS_HOME / --cache-dir even when use_drive_cache = true
+        let (envs_unmounted, flag_unmounted) = build_drive_cache_env_and_flag(
+            ServiceId::TtsTr,
+            true,
+            false,
+            "/content/drive/MyDrive/colab-dashboard-cache",
+        );
+        assert!(envs_unmounted.is_empty());
+        assert!(flag_unmounted.is_empty());
+
+        // Disabled -> never exports
+        let (envs_disabled, flag_disabled) = build_drive_cache_env_and_flag(
+            ServiceId::TtsTr,
+            false,
+            true,
+            "/content/drive/MyDrive/colab-dashboard-cache",
+        );
+        assert!(envs_disabled.is_empty());
+        assert!(flag_disabled.is_empty());
+
+        // Enabled AND verified mounted -> exports COLAB_DRIVE_CACHE_ROOT, HF_HOME, TORCH_HOME, XDG_CACHE_HOME, TTS_HOME (for TtsTr), and --cache-dir
+        let (envs_tts, flag_tts) = build_drive_cache_env_and_flag(
+            ServiceId::TtsTr,
+            true,
+            true,
+            "/content/drive/MyDrive/colab-dashboard-cache",
+        );
+        assert_eq!(
+            envs_tts,
+            vec![
+                "COLAB_DRIVE_CACHE_ROOT='/content/drive/MyDrive/colab-dashboard-cache'",
+                "HF_HOME='/content/drive/MyDrive/colab-dashboard-cache/hf'",
+                "TORCH_HOME='/content/drive/MyDrive/colab-dashboard-cache/torch'",
+                "XDG_CACHE_HOME='/content/drive/MyDrive/colab-dashboard-cache/xdg'",
+                "TTS_HOME='/content/drive/MyDrive/colab-dashboard-cache/tts'",
+            ]
+        );
+        assert_eq!(
+            flag_tts,
+            " --cache-dir '/content/drive/MyDrive/colab-dashboard-cache/hf'"
+        );
+
+        let (envs_qwen, flag_qwen) = build_drive_cache_env_and_flag(
+            ServiceId::QwenVl,
+            true,
+            true,
+            "/content/drive/MyDrive/colab-dashboard-cache",
+        );
+        assert_eq!(
+            envs_qwen,
+            vec![
+                "COLAB_DRIVE_CACHE_ROOT='/content/drive/MyDrive/colab-dashboard-cache'",
+                "HF_HOME='/content/drive/MyDrive/colab-dashboard-cache/hf'",
+                "TORCH_HOME='/content/drive/MyDrive/colab-dashboard-cache/torch'",
+                "XDG_CACHE_HOME='/content/drive/MyDrive/colab-dashboard-cache/xdg'",
+            ]
+        );
+        assert_eq!(
+            flag_qwen,
+            " --cache-dir '/content/drive/MyDrive/colab-dashboard-cache/hf'"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn piped_stdin_mock_drivemount_flow() {
+        let state = AppState::new(crate::config::AppConfig::default());
+        let py_script = r#"
+import sys
+try:
+    with open('/dev/tty') as _:
+        print('UNEXPECTED_TTY_OPEN', flush=True)
+        sys.exit(2)
+except OSError:
+    pass
+print('\n[colab] REQUIRED: Google Drive Authorization needed.\nPlease visit:\n\nhttps://accounts.google.com/o/oauth2/auth?mock=1\n', flush=True)
+sys.stdout.write('Press Enter after you have granted access... ')
+sys.stdout.flush()
+line = sys.stdin.readline()
+sys.exit(0 if line == '\n' else 3)
+"#;
+        let mut cmd = Command::new("python3");
+        cmd.args(["-c", py_script]);
+
+        let (ready_tx, ready_rx) = oneshot::channel::<DriveConnectionState>();
+        let st = Arc::clone(&state);
+        let mount_handle = tokio::spawn(async move {
+            let _mount_guard = st.drive_mount_lock.lock().await;
+            let mut opt_tx = Some(ready_tx);
+            let res = run_drivemount_with_cmd(
+                &st,
+                Some(ServiceId::QwenVl),
+                cmd,
+                "/content/drive/MyDrive/cache",
+                &mut opt_tx,
+                DriveMountTimeouts {
+                    pre_auth: Duration::from_secs(5),
+                    auth_wait: Duration::from_secs(5),
+                    post_auth: Duration::from_secs(5),
+                },
+            )
+            .await;
+            if matches!(res, Ok((true, _))) {
+                st.set_drive_state(
+                    DriveStatus::Mounted,
+                    None,
+                    None,
+                    Some("/content/drive/MyDrive/cache".to_string()),
+                )
+                .await;
+            }
+            res
+        });
+
+        let auth_snap = timeout(Duration::from_secs(5), ready_rx)
+            .await
+            .expect("should reach AuthRequired promptly")
+            .expect("ready_rx should receive snapshot");
+        assert_eq!(auth_snap.drive_status, DriveStatus::AuthRequired);
+        assert_eq!(
+            auth_snap.drive_auth_url.as_deref(),
+            Some("https://accounts.google.com/o/oauth2/auth?mock=1")
+        );
+
+        let confirmed = confirm_drive_auth(&state)
+            .await
+            .expect("confirm_drive_auth should succeed");
+        assert_eq!(confirmed.drive_status, DriveStatus::Mounted);
+
+        let (ok, _tail) = mount_handle.await.unwrap().unwrap();
+        assert!(ok);
+    }
+
+    #[tokio::test]
+    async fn connect_drive_enables_cache_and_sets_configured_without_spawning_vm_when_sleeping() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let tmp_cfg_root = std::env::temp_dir()
+            .join(format!("colab-connect-drive-cfg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_cfg_root).unwrap();
+        let prev_xdg = std::env::var_os("XDG_CONFIG_HOME");
+        std::env::set_var("XDG_CONFIG_HOME", &tmp_cfg_root);
+
+        let mock_colab = r#"#!/usr/bin/env python3
+import sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "sessions":
+    print("[colab] No active sessions found on server.")
+sys.exit(0)
+"#;
+        let _mock_guard = MockColabPathGuard::new(mock_colab);
+
+        let cfg = crate::config::AppConfig {
+            use_drive_cache: false,
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+
+        // Clicking Connect Drive when use_drive_cache == false enables and persists it,
+        // sets DriveStatus::Configured when sleeping, and never spawns a VM.
+        let snap1 = connect_drive(&state)
+            .await
+            .expect("connect_drive should enable cache and return Configured when sleeping");
+        assert_eq!(snap1.drive_status, DriveStatus::Configured);
+        assert!(state.config.read().await.use_drive_cache);
+        let persisted = crate::config::AppConfig::load_from_path(&crate::config::AppConfig::config_file_path());
+        assert!(persisted.use_drive_cache);
+
+        // Subsequent connect_drive when already enabled & sleeping preserves Configured without error or VM spawn
+        let snap2 = connect_drive(&state)
+            .await
+            .expect("connect_drive when sleeping should preserve Configured");
+        assert_eq!(snap2.drive_status, DriveStatus::Configured);
+        let services = state.services.read().await;
+        assert!(services.values().all(|s| s.status == ServiceStatus::Sleeping));
+
+        match prev_xdg {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
+        let _ = std::fs::remove_dir_all(&tmp_cfg_root);
+    }
+
+    static COLAB_PATH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[cfg(unix)]
+    struct MockColabPathGuard {
+        dir: PathBuf,
+        prev_path: Option<std::ffi::OsString>,
+    }
+
+    #[cfg(unix)]
+    impl MockColabPathGuard {
+        fn new(python_script: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir()
+                .join(format!("colab-mock-path-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let bin = dir.join("colab");
+            std::fs::write(&bin, python_script).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let prev_path = std::env::var_os("PATH");
+            let new_path = match &prev_path {
+                Some(p) => format!("{}:{}", dir.display(), p.to_string_lossy()),
+                None => dir.display().to_string(),
+            };
+            std::env::set_var("PATH", new_path);
+            Self { dir, prev_path }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for MockColabPathGuard {
+        fn drop(&mut self) {
+            match self.prev_path.take() {
+                Some(v) => std::env::set_var("PATH", v),
+                None => std::env::remove_var("PATH"),
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn drive_auth_url_parser_strips_ansi_and_survives_extra_colab_lines() {
+        let mut parser = DriveAuthLineParser::default();
+        assert_eq!(
+            parser.feed_line("\u{1b}[1;33m[colab] REQUIRED: Google Drive Authorization needed.\u{1b}[0m"),
+            None
+        );
+        assert_eq!(
+            parser.feed_line("\u{1b}[36mhttps://accounts.google.com/o/oauth2/auth?mock=ansi\u{1b}[0m"),
+            Some("https://accounts.google.com/o/oauth2/auth?mock=ansi".to_string())
+        );
+
+        // Extra [colab] informational line before a non-accounts.google.com URL
+        let mut parser2 = DriveAuthLineParser::default();
+        assert_eq!(
+            parser2.feed_line("[colab] REQUIRED: Google Drive Authorization needed."),
+            None
+        );
+        assert_eq!(
+            parser2.feed_line("[colab] Opened the authorization page in your default browser."),
+            None
+        );
+        assert_eq!(
+            parser2.feed_line("https://oauth.example.com/consent?extra=1"),
+            Some("https://oauth.example.com/consent?extra=1".to_string())
+        );
+
+        // Explicit error line resets awaiting_url
+        let mut parser3 = DriveAuthLineParser::default();
+        assert_eq!(parser3.feed_line("Please visit:"), None);
+        assert_eq!(parser3.feed_line("[colab] Error: auth aborted"), None);
+        assert_eq!(
+            parser3.feed_line("https://oauth.example.com/should-ignore-after-error"),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn confirm_drive_auth_multi_thread_fast_exit_does_not_clobber_mounted_or_error() {
+        for exit_ok in [true, false] {
+            for _ in 0..5 {
+                let state = AppState::new(crate::config::AppConfig {
+                    use_drive_cache: true,
+                    ..Default::default()
+                });
+                let exit_code = if exit_ok { 0 } else { 1 };
+                let py_script = format!(
+                    r#"
+import sys
+print('[colab] REQUIRED: Google Drive Authorization needed.\nPlease visit:\nhttps://accounts.google.com/o/oauth2/auth?mock=mt', flush=True)
+sys.stdin.readline()
+sys.exit({exit_code})
+"#
+                );
+                let mut cmd = Command::new("python3");
+                cmd.args(["-c", &py_script]);
+
+                let (ready_tx, ready_rx) = oneshot::channel::<DriveConnectionState>();
+                let st = Arc::clone(&state);
+                let mount_handle = tokio::spawn(async move {
+                    let _mount_guard = st.drive_mount_lock.lock().await;
+                    st.set_drive_state(DriveStatus::Mounting, None, None, None)
+                        .await;
+                    let mut opt_tx = Some(ready_tx);
+                    let res = run_drivemount_with_cmd(
+                        &st,
+                        Some(ServiceId::QwenVl),
+                        cmd,
+                        "/content/drive/MyDrive/cache",
+                        &mut opt_tx,
+                        DriveMountTimeouts {
+                            pre_auth: Duration::from_secs(5),
+                            auth_wait: Duration::from_secs(5),
+                            post_auth: Duration::from_secs(5),
+                        },
+                    )
+                    .await;
+                    match &res {
+                        Ok((true, _)) => {
+                            st.set_drive_state(DriveStatus::Mounted, None, None, None)
+                                .await;
+                        }
+                        Ok((false, _)) => {
+                            st.set_drive_state(
+                                DriveStatus::Error,
+                                None,
+                                Some("drivemount failed".to_string()),
+                                None,
+                            )
+                            .await;
+                        }
+                        Err(e) => {
+                            st.set_drive_state(
+                                DriveStatus::Error,
+                                None,
+                                Some(e.clone()),
+                                None,
+                            )
+                            .await;
+                        }
+                    }
+                    res
+                });
+
+                let auth_snap = timeout(Duration::from_secs(5), ready_rx)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(auth_snap.drive_status, DriveStatus::AuthRequired);
+
+                let confirm_res = confirm_drive_auth(&state).await;
+                if exit_ok {
+                    let confirmed = confirm_res.expect("confirm_drive_auth should succeed");
+                    assert_eq!(confirmed.drive_status, DriveStatus::Mounted);
+                    assert_eq!(
+                        state.get_drive_state().await.drive_status,
+                        DriveStatus::Mounted
+                    );
+                } else {
+                    assert!(confirm_res.is_err());
+                    assert_eq!(
+                        state.get_drive_state().await.drive_status,
+                        DriveStatus::Error
+                    );
+                }
+                let _ = mount_handle.await.unwrap();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mid_auth_drive_cache_path_update_preserved_on_mount_completion() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let state_flag = std::env::temp_dir()
+            .join(format!("colab-mounted-flag-{}", uuid::Uuid::new_v4()));
+        let flag_str = state_flag.display().to_string();
+        let mock_colab = format!(
+            r#"#!/usr/bin/env python3
+import os, sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+flag = {flag_repr}
+if cmd == "exec":
+    mounted = os.path.exists(flag)
+    print('__COLAB_DRIVE_CHECK__{{"mounted": ' + ('true' if mounted else 'false') + '}}')
+    sys.exit(0)
+if cmd == "drivemount":
+    print('[colab] REQUIRED: Google Drive Authorization needed.\nPlease visit:\nhttps://accounts.google.com/o/oauth2/auth?mock=path', flush=True)
+    sys.stdin.readline()
+    with open(flag, 'w') as f:
+        f.write('1')
+    sys.exit(0)
+sys.exit(0)
+"#,
+            flag_repr = serde_json::to_string(&flag_str).unwrap(),
+        );
+        let _mock_guard = MockColabPathGuard::new(&mock_colab);
+
+        let cfg = crate::config::AppConfig {
+            use_drive_cache: true,
+            drive_cache_path: "/content/drive/MyDrive/initial-path".to_string(),
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+
+        let (ready_tx, ready_rx) = oneshot::channel::<DriveConnectionState>();
+        let st = Arc::clone(&state);
+        let mount_handle = tokio::spawn(async move {
+            mount_and_verify_drive(
+                &st,
+                Some(ServiceId::QwenVl),
+                "colabdash-qwen_vl",
+                "/content/drive/MyDrive/initial-path",
+                Some(ready_tx),
+            )
+            .await
+        });
+
+        let auth_snap = timeout(Duration::from_secs(5), ready_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(auth_snap.drive_status, DriveStatus::AuthRequired);
+
+        // Simulate concurrent save_config updating drive_cache_path while auth is pending
+        {
+            let mut c = state.config.write().await;
+            c.drive_cache_path = "/content/drive/MyDrive/updated-mid-auth".to_string();
+        }
+        state
+            .set_drive_state(
+                DriveStatus::AuthRequired,
+                auth_snap.drive_auth_url.clone(),
+                None,
+                Some("/content/drive/MyDrive/updated-mid-auth".to_string()),
+            )
+            .await;
+
+        let confirmed = confirm_drive_auth(&state)
+            .await
+            .expect("confirm_drive_auth should succeed");
+        assert_eq!(confirmed.drive_status, DriveStatus::Mounted);
+        assert_eq!(
+            confirmed.drive_cache_path,
+            "/content/drive/MyDrive/updated-mid-auth"
+        );
+        assert!(mount_handle.await.unwrap().unwrap());
+        let _ = std::fs::remove_file(&state_flag);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disable_while_mounting_keeps_disabled_across_verification() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let state_flag = std::env::temp_dir()
+            .join(format!("colab-disable-flag-{}", uuid::Uuid::new_v4()));
+        let flag_str = state_flag.display().to_string();
+        let mock_colab = format!(
+            r#"#!/usr/bin/env python3
+import os, sys, time
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+flag = {flag_repr}
+if cmd == "exec":
+    mounted = os.path.exists(flag)
+    print('__COLAB_DRIVE_CHECK__{{"mounted": ' + ('true' if mounted else 'false') + '}}')
+    sys.exit(0)
+if cmd == "drivemount":
+    print('[colab] REQUIRED: Google Drive Authorization needed.\nPlease visit:\nhttps://accounts.google.com/o/oauth2/auth?mock=disable', flush=True)
+    sys.stdin.readline()
+    time.sleep(0.35)
+    with open(flag, 'w') as f:
+        f.write('1')
+    sys.exit(0)
+sys.exit(0)
+"#,
+            flag_repr = serde_json::to_string(&flag_str).unwrap(),
+        );
+        let _mock_guard = MockColabPathGuard::new(&mock_colab);
+
+        let cfg = crate::config::AppConfig {
+            use_drive_cache: true,
+            drive_cache_path: "/content/drive/MyDrive/cache".to_string(),
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+
+        let (ready_tx, ready_rx) = oneshot::channel::<DriveConnectionState>();
+        let st = Arc::clone(&state);
+        let mount_handle = tokio::spawn(async move {
+            mount_and_verify_drive(
+                &st,
+                Some(ServiceId::QwenVl),
+                "colabdash-qwen_vl",
+                "/content/drive/MyDrive/cache",
+                Some(ready_tx),
+            )
+            .await
+        });
+
+        let auth_snap = timeout(Duration::from_secs(5), ready_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(auth_snap.drive_status, DriveStatus::AuthRequired);
+
+        let st_confirm = Arc::clone(&state);
+        let confirm_handle = tokio::spawn(async move { confirm_drive_auth(&st_confirm).await });
+
+        // Wait briefly so drivemount enters post_auth sleep, then disable Drive cache mid-flight
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        {
+            let mut c = state.config.write().await;
+            c.use_drive_cache = false;
+        }
+        state
+            .set_drive_state(DriveStatus::Disabled, None, None, None)
+            .await;
+
+        let mount_res = mount_handle.await.unwrap().unwrap();
+        assert!(!mount_res, "disabled mount must return Ok(false)");
+        let confirm_snap = confirm_handle.await.unwrap().unwrap();
+        assert_eq!(confirm_snap.drive_status, DriveStatus::Disabled);
+        assert_eq!(
+            state.get_drive_state().await.drive_status,
+            DriveStatus::Disabled
+        );
+        let _ = std::fs::remove_file(&state_flag);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_service_cancels_only_target_service_pending_drive_auth() {
+        use std::os::unix::fs::PermissionsExt;
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let mock_colab = r#"#!/usr/bin/env python3
+import os, sys, time
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "commands.log")
+with open(log_path, "a") as f:
+    f.write("colab " + " ".join(sys.argv[1:]) + "\n")
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "sessions":
+    print("[colab] No active sessions found on server.")
+    sys.exit(0)
+if cmd == "new":
+    sys.exit(0)
+if cmd == "exec":
+    print('__COLAB_DRIVE_CHECK__{"mounted": false}')
+    sys.exit(0)
+if cmd == "drivemount":
+    print('[colab] REQUIRED: Google Drive Authorization needed.\nPlease visit:\nhttps://accounts.google.com/o/oauth2/auth?mock=flux', flush=True)
+    sys.stdin.readline()
+    sys.exit(0)
+if cmd in ("upload", "ssh"):
+    time.sleep(2.0)
+    sys.exit(0)
+if cmd == "stop":
+    sys.exit(0)
+if cmd == "usage":
+    print("Current balance: 100.00 compute units\nUsage rate: 1.00/hr\nActive assignments: 1")
+    sys.exit(0)
+sys.exit(0)
+"#;
+        let mock_guard = MockColabPathGuard::new(mock_colab);
+        let mock_ssh = r#"#!/usr/bin/env python3
+import os, sys
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "commands.log")
+with open(log_path, "a") as f:
+    f.write("ssh " + " ".join(sys.argv[1:]) + "\n")
+sys.exit(0)
+"#;
+        let ssh_bin = mock_guard.dir.join("ssh");
+        std::fs::write(&ssh_bin, mock_ssh).unwrap();
+        std::fs::set_permissions(&ssh_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd_log_path = mock_guard.dir.join("commands.log");
+
+        let cfg = crate::config::AppConfig {
+            use_drive_cache: true,
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+        {
+            let mut services = state.services.write().await;
+            let qwen = services.get_mut(&ServiceId::QwenVl).unwrap();
+            qwen.status = ServiceStatus::Running;
+            qwen.tunnel_connected = true;
+        }
+
+        let st_start = Arc::clone(&state);
+        let start_handle = tokio::spawn(async move {
+            start_service(&st_start, ServiceId::Flux).await
+        });
+
+        // Wait until Flux reaches AuthRequired while holding start_locks[Flux] & drive_mount_lock
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if state.get_drive_state().await.drive_status == DriveStatus::AuthRequired {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("Flux should reach DriveStatus::AuthRequired");
+
+        assert!(
+            state.start_locks[&ServiceId::Flux].try_lock().is_err(),
+            "Flux start lock should be held while blocked in AuthRequired"
+        );
+
+        // Stopping an unrelated service does NOT cancel Flux's pending auth
+        assert!(
+            !state
+                .cancel_pending_drive_auth_for_service(ServiceId::TtsTr)
+                .await
+        );
+        assert_eq!(
+            state.get_drive_state().await.drive_status,
+            DriveStatus::AuthRequired
+        );
+
+        // Stopping Flux immediately cancels Flux's pending Drive auth and unblocks start_service(Flux)
+        timeout(Duration::from_secs(5), stop_service(&state, ServiceId::Flux))
+            .await
+            .expect("stop_service(Flux) should not hang")
+            .expect("stop_service(Flux) should succeed");
+
+        let start_res = timeout(Duration::from_secs(1), start_handle)
+            .await
+            .expect("start_service(Flux) should unblock immediately after stop_service(Flux)")
+            .unwrap();
+        assert!(start_res.is_err());
+
+        assert!(
+            state.start_locks[&ServiceId::Flux].try_lock().is_ok(),
+            "Flux start lock must be released immediately"
+        );
+        assert!(
+            state.drive_mount_lock.try_lock().is_ok(),
+            "drive_mount_lock must be released"
+        );
+
+        let services = state.services.read().await;
+        assert_eq!(services[&ServiceId::Flux].status, ServiceStatus::Sleeping);
+        assert_eq!(services[&ServiceId::Flux].progress.stage, BootStage::Idle);
+        assert_eq!(services[&ServiceId::QwenVl].status, ServiceStatus::Running);
+        drop(services);
+
+        assert_eq!(
+            state.get_drive_state().await.drive_status,
+            DriveStatus::Configured
+        );
+
+        let cmd_log = std::fs::read_to_string(&cmd_log_path).unwrap_or_default();
+        let _ = std::fs::remove_file(&cmd_log_path);
+        let lines: Vec<&str> = cmd_log.lines().collect();
+        assert!(
+            lines.iter().any(|l| l.starts_with("colab drivemount -s colabdash-flux")),
+            "expected colab drivemount in log, got:\n{cmd_log}"
+        );
+        assert!(
+            lines.iter().any(|l| l.starts_with("colab stop -s colabdash-flux")),
+            "expected colab stop in log, got:\n{cmd_log}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("colab upload ") && l.contains("colabdash-flux")),
+            "colab upload must NOT be invoked after stop_service cancels AuthRequired:\n{cmd_log}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("colab ssh ") && l.contains("colabdash-flux")),
+            "colab ssh must NOT be invoked after stop_service cancels AuthRequired:\n{cmd_log}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("ssh ") && l.contains("colabdash-flux")),
+            "ssh tunnel must NOT be invoked after stop_service cancels AuthRequired:\n{cmd_log}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_service_during_new_with_drive_cache_aborts_before_drivemount() {
+        use std::os::unix::fs::PermissionsExt;
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let mock_colab = r#"#!/usr/bin/env python3
+import os, sys, time
+base = os.path.dirname(os.path.abspath(__file__))
+log_path = os.path.join(base, "commands.log")
+with open(log_path, "a") as f:
+    f.write("colab " + " ".join(sys.argv[1:]) + "\n")
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "sessions":
+    print("[colab] No active sessions found on server.")
+    sys.exit(0)
+if cmd == "new":
+    with open(os.path.join(base, "new_started"), "w") as f:
+        f.write("1")
+    time.sleep(3.0)
+    sys.exit(0)
+if cmd == "exec":
+    print('__COLAB_DRIVE_CHECK__{"mounted": false}')
+    sys.exit(0)
+if cmd == "drivemount":
+    print('[colab] REQUIRED: Google Drive Authorization needed.\nPlease visit:\nhttps://accounts.google.com/o/oauth2/auth?mock=p4', flush=True)
+    sys.stdin.readline()
+    sys.exit(0)
+if cmd == "stop":
+    sys.exit(0)
+if cmd == "usage":
+    print("Current balance: 100.00 compute units\nUsage rate: 1.00/hr\nActive assignments: 1")
+    sys.exit(0)
+sys.exit(0)
+"#;
+        let mock_guard = MockColabPathGuard::new(mock_colab);
+        let mock_ssh = r#"#!/usr/bin/env python3
+import os, sys
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "commands.log")
+with open(log_path, "a") as f:
+    f.write("ssh " + " ".join(sys.argv[1:]) + "\n")
+sys.exit(0)
+"#;
+        let ssh_bin = mock_guard.dir.join("ssh");
+        std::fs::write(&ssh_bin, mock_ssh).unwrap();
+        std::fs::set_permissions(&ssh_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let new_started_path = mock_guard.dir.join("new_started");
+        let cmd_log_path = mock_guard.dir.join("commands.log");
+
+        let cfg = crate::config::AppConfig {
+            use_drive_cache: true,
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+        {
+            let mut services = state.services.write().await;
+            let qwen = services.get_mut(&ServiceId::QwenVl).unwrap();
+            qwen.status = ServiceStatus::Running;
+            qwen.tunnel_connected = true;
+        }
+
+        let st_start = Arc::clone(&state);
+        let start_handle = tokio::spawn(async move {
+            start_service(&st_start, ServiceId::Flux).await
+        });
+
+        timeout(Duration::from_secs(5), async {
+            while !new_started_path.exists() {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("colab new should start");
+
+        timeout(Duration::from_secs(2), stop_service(&state, ServiceId::Flux))
+            .await
+            .expect("stop_service(Flux) should not hang")
+            .expect("stop_service(Flux) should succeed");
+
+        let start_res = timeout(Duration::from_secs(2), start_handle)
+            .await
+            .expect("start_service(Flux) must abort immediately during colab new")
+            .unwrap();
+        assert!(start_res.is_err());
+
+        assert!(
+            state.start_locks[&ServiceId::Flux].try_lock().is_ok(),
+            "Flux start lock must be released"
+        );
+        assert!(
+            state.drive_mount_lock.try_lock().is_ok(),
+            "drive_mount_lock must be free"
+        );
+
+        let services = state.services.read().await;
+        assert_eq!(services[&ServiceId::Flux].status, ServiceStatus::Sleeping);
+        assert_eq!(services[&ServiceId::Flux].progress.stage, BootStage::Idle);
+        assert_eq!(services[&ServiceId::QwenVl].status, ServiceStatus::Running);
+        drop(services);
+
+        assert_ne!(
+            state.get_drive_state().await.drive_status,
+            DriveStatus::AuthRequired
+        );
+
+        let cmd_log = std::fs::read_to_string(&cmd_log_path).unwrap_or_default();
+        let lines: Vec<&str> = cmd_log.lines().collect();
+        assert!(
+            !lines.iter().any(|l| l.starts_with("colab exec ")),
+            "colab exec must NOT run after stop_service during colab new:\n{cmd_log}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("colab drivemount ")),
+            "colab drivemount must NOT run after stop_service during colab new:\n{cmd_log}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("colab upload ")),
+            "colab upload must NOT run after stop_service during colab new:\n{cmd_log}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("colab ssh ")),
+            "colab ssh must NOT run after stop_service during colab new:\n{cmd_log}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("ssh ")),
+            "ssh must NOT run after stop_service during colab new:\n{cmd_log}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_service_during_drivemount_pre_auth_aborts_without_entering_auth_required() {
+        use std::os::unix::fs::PermissionsExt;
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+
+        for (qwen_running, stop_sleep_secs) in [(true, 0.0_f64), (false, 0.8_f64)] {
+            let mock_colab = format!(
+                r#"#!/usr/bin/env python3
+import os, sys, time
+base = os.path.dirname(os.path.abspath(__file__))
+log_path = os.path.join(base, "commands.log")
+with open(log_path, "a") as f:
+    f.write("colab " + " ".join(sys.argv[1:]) + "\n")
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "sessions":
+    print("[colab] No active sessions found on server.")
+    sys.exit(0)
+if cmd == "new":
+    sys.exit(0)
+if cmd == "exec":
+    print('__COLAB_DRIVE_CHECK__{{"mounted": false}}')
+    sys.exit(0)
+if cmd == "drivemount":
+    with open(os.path.join(base, "drivemount_started"), "w") as f:
+        f.write("1")
+    time.sleep(0.4)
+    print('[colab] REQUIRED: Google Drive Authorization needed.\nPlease visit:\nhttps://accounts.google.com/o/oauth2/auth?mock=p5', flush=True)
+    sys.stdin.readline()
+    sys.exit(0)
+if cmd in ("upload", "ssh"):
+    time.sleep(2.0)
+    sys.exit(0)
+if cmd == "stop":
+    if {stop_sleep_secs} > 0:
+        time.sleep({stop_sleep_secs})
+    sys.exit(0)
+if cmd == "usage":
+    print("Current balance: 100.00 compute units\nUsage rate: 1.00/hr\nActive assignments: 1")
+    sys.exit(0)
+sys.exit(0)
+"#
+            );
+            let mock_guard = MockColabPathGuard::new(&mock_colab);
+            let mock_ssh = r#"#!/usr/bin/env python3
+import os, sys
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "commands.log")
+with open(log_path, "a") as f:
+    f.write("ssh " + " ".join(sys.argv[1:]) + "\n")
+sys.exit(0)
+"#;
+            let ssh_bin = mock_guard.dir.join("ssh");
+            std::fs::write(&ssh_bin, mock_ssh).unwrap();
+            std::fs::set_permissions(&ssh_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let dm_started_path = mock_guard.dir.join("drivemount_started");
+            let cmd_log_path = mock_guard.dir.join("commands.log");
+
+            let cfg = crate::config::AppConfig {
+                use_drive_cache: true,
+                ..Default::default()
+            };
+            let state = AppState::new(cfg);
+            if qwen_running {
+                let mut services = state.services.write().await;
+                let qwen = services.get_mut(&ServiceId::QwenVl).unwrap();
+                qwen.status = ServiceStatus::Running;
+                qwen.tunnel_connected = true;
+            }
+
+            let st_start = Arc::clone(&state);
+            let start_handle = tokio::spawn(async move {
+                start_service(&st_start, ServiceId::Flux).await
+            });
+
+            timeout(Duration::from_secs(5), async {
+                while !dm_started_path.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("colab drivemount should start");
+
+            let st_stop = Arc::clone(&state);
+            let stop_handle = tokio::spawn(async move {
+                stop_service(&st_stop, ServiceId::Flux).await
+            });
+
+            let start_res = timeout(Duration::from_secs(2), start_handle)
+                .await
+                .expect("start_service(Flux) must unblock immediately during drivemount pre-auth")
+                .unwrap();
+            assert!(start_res.is_err());
+
+            timeout(Duration::from_secs(3), stop_handle)
+                .await
+                .expect("stop_service(Flux) should finish")
+                .unwrap()
+                .expect("stop_service(Flux) should succeed");
+
+            assert_ne!(
+                state.get_drive_state().await.drive_status,
+                DriveStatus::AuthRequired,
+                "drive_status must never enter AuthRequired after stop_service (qwen_running={qwen_running})"
+            );
+            assert_eq!(
+                state.get_drive_state().await.drive_status,
+                DriveStatus::Configured
+            );
+            assert!(
+                state.drive_auth_tx.lock().await.is_none(),
+                "drive_auth_tx must remain empty"
+            );
+            assert!(
+                state.start_locks[&ServiceId::Flux].try_lock().is_ok(),
+                "Flux start lock must be released"
+            );
+            assert!(
+                state.drive_mount_lock.try_lock().is_ok(),
+                "drive_mount_lock must be released"
+            );
+
+            let services = state.services.read().await;
+            assert_eq!(services[&ServiceId::Flux].status, ServiceStatus::Sleeping);
+            assert_eq!(services[&ServiceId::Flux].progress.stage, BootStage::Idle);
+            if qwen_running {
+                assert_eq!(services[&ServiceId::QwenVl].status, ServiceStatus::Running);
+            }
+            drop(services);
+
+            let cmd_log = std::fs::read_to_string(&cmd_log_path).unwrap_or_default();
+            let lines: Vec<&str> = cmd_log.lines().collect();
+            assert!(
+                !lines.iter().any(|l| l.starts_with("colab upload ")),
+                "colab upload must NOT run:\n{cmd_log}"
+            );
+            assert!(
+                !lines.iter().any(|l| l.starts_with("colab ssh ")),
+                "colab ssh must NOT run:\n{cmd_log}"
+            );
+            assert!(
+                !lines.iter().any(|l| l.starts_with("ssh ")),
+                "ssh must NOT run:\n{cmd_log}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stop_service_during_upload_aborts_before_ssh_and_tunnel() {
+        use std::os::unix::fs::PermissionsExt;
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let mock_colab = r#"#!/usr/bin/env python3
+import os, sys, time
+base = os.path.dirname(os.path.abspath(__file__))
+log_path = os.path.join(base, "commands.log")
+with open(log_path, "a") as f:
+    f.write("colab " + " ".join(sys.argv[1:]) + "\n")
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "sessions":
+    print("[colab] No active sessions found on server.")
+    sys.exit(0)
+if cmd == "new":
+    sys.exit(0)
+if cmd == "upload":
+    with open(os.path.join(base, "upload_started"), "w") as f:
+        f.write("1")
+    time.sleep(3.0)
+    sys.exit(0)
+if cmd == "ssh":
+    sys.exit(0)
+if cmd == "stop":
+    sys.exit(0)
+if cmd == "usage":
+    print("Current balance: 100.00 compute units\nUsage rate: 1.00/hr\nActive assignments: 1")
+    sys.exit(0)
+sys.exit(0)
+"#;
+        let mock_guard = MockColabPathGuard::new(mock_colab);
+        let mock_ssh = r#"#!/usr/bin/env python3
+import os, sys
+log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "commands.log")
+with open(log_path, "a") as f:
+    f.write("ssh " + " ".join(sys.argv[1:]) + "\n")
+sys.exit(0)
+"#;
+        let ssh_bin = mock_guard.dir.join("ssh");
+        std::fs::write(&ssh_bin, mock_ssh).unwrap();
+        std::fs::set_permissions(&ssh_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let upload_started_path = mock_guard.dir.join("upload_started");
+        let cmd_log_path = mock_guard.dir.join("commands.log");
+
+        let cfg = crate::config::AppConfig {
+            use_drive_cache: false,
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+
+        let st_start = Arc::clone(&state);
+        let start_handle = tokio::spawn(async move {
+            start_service(&st_start, ServiceId::Flux).await
+        });
+
+        timeout(Duration::from_secs(5), async {
+            while !upload_started_path.exists() {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("colab upload should start");
+
+        timeout(Duration::from_secs(2), stop_service(&state, ServiceId::Flux))
+            .await
+            .expect("stop_service(Flux) should not hang")
+            .expect("stop_service(Flux) should succeed");
+
+        let start_res = timeout(Duration::from_secs(2), start_handle)
+            .await
+            .expect("start_service(Flux) must abort immediately during colab upload")
+            .unwrap();
+        assert!(start_res.is_err());
+
+        assert!(
+            state.start_locks[&ServiceId::Flux].try_lock().is_ok(),
+            "Flux start lock must be released"
+        );
+
+        let services = state.services.read().await;
+        assert_eq!(services[&ServiceId::Flux].status, ServiceStatus::Sleeping);
+        assert_eq!(services[&ServiceId::Flux].progress.stage, BootStage::Idle);
+        drop(services);
+
+        let cmd_log = std::fs::read_to_string(&cmd_log_path).unwrap_or_default();
+        let lines: Vec<&str> = cmd_log.lines().collect();
+        assert!(
+            lines.iter().any(|l| l.starts_with("colab upload -s colabdash-flux")),
+            "expected colab upload in log:\n{cmd_log}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("colab ssh ")),
+            "colab ssh must NOT run after stop_service during colab upload:\n{cmd_log}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("ssh ")),
+            "ssh tunnel must NOT run after stop_service during colab upload:\n{cmd_log}"
+        );
+    }
+
+    #[test]
+    fn colab_cli_and_proxy_command_inject_auth_adc_and_config() {
+        let invoker = ColabInvoker::Native(PathBuf::from("/usr/local/bin/colab"));
+        let ctx = ColabAccountContext {
+            account_id: "acc_a".to_string(),
+            authorized_user_path: PathBuf::from("/opt/colab-test/accts/acc_a/authorized_user.json"),
+            sessions_path: PathBuf::from("/opt/colab-test/accts/acc_a/sessions.json"),
+        };
+
+        // Without auth -> legacy ProxyCommand without --auth or --config
+        assert_eq!(
+            invoker.proxy_command_for_session("colabdash-qwen_vl"),
+            "/usr/local/bin/colab ssh --proxy-mode -s colabdash-qwen_vl"
+        );
+        // With auth -> --auth adc --config <sessions.json> BEFORE `ssh`
+        assert_eq!(
+            invoker.proxy_command_for_session_with_auth("colabdash-qwen_vl", Some(&ctx)),
+            "/usr/local/bin/colab --auth adc --config /opt/colab-test/accts/acc_a/sessions.json ssh --proxy-mode -s colabdash-qwen_vl"
+        );
+
+        // apply_auth_to_command prepends --auth adc --config BEFORE subcommand and sets env
+        let mut cmd = invoker.build_command();
+        invoker.apply_auth_to_command(&mut cmd, Some(&ctx));
+        cmd.args(["new", "-s", "colabdash-qwen_vl"]);
+        let std_cmd = cmd.as_std();
+        let args: Vec<String> = std_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "--auth",
+                "adc",
+                "--config",
+                "/opt/colab-test/accts/acc_a/sessions.json",
+                "new",
+                "-s",
+                "colabdash-qwen_vl",
+            ]
+        );
+        let envs: std::collections::HashMap<String, String> = std_cmd
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(
+            envs.get("GOOGLE_APPLICATION_CREDENTIALS").map(String::as_str),
+            Some("/opt/colab-test/accts/acc_a/authorized_user.json")
+        );
+
+        // None auth adds neither args nor GOOGLE_APPLICATION_CREDENTIALS
+        let mut legacy_cmd = invoker.build_command();
+        invoker.apply_auth_to_command(&mut legacy_cmd, None);
+        legacy_cmd.args(["usage"]);
+        let legacy_args: Vec<String> = legacy_cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(legacy_args, vec!["usage"]);
+        assert!(!legacy_cmd
+            .as_std()
+            .get_envs()
+            .any(|(k, _)| k == "GOOGLE_APPLICATION_CREDENTIALS"));
+
+        // Windows WSL path + WSLENV helpers
+        assert_eq!(
+            windows_path_to_wsl(std::path::Path::new(r"C:\Work\dev\accounts\acc_a\sessions.json")),
+            "/mnt/c/Work/dev/accounts/acc_a/sessions.json"
+        );
+        assert_eq!(
+            merge_wslenv(None, "GOOGLE_APPLICATION_CREDENTIALS"),
+            "GOOGLE_APPLICATION_CREDENTIALS"
+        );
+        assert_eq!(
+            merge_wslenv(
+                Some("PATH/l:GOOGLE_APPLICATION_CREDENTIALS"),
+                "GOOGLE_APPLICATION_CREDENTIALS"
+            ),
+            "PATH/l:GOOGLE_APPLICATION_CREDENTIALS"
+        );
+        assert_eq!(
+            merge_wslenv(Some("HOME/p"), "GOOGLE_APPLICATION_CREDENTIALS"),
+            "HOME/p:GOOGLE_APPLICATION_CREDENTIALS"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_service_and_kill_all_preserve_configured_when_drive_enabled() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let mock_colab = r#"#!/usr/bin/env python3
+import sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "sessions":
+    print("[colab] No active sessions found on server.")
+    sys.exit(0)
+if cmd == "usage":
+    print("Current balance: 100.00 compute units\nUsage rate: 0.00/hr\nActive assignments: 0")
+    sys.exit(0)
+sys.exit(0)
+"#;
+        let _mock_guard = MockColabPathGuard::new(mock_colab);
+
+        // With use_drive_cache=true, stopping last active service or kill_all_vms sets Configured
+        let state_enabled = AppState::new(crate::config::AppConfig {
+            use_drive_cache: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            state_enabled.get_drive_state().await.drive_status,
+            DriveStatus::Configured
+        );
+        {
+            let mut svcs = state_enabled.services.write().await;
+            svcs.get_mut(&ServiceId::QwenVl).unwrap().status = ServiceStatus::Running;
+        }
+        state_enabled
+            .set_drive_state(DriveStatus::Mounted, None, None, None)
+            .await;
+
+        stop_service_inner(&state_enabled, ServiceId::QwenVl, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            state_enabled.get_drive_state().await.drive_status,
+            DriveStatus::Configured
+        );
+
+        state_enabled
+            .set_drive_state(DriveStatus::Mounted, None, None, None)
+            .await;
+        kill_all_vms(&state_enabled).await.unwrap();
+        assert_eq!(
+            state_enabled.get_drive_state().await.drive_status,
+            DriveStatus::Configured
+        );
+
+        // With use_drive_cache=false, stopping/kill_all sets Disabled
+        let state_disabled = AppState::new(crate::config::AppConfig {
+            use_drive_cache: false,
+            ..Default::default()
+        });
+        state_disabled
+            .set_drive_state(DriveStatus::Mounted, None, None, None)
+            .await;
+        kill_all_vms(&state_disabled).await.unwrap();
+        assert_eq!(
+            state_disabled.get_drive_state().await.drive_status,
+            DriveStatus::Disabled
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn check_setup_for_state_reports_accounts_drive_and_onboarding_fields() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let mock_colab = r#"#!/usr/bin/env python3
+import sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "version":
+    print("Version: 0.9.1")
+    sys.exit(0)
+if cmd == "usage":
+    print("Current balance: 50.00 compute units\nUsage rate: 0.00/hr\nActive assignments: 0")
+    sys.exit(0)
+sys.exit(0)
+"#;
+        let _mock_guard = MockColabPathGuard::new(mock_colab);
+
+        let root = std::env::temp_dir().join(format!("colab-setup-state-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = crate::accounts::AccountsStore::load_from_dir(root.clone());
+        let cfg = crate::config::AppConfig {
+            use_drive_cache: true,
+            drive_cache_path: "/content/drive/MyDrive/my-cache".to_string(),
+            onboarding_dismissed: true,
+            ..Default::default()
+        };
+        let state = AppState::new_with_accounts(cfg, store);
+        state
+            .upsert_account_record(
+                crate::accounts::AccountRecord {
+                    id: "acc_1".to_string(),
+                    email: "u@example.com".to_string(),
+                    label: "User".to_string(),
+                    added_at: "2026-11-29T00:00:00Z".to_string(),
+                    last_usage: None,
+                    ..Default::default()
+                },
+                true,
+            )
+            .await
+            .unwrap();
+
+        let status = check_setup_for_state(&state).await;
+        assert!(status.cli_found);
+        assert_eq!(status.cli_version.as_deref(), Some("0.9.1"));
+        assert_eq!(status.accounts_count, 1);
+        assert!(status.use_drive_cache);
+        assert_eq!(status.drive_status, DriveStatus::Configured);
+        assert_eq!(status.drive_cache_path, "/content/drive/MyDrive/my-cache");
+        assert!(status.onboarding_dismissed);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    struct EnvVarGuard {
+        saved: Vec<(String, Option<std::ffi::OsString>)>,
+    }
+
+    #[cfg(unix)]
+    impl EnvVarGuard {
+        fn set(vars: &[(&str, Option<&str>)]) -> Self {
+            let mut saved = Vec::with_capacity(vars.len());
+            for &(k, v) in vars {
+                saved.push((k.to_string(), std::env::var_os(k)));
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+            Self { saved }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            for (k, prev) in self.saved.drain(..) {
+                match prev {
+                    Some(v) => std::env::set_var(&k, v),
+                    None => std::env::remove_var(&k),
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_colab_streaming_detaches_tty_and_strips_askpass_env() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let _env_guard = EnvVarGuard::set(&[
+            ("DISPLAY", Some(":99")),
+            ("SSH_ASKPASS", Some("/usr/bin/bad-askpass")),
+            ("SSH_ASKPASS_REQUIRE", Some("force")),
+            ("GIT_TERMINAL_PROMPT", Some("1")),
+        ]);
+
+        let mock_colab = r#"#!/usr/bin/env python3
+import os, sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd != "ssh":
+    sys.exit(0)
+try:
+    with open('/dev/tty'):
+        print('UNEXPECTED_TTY_OPEN', file=sys.stderr)
+        sys.exit(2)
+except OSError:
+    pass
+assert os.environ.get('SSH_ASKPASS_REQUIRE') == 'never', os.environ.get('SSH_ASKPASS_REQUIRE')
+assert os.environ.get('SSH_ASKPASS') == '', repr(os.environ.get('SSH_ASKPASS'))
+assert os.environ.get('GIT_TERMINAL_PROMPT') == '0', repr(os.environ.get('GIT_TERMINAL_PROMPT'))
+assert 'DISPLAY' not in os.environ, f"DISPLAY should be stripped, got {os.environ.get('DISPLAY')}"
+print('detached_ok')
+sys.exit(0)
+"#;
+        let _mock_guard = MockColabPathGuard::new(mock_colab);
+
+        let state = AppState::new(crate::config::AppConfig::default());
+        {
+            let mut svcs = state.services.write().await;
+            svcs.get_mut(&ServiceId::QwenVl).unwrap().status = ServiceStatus::Starting;
+        }
+        let args = vec!["ssh".to_string(), "-s".to_string(), "colabdash-qwen_vl".to_string()];
+        run_colab_streaming(&state, ServiceId::QwenVl, &args, 5)
+            .await
+            .expect("detached ssh streaming should succeed with sanitized env");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_launch_command_closes_inherited_fds_above_2() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+        use std::os::unix::process::CommandExt;
+
+        let built = build_remote_launch_command(
+            ServiceId::QwenVl,
+            "/content/qwen_vl_server.py",
+            8000,
+            "huihui-ai/Qwen2.5-VL-7B-Instruct-abliterated",
+            "fastapi",
+            &["PORT=8000".to_string()],
+            "",
+        );
+        assert!(built.contains("/proc/$$/fd"));
+        assert!(built.contains("exec ${fd}>&-"));
+
+        let temp_dir = std::env::temp_dir().join(format!("colab-fd-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let pid_file = temp_dir.join("worker.pid");
+        let log_file = temp_dir.join("worker.log");
+
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        reader
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let write_fd = writer.as_raw_fd();
+
+        let inner = format!("{REMOTE_FD_CLEANUP}; sleep 10");
+        let cmd_str = format!(
+            "{{ mkdir -p {dir} && PIDFILE={pid} && if [ -f \"$PIDFILE\" ]; then kill \"$(cat \"$PIDFILE\")\" 2>/dev/null || true; rm -f \"$PIDFILE\"; fi; }} || exit 1; setsid nohup bash -c {inner_escaped} </dev/null >{log} 2>&1 & echo $! > \"$PIDFILE\"; disown $! 2>/dev/null || true",
+            dir = shell_escape_single(&temp_dir.display().to_string()),
+            pid = shell_escape_single(&pid_file.display().to_string()),
+            inner_escaped = shell_escape_single(&inner),
+            log = shell_escape_single(&log_file.display().to_string()),
+        );
+
+        let mut cmd = std::process::Command::new("bash");
+        cmd.args(["-lc", &cmd_str]);
+        unsafe {
+            cmd.pre_exec(move || {
+                extern "C" {
+                    fn dup2(oldfd: std::os::raw::c_int, newfd: std::os::raw::c_int) -> std::os::raw::c_int;
+                }
+                if dup2(write_fd, 7) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+
+        let mut child = cmd.spawn().expect("bash launch should spawn");
+        drop(writer);
+        let status = child.wait().expect("bash launch should exit");
+        assert!(status.success());
+
+        let started = std::time::Instant::now();
+        let mut buf = Vec::new();
+        reader
+            .read_to_end(&mut buf)
+            .expect("reader should hit EOF promptly because inherited FD 7 was closed");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "EOF took too long ({:?}); inherited FD 7 leaked to background child",
+            started.elapsed()
+        );
+
+        if let Ok(pid_raw) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = pid_raw.trim().parse::<i32>() {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .status();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn launch_worker_retries_ssh_failure_and_recovers() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let temp_dir = std::env::temp_dir().join(format!("colab-retry-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let count_file = temp_dir.join("attempts.txt");
+        let count_file_str = count_file.display().to_string();
+
+        // Force `colab exec` to fail so the SSH fallback retry path is exercised deterministically.
+        let mock_colab = format!(
+            r#"#!/usr/bin/env python3
+import sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "exec":
+    print("exec disabled for ssh fallback test", file=sys.stderr)
+    sys.exit(1)
+if cmd != "ssh":
+    sys.exit(0)
+cf = {count_file_repr}
+with open(cf, "a") as f:
+    f.write(cmd + "\n")
+lines = open(cf).read().splitlines()
+if len(lines) == 1:
+    print("Bad gateway (HTTP 502): the runtime's local sshd is unreachable.", file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+"#,
+            count_file_repr = serde_json::to_string(&count_file_str).unwrap(),
+        );
+        let _mock_guard = MockColabPathGuard::new(&mock_colab);
+
+        let state = AppState::new(crate::config::AppConfig::default());
+        {
+            let mut svcs = state.services.write().await;
+            svcs.get_mut(&ServiceId::QwenVl).unwrap().status = ServiceStatus::Starting;
+        }
+
+        launch_remote_worker(RemoteWorkerLaunchParams {
+            state: &state,
+            service: ServiceId::QwenVl,
+            session_name: "colabdash-qwen_vl",
+            remote_script: "/content/qwen_vl_server.py",
+            remote_port: 8001,
+            hf_repo: "huihui-ai/Qwen2.5-VL-7B-Instruct-abliterated",
+            pip_pkgs: "fastapi",
+            env_parts: &["PORT=8001".to_string()],
+            cache_flag: "",
+            auth: None,
+        })
+        .await
+        .expect("second ssh fallback attempt should recover");
+
+        let recorded = std::fs::read_to_string(&count_file).unwrap();
+        assert_eq!(recorded.lines().collect::<Vec<_>>(), vec!["ssh", "ssh"]);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn launch_worker_falls_back_to_colab_exec_on_ssh_timeout_and_bounds_double_failure() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let temp_dir = std::env::temp_dir().join(format!("colab-exec-fb-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let sleep_pid_file = temp_dir.join("sleep_child.pid");
+        let exec_script_file = temp_dir.join("exec_stdin.py");
+        let calls_file = temp_dir.join("calls.txt");
+        let exec_fail_flag = temp_dir.join("exec_fail.flag");
+
+        let _env_guard = EnvVarGuard::set(&[("COLAB_SSH_LAUNCH_TIMEOUT_SECS", Some("1"))]);
+
+        let mock_colab = format!(
+            r#"#!/usr/bin/env python3
+import os, subprocess, sys, time
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd not in ("ssh", "exec"):
+    sys.exit(0)
+calls_file = {calls_file_repr}
+sleep_pid_file = {sleep_pid_file_repr}
+exec_script_file = {exec_script_file_repr}
+exec_fail_flag = {exec_fail_flag_repr}
+with open(calls_file, "a") as f:
+    f.write(cmd + "\n")
+if cmd == "ssh":
+    child = subprocess.Popen(["sleep", "15"])
+    with open(sleep_pid_file, "w") as pf:
+        pf.write(str(child.pid))
+    time.sleep(5)
+    sys.exit(0)
+if cmd == "exec":
+    body = sys.stdin.read()
+    with open(exec_script_file, "w") as sf:
+        sf.write(body)
+    if os.path.exists(exec_fail_flag):
+        print("exec failed", file=sys.stderr)
+        sys.exit(1)
+    print("__COLAB_EXEC_LAUNCH__4242")
+    sys.exit(0)
+sys.exit(0)
+"#,
+            calls_file_repr = serde_json::to_string(&calls_file.display().to_string()).unwrap(),
+            sleep_pid_file_repr =
+                serde_json::to_string(&sleep_pid_file.display().to_string()).unwrap(),
+            exec_script_file_repr =
+                serde_json::to_string(&exec_script_file.display().to_string()).unwrap(),
+            exec_fail_flag_repr =
+                serde_json::to_string(&exec_fail_flag.display().to_string()).unwrap(),
+        );
+        let _mock_guard = MockColabPathGuard::new(&mock_colab);
+
+        let state = AppState::new(crate::config::AppConfig::default());
+        {
+            let mut svcs = state.services.write().await;
+            svcs.get_mut(&ServiceId::QwenVl).unwrap().status = ServiceStatus::Starting;
+        }
+
+        // Case 1: Primary `colab exec` succeeds immediately without touching SSH
+        let t0 = std::time::Instant::now();
+        launch_remote_worker(RemoteWorkerLaunchParams {
+            state: &state,
+            service: ServiceId::QwenVl,
+            session_name: "colabdash-qwen_vl",
+            remote_script: "/content/qwen_vl_server.py",
+            remote_port: 8001,
+            hf_repo: "huihui-ai/Qwen2.5-VL-7B-Instruct-abliterated",
+            pip_pkgs: "fastapi",
+            env_parts: &["PORT=8001".to_string()],
+            cache_flag: "",
+            auth: None,
+        })
+        .await
+        .expect("primary colab exec should succeed directly");
+        assert!(t0.elapsed() < Duration::from_secs(3));
+
+        let calls = std::fs::read_to_string(&calls_file).unwrap();
+        assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["exec"]);
+        let captured_exec = std::fs::read_to_string(&exec_script_file).unwrap();
+        assert!(captured_exec.contains("start_new_session=True"));
+        assert!(captured_exec.contains("qwen_vl_server.py"));
+
+        // Case 2: Both exec fail and SSH timeout -> bounded error naming both & kills ssh descendant
+        std::fs::write(&exec_fail_flag, "1").unwrap();
+        let _ = std::fs::write(&calls_file, "");
+        let t1 = std::time::Instant::now();
+        let err = launch_remote_worker(RemoteWorkerLaunchParams {
+            state: &state,
+            service: ServiceId::QwenVl,
+            session_name: "colabdash-qwen_vl",
+            remote_script: "/content/qwen_vl_server.py",
+            remote_port: 8001,
+            hf_repo: "huihui-ai/Qwen2.5-VL-7B-Instruct-abliterated",
+            pip_pkgs: "fastapi",
+            env_parts: &["PORT=8001".to_string()],
+            cache_flag: "",
+            auth: None,
+        })
+        .await
+        .expect_err("double failure should return error");
+        assert!(t1.elapsed() < Duration::from_secs(5));
+        assert!(err.contains("colab exec failed: exec failed"), "unexpected err: {err}");
+        assert!(err.contains("timed out after 1s"), "unexpected err: {err}");
+
+        // Verify the timed-out ssh child's `sleep 15` descendant was killed by kill_child_group
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let leaked_pid: i32 = std::fs::read_to_string(&sleep_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let still_alive = std::process::Command::new("kill")
+            .args(["-0", &leaked_pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!still_alive, "timed-out ssh sleep child {leaked_pid} leaked!");
+
+        assert!(!exec_launch_succeeded("", ""));
+        assert!(!exec_launch_succeeded("ok", "Traceback (most recent call last):"));
+        assert!(exec_launch_succeeded("__COLAB_EXEC_LAUNCH__99\n", ""));
+        assert!(exec_launch_succeeded("ok\n", ""));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn extract_vm_resources_handles_nested_flat_partial_h100_and_legacy_vram_gb() {
+        // 1. Nested worker payload
+        let nested: WorkerHealthResponse = serde_json::from_str(
+            r#"{
+                "status": "ok",
+                "loaded": true,
+                "vram_gb": 24.0,
+                "resources": {
+                    "gpu_name": "NVIDIA L4",
+                    "gpu_model": "NVIDIA L4",
+                    "vram_used_mb": 8704.0,
+                    "vram_total_mb": 24576.0,
+                    "vram_used_gb": 8.5,
+                    "vram_total_gb": 24.0,
+                    "ram_used_mb": 12288.0,
+                    "ram_total_mb": 54272.0,
+                    "disk_used_gb": 32.5,
+                    "disk_total_gb": 200.0,
+                    "cpu_cores": 12
+                }
+            }"#,
+        )
+        .unwrap();
+        let res_nested = extract_vm_resources_from_health(&nested).unwrap();
+        assert_eq!(res_nested.gpu_model.as_deref(), Some("NVIDIA L4"));
+        assert_eq!(res_nested.gpu_name.as_deref(), Some("NVIDIA L4"));
+        assert_eq!(res_nested.vram_used_mb, Some(8704.0));
+        assert_eq!(res_nested.vram_total_mb, Some(24576.0));
+        assert_eq!(res_nested.ram_total_gb, Some(53.0));
+        assert_eq!(res_nested.cpu_cores, Some(12));
+
+        // 2. Top-level MockHealthServer partial/null/zero payload (T2-F13-02)
+        let partial: WorkerHealthResponse = serde_json::from_str(
+            r#"{
+                "status": "ok",
+                "service": "qwen_vl",
+                "loaded": true,
+                "gpu_name": "NVIDIA T4",
+                "vram_used_mb": 0,
+                "vram_total_mb": 0,
+                "ram_used_mb": null,
+                "disk_total_gb": 0,
+                "cpu_cores": null
+            }"#,
+        )
+        .unwrap();
+        let res_partial = extract_vm_resources_from_health(&partial).unwrap();
+        assert_eq!(res_partial.gpu_model.as_deref(), Some("NVIDIA T4"));
+        assert_eq!(res_partial.vram_used_mb, Some(0.0));
+        assert_eq!(res_partial.vram_total_mb, Some(0.0));
+        assert_eq!(res_partial.ram_used_mb, None);
+        assert_eq!(res_partial.disk_total_gb, Some(0.0));
+        assert_eq!(res_partial.cpu_cores, None);
+
+        // 3. Top-level H100 payload + float cpu_cores (T2-F13-03)
+        let h100: WorkerHealthResponse = serde_json::from_str(
+            r#"{
+                "status": "ok",
+                "loaded": true,
+                "gpu_name": "NVIDIA H100 80GB HBM3",
+                "vram_used_mb": 81715.2,
+                "vram_total_mb": 81920.0,
+                "vram_used_gb": 79.8,
+                "vram_total_gb": 80.0,
+                "ram_used_mb": 130560.0,
+                "ram_total_mb": 131072.0,
+                "ram_used_gb": 127.5,
+                "ram_total_gb": 128.0,
+                "disk_used_gb": 239.9,
+                "disk_total_gb": 240.0,
+                "cpu_cores": 64.0
+            }"#,
+        )
+        .unwrap();
+        let res_h100 = extract_vm_resources_from_health(&h100).unwrap();
+        assert_eq!(
+            res_h100.gpu_model.as_deref(),
+            Some("NVIDIA H100 80GB HBM3")
+        );
+        assert_eq!(res_h100.vram_used_gb, Some(79.8));
+        assert_eq!(res_h100.vram_total_gb, Some(80.0));
+        assert_eq!(res_h100.disk_used_gb, Some(239.9));
+        assert_eq!(res_h100.cpu_cores, Some(64));
+
+        // 4. CPU worker with legacy `vram_gb: 0.0` must NOT synthesize `vram_total_mb: 0.0`
+        let cpu_worker: WorkerHealthResponse = serde_json::from_str(
+            r#"{
+                "status": "ok",
+                "loaded": true,
+                "vram_gb": 0.0,
+                "resources": {
+                    "gpu_name": null,
+                    "vram_used_mb": null,
+                    "vram_total_mb": null,
+                    "ram_used_mb": 4096.0,
+                    "ram_total_mb": 16384.0,
+                    "disk_used_gb": 10.0,
+                    "disk_total_gb": 100.0,
+                    "cpu_cores": 8
+                }
+            }"#,
+        )
+        .unwrap();
+        let res_cpu = extract_vm_resources_from_health(&cpu_worker).unwrap();
+        assert_eq!(res_cpu.gpu_model, None);
+        assert_eq!(res_cpu.vram_total_mb, None);
+        assert_eq!(res_cpu.vram_total_gb, None);
+        assert_eq!(res_cpu.ram_total_mb, Some(16384.0));
+        assert_eq!(res_cpu.cpu_cores, Some(8));
+
+        // 5. Legacy `vram_gb > 0` fallback when explicit total fields are absent
+        let legacy_gpu: WorkerHealthResponse = serde_json::from_str(
+            r#"{"status":"ok","loaded":true,"vram_gb":24.0}"#,
+        )
+        .unwrap();
+        let res_legacy = extract_vm_resources_from_health(&legacy_gpu).unwrap();
+        assert_eq!(res_legacy.vram_total_gb, Some(24.0));
+        assert_eq!(res_legacy.vram_total_mb, Some(24576.0));
+
+        // 6. Bare health returns None
+        let bare: WorkerHealthResponse = serde_json::from_str(r#"{"status":"ok"}"#).unwrap();
+        assert_eq!(extract_vm_resources_from_health(&bare), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_services_stops_selected_subset_and_preserves_remaining_resources() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let _mock_guard = MockColabPathGuard::new(
+            r#"#!/usr/bin/env python3
+import json, sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "sessions":
+    print(json.dumps([]))
+elif cmd == "usage":
+    print(json.dumps({"balance": 90.0, "rate": 1.0, "assignments": 1}))
+sys.exit(0)
+"#,
+        );
+
+        let state = AppState::new(crate::config::AppConfig::default());
+        let sample_res = |gpu: &str| VmResources {
+            gpu_name: Some(gpu.to_string()),
+            gpu_model: Some(gpu.to_string()),
+            vram_used_mb: Some(4096.0),
+            vram_total_mb: Some(16384.0),
+            cpu_cores: Some(8),
+            ..Default::default()
+        };
+        {
+            let mut svcs = state.services.write().await;
+            for (svc, gpu) in [
+                (ServiceId::QwenVl, "NVIDIA A100-SXM4-80GB"),
+                (ServiceId::Flux, "NVIDIA L4"),
+                (ServiceId::TtsTr, "Tesla T4"),
+            ] {
+                let rt = svcs.get_mut(&svc).unwrap();
+                rt.status = ServiceStatus::Running;
+                rt.tunnel_connected = true;
+                rt.resources = Some(sample_res(gpu));
+            }
+        }
+
+        // Empty list is a safe no-op
+        stop_services(&state, vec![]).await.unwrap();
+
+        // Stop subset (with duplicate entry to test dedup)
+        stop_services(&state, vec![ServiceId::Flux, ServiceId::TtsTr, ServiceId::Flux])
+            .await
+            .unwrap();
+
+        let svcs = state.services.read().await;
+        assert_eq!(svcs[&ServiceId::Flux].status, ServiceStatus::Sleeping);
+        assert_eq!(svcs[&ServiceId::Flux].resources, None);
+        assert_eq!(svcs[&ServiceId::TtsTr].status, ServiceStatus::Sleeping);
+        assert_eq!(svcs[&ServiceId::TtsTr].resources, None);
+
+        assert_eq!(svcs[&ServiceId::QwenVl].status, ServiceStatus::Running);
+        assert_eq!(
+            svcs[&ServiceId::QwenVl]
+                .resources
+                .as_ref()
+                .and_then(|r| r.gpu_model.as_deref()),
+            Some("NVIDIA A100-SXM4-80GB")
+        );
+    }
+
+    #[test]
+    fn format_stop_failures_reports_all_partial_batch_errors() {
+        let out = format_stop_failures(&[
+            (ServiceId::QwenVl, Ok(())),
+            (ServiceId::Flux, Err("timeout".into())),
+            (ServiceId::TtsTr, Err("tunnel dead".into())),
+        ]);
+        let msg = out.expect("must report aggregated failures");
+        assert!(msg.contains("flux: timeout"), "{msg}");
+        assert!(msg.contains("tts_tr: tunnel dead"), "{msg}");
+        assert!(!msg.contains("qwen_vl"), "{msg}");
+        assert_eq!(
+            format_stop_failures(&[(ServiceId::QwenVl, Ok(()))]),
+            None
+        );
+    }
+
+    #[test]
+    fn gpu_provision_plan_skips_occupied_gpus_and_classifies_412_and_503() {
+        let all = vec![
+            GpuType::H100,
+            GpuType::G4,
+            GpuType::A100,
+            GpuType::L4,
+            GpuType::T4,
+        ];
+        // When A100 is free: High-RAM -> Standard -> H100 -> G4
+        assert_eq!(
+            build_gpu_provision_plan(GpuType::A100, true, 34, Some(&all), &[], &[]),
+            vec![
+                (GpuType::A100, true),
+                (GpuType::A100, false),
+                (GpuType::H100, false),
+                (GpuType::G4, false),
+            ]
+        );
+        // When A100 is already held by another service: skip A100 completely to avoid HTTP 412
+        assert_eq!(
+            build_gpu_provision_plan(GpuType::A100, true, 20, Some(&all), &[GpuType::A100], &[]),
+            vec![
+                (GpuType::H100, false),
+                (GpuType::G4, false),
+                (GpuType::L4, false),
+            ]
+        );
+        // Custom retry_gpus strictly limits fallback attempts to user-selected GPUs
+        assert_eq!(
+            build_gpu_provision_plan(
+                GpuType::A100,
+                false,
+                20,
+                Some(&all),
+                &[],
+                &[GpuType::L4]
+            ),
+            vec![(GpuType::A100, false), (GpuType::L4, false)]
+        );
+        // Single-shape L4, H100, and G4 never emit high_mem=true
+        assert_eq!(
+            build_gpu_provision_plan(
+                GpuType::L4,
+                true,
+                12,
+                Some(&[GpuType::L4, GpuType::T4]),
+                &[],
+                &[]
+            ),
+            vec![(GpuType::L4, false), (GpuType::T4, false)]
+        );
+        assert_eq!(
+            build_gpu_provision_plan(
+                GpuType::H100,
+                true,
+                34,
+                Some(&[GpuType::H100, GpuType::G4, GpuType::A100]),
+                &[],
+                &[]
+            ),
+            vec![
+                (GpuType::H100, false),
+                (GpuType::G4, false),
+                (GpuType::A100, false),
+            ]
+        );
+        assert!(!build_colab_new_args("s", "H100", true).contains(&"--high-mem".to_string()));
+        assert!(!build_colab_new_args("s", "G4", true).contains(&"--high-mem".to_string()));
+        assert!(build_colab_new_args("s", "A100", true).contains(&"--high-mem".to_string()));
+
+        assert!(is_retriable_assign_error("HTTP 503 Service Unavailable"));
+        assert!(is_retriable_assign_error("HTTP 412 Precondition Failed"));
+        assert!(is_retriable_assign_error(
+            "[colab] Allocation refused (precondition failed). This can mean too many active sessions"
+        ));
+        assert!(is_retriable_assign_error("HTTP 502 Bad Gateway"));
+        assert!(is_retriable_assign_error("`colab new` timed out after 90s"));
+        assert!(!is_retriable_assign_error("HTTP 401 invalid_grant"));
+
+        // HTTP 400 "Backend rejected accelerator" with high_mem=true -> RejectedShape, NOT QuotaExceeded
+        assert_eq!(
+            classify_assign_error(
+                "[colab] Backend rejected accelerator 'H100'. You may not have quota or entitlement",
+                true,
+                Some(4892.5)
+            ),
+            AssignErrorKind::RejectedShape
+        );
+        assert_eq!(
+            classify_assign_error(
+                "[colab] Backend rejected accelerator 'H100'. You may not have quota or entitlement",
+                false,
+                Some(4892.5)
+            ),
+            AssignErrorKind::RejectedAccelerator
+        );
+        let msg = format_colab_provision_error_detailed(
+            "H100",
+            false,
+            "[colab] Backend rejected accelerator 'H100'. You may not have quota or entitlement",
+            Some(4892.5),
+        );
+        assert!(msg.contains("400") && msg.contains("4892.5 CU"));
+        assert!(!msg.contains("Check CU balance"));
+        assert!(format_colab_provision_error("A100", false, "HTTP 412").contains("412"));
+
+        let noisy = "[0;32m---> 97[0;31m return _mount( | [0m[1;32m 272[0m [0;31mValueError[0m: mount failed";
+        let cleaned = format_drive_mount_error(noisy);
+        assert!(!cleaned.contains("[0;32m"));
+        assert!(!cleaned.contains("[0;31m"));
+        assert!(cleaned.contains("rclone"));
+    }
+}

@@ -1,0 +1,1101 @@
+use super::apply_non_interactive_ssh_env;
+use super::progress::{parse_progress_line, LiveSessionInfo};
+use crate::accounts::ColabAccountContext;
+use crate::config::ServiceId;
+use crate::state::{
+    configure_detached_session, kill_child_group, kill_process_group_sync,
+    register_pgid_in_registry, unregister_pgid_in_registry, AppState, ColabSetupStatus,
+    DriveStatus, LogLevel, ServiceStatus, UsageSnapshot,
+};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::watch;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedUsage {
+    pub balance_cu: Option<f64>,
+    pub usage_rate_per_hour: Option<f64>,
+    pub active_assignments: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColabInvoker {
+    Native(PathBuf),
+    #[cfg(target_os = "windows")]
+    Wsl,
+}
+
+fn quote_cli_arg(raw: &str) -> String {
+    if raw.contains(char::is_whitespace) {
+        format!("\"{raw}\"")
+    } else {
+        raw.to_string()
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn merge_wslenv(existing: Option<&str>, entry: &str) -> String {
+    let mut parts: Vec<String> = existing
+        .unwrap_or("")
+        .split(':')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let entry_key = entry.split('/').next().unwrap_or(entry);
+    if !parts
+        .iter()
+        .any(|p| p.split('/').next().unwrap_or(p) == entry_key)
+    {
+        parts.push(entry.to_string());
+    }
+    parts.join(":")
+}
+
+impl ColabInvoker {
+    pub fn build_command(&self) -> Command {
+        match self {
+            ColabInvoker::Native(bin) => Command::new(bin),
+            #[cfg(target_os = "windows")]
+            ColabInvoker::Wsl => {
+                let mut cmd = Command::new("wsl");
+                cmd.arg("colab");
+                cmd
+            }
+        }
+    }
+
+    pub fn display_path(&self) -> String {
+        match self {
+            ColabInvoker::Native(bin) => bin.display().to_string(),
+            #[cfg(target_os = "windows")]
+            ColabInvoker::Wsl => "wsl colab".to_string(),
+        }
+    }
+
+    pub fn apply_auth_to_command(&self, cmd: &mut Command, auth: Option<&ColabAccountContext>) {
+        let Some(ctx) = auth else {
+            return;
+        };
+        let sessions = self.format_local_path(&ctx.sessions_path);
+        cmd.args(["--auth", "adc", "--config", &sessions]);
+        self.apply_auth_to_ssh_command(cmd, auth);
+    }
+
+    pub fn apply_auth_to_ssh_command(&self, cmd: &mut Command, auth: Option<&ColabAccountContext>) {
+        let Some(ctx) = auth else {
+            return;
+        };
+        let creds = self.format_local_path(&ctx.authorized_user_path);
+        cmd.env("GOOGLE_APPLICATION_CREDENTIALS", &creds);
+        #[cfg(target_os = "windows")]
+        if matches!(self, ColabInvoker::Wsl) {
+            let merged = merge_wslenv(
+                std::env::var("WSLENV").ok().as_deref(),
+                "GOOGLE_APPLICATION_CREDENTIALS",
+            );
+            cmd.env("WSLENV", merged);
+        }
+    }
+
+    pub fn proxy_command_for_session(&self, session_name: &str) -> String {
+        self.proxy_command_for_session_with_auth(session_name, None)
+    }
+
+    pub fn proxy_command_for_session_with_auth(
+        &self,
+        session_name: &str,
+        auth: Option<&ColabAccountContext>,
+    ) -> String {
+        let auth_prefix = match auth {
+            Some(ctx) => {
+                let sessions = quote_cli_arg(&self.format_local_path(&ctx.sessions_path));
+                format!("--auth adc --config {sessions} ")
+            }
+            None => String::new(),
+        };
+        match self {
+            ColabInvoker::Native(bin) => {
+                let raw = bin.display().to_string();
+                let quoted = quote_cli_arg(&raw);
+                format!("{quoted} {auth_prefix}ssh --proxy-mode -s {session_name}")
+            }
+            #[cfg(target_os = "windows")]
+            ColabInvoker::Wsl => format!("wsl colab {auth_prefix}ssh --proxy-mode -s {session_name}"),
+        }
+    }
+
+    pub fn format_local_path(&self, path: &std::path::Path) -> String {
+        match self {
+            ColabInvoker::Native(_) => path.display().to_string(),
+            #[cfg(target_os = "windows")]
+            ColabInvoker::Wsl => windows_path_to_wsl(path),
+        }
+    }
+}
+
+/// Resolves the first available SSH private key matching `google-colab-cli`'s default order.
+pub fn resolve_ssh_identity() -> Option<PathBuf> {
+    let ssh_dir = dirs::home_dir()?.join(".ssh");
+    resolve_ssh_identity_in(&ssh_dir)
+}
+
+pub(crate) fn resolve_ssh_identity_in(ssh_dir: &std::path::Path) -> Option<PathBuf> {
+    for name in ["id_ed25519", "id_ecdsa"] {
+        let candidate = ssh_dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_path_to_wsl(path: &std::path::Path) -> String {
+    let raw = path.display().to_string();
+    let normalized = raw.replace('\\', "/");
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 3 && bytes[1] == b':' && bytes[2] == b'/' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        format!("/mnt/{drive}/{}", &normalized[3..])
+    } else {
+        normalized
+    }
+}
+
+/// Resolves the native `colab` CLI binary using PATH first, then standard user-local bin dirs.
+pub fn resolve_colab_bin() -> Option<PathBuf> {
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            #[cfg(windows)]
+            {
+                for name in ["colab.exe", "colab.cmd", "colab.bat", "colab"] {
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let candidate = dir.join("colab");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        let fallback = home.join(".local").join("bin").join("colab");
+        if fallback.is_file() {
+            return Some(fallback);
+        }
+        #[cfg(windows)]
+        {
+            let fallback_exe = home.join(".local").join("bin").join("colab.exe");
+            if fallback_exe.is_file() {
+                return Some(fallback_exe);
+            }
+        }
+    }
+
+    None
+}
+
+/// Resolves `colab` natively, or gracefully falls back to `wsl colab` on Windows when WSL2 is available.
+pub fn resolve_colab_invoker() -> Option<ColabInvoker> {
+    if let Some(bin) = resolve_colab_bin() {
+        return Some(ColabInvoker::Native(bin));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(path_var) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                if dir.join("wsl.exe").is_file() {
+                    return Some(ColabInvoker::Wsl);
+                }
+            }
+        }
+        if let Ok(sys_root) = std::env::var("SystemRoot") {
+            let wsl = PathBuf::from(sys_root).join("System32").join("wsl.exe");
+            if wsl.is_file() {
+                return Some(ColabInvoker::Wsl);
+            }
+        }
+    }
+
+    None
+}
+
+pub(super) struct ProcessGroupDropGuard {
+    pid: Option<u32>,
+    registry: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+}
+
+impl ProcessGroupDropGuard {
+    #[allow(dead_code)]
+    pub(super) fn new(pid: Option<u32>) -> Self {
+        Self {
+            pid,
+            registry: None,
+        }
+    }
+
+    pub(super) fn new_tracked(
+        pid: Option<u32>,
+        registry: Arc<std::sync::Mutex<HashSet<u32>>>,
+    ) -> Self {
+        if let Some(p) = pid {
+            register_pgid_in_registry(&registry, p);
+        }
+        Self {
+            pid,
+            registry: Some(registry),
+        }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        if let (Some(p), Some(reg)) = (self.pid.take(), self.registry.take()) {
+            unregister_pgid_in_registry(&reg, p);
+        } else {
+            self.pid = None;
+            self.registry = None;
+        }
+    }
+}
+
+impl Drop for ProcessGroupDropGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            kill_process_group_sync(pid);
+            if let Some(reg) = self.registry.take() {
+                unregister_pgid_in_registry(&reg, pid);
+            }
+        }
+    }
+}
+
+pub(crate) async fn is_service_cancelled(state: &Arc<AppState>, service: ServiceId) -> bool {
+    let services = state.services.read().await;
+    matches!(
+        services.get(&service).map(|s| s.status),
+        Some(ServiceStatus::Stopping | ServiceStatus::Sleeping)
+    )
+}
+
+pub(super) async fn wait_for_service_cancel(
+    cancel_rx: &mut watch::Receiver<u64>,
+    state: &Arc<AppState>,
+    service: ServiceId,
+) {
+    loop {
+        if is_service_cancelled(state, service).await {
+            return;
+        }
+        if cancel_rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+pub(super) async fn wait_for_optional_drive_service_cancel(
+    cancel_rx: &mut Option<watch::Receiver<u64>>,
+    state: &Arc<AppState>,
+    service: Option<ServiceId>,
+    started_active: bool,
+) {
+    let (Some(svc), Some(rx)) = (service, cancel_rx.as_mut()) else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    if started_active {
+        wait_for_service_cancel(rx, state, svc).await;
+    } else {
+        loop {
+            if rx.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            if is_service_cancelled(state, svc).await {
+                return;
+            }
+        }
+    }
+}
+
+pub(super) async fn is_drive_service_cancelled(
+    state: &Arc<AppState>,
+    service: Option<ServiceId>,
+    cancel_rx: Option<&watch::Receiver<u64>>,
+    started_active: bool,
+) -> bool {
+    let Some(svc) = service else {
+        return false;
+    };
+    if matches!(cancel_rx.map(|rx| rx.has_changed()), Some(Ok(true))) {
+        return is_service_cancelled(state, svc).await;
+    }
+    if started_active {
+        return is_service_cancelled(state, svc).await;
+    }
+    false
+}
+
+pub(super) async fn run_colab_capture_inner_with_auth_and_pgids(
+    args: &[&str],
+    stdin_data: Option<&[u8]>,
+    timeout_secs: u64,
+    mut cancel_ctx: Option<(&Arc<AppState>, ServiceId, watch::Receiver<u64>, bool)>,
+    auth: Option<&ColabAccountContext>,
+    pgid_registry: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+) -> Result<(bool, String, String), String> {
+    if let Some((st, svc, ref rx, started_active)) = cancel_ctx {
+        if is_drive_service_cancelled(st, Some(svc), Some(rx), started_active).await {
+            return Err("Startup cancelled by user".to_string());
+        }
+    }
+
+    let invoker = resolve_colab_invoker().ok_or_else(|| {
+        "google-colab-cli (`colab`) not found in PATH (or WSL2 on Windows)".to_string()
+    })?;
+
+    let mut cmd = invoker.build_command();
+    configure_detached_session(&mut cmd);
+    apply_non_interactive_ssh_env(&mut cmd, args.first().copied() == Some("ssh"));
+    invoker.apply_auth_to_command(&mut cmd, auth);
+    cmd.args(args)
+        .stdin(if stdin_data.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn `{}`: {e}", invoker.display_path()))?;
+    let pid = child.id();
+    let effective_pgids = pgid_registry.or_else(|| {
+        cancel_ctx
+            .as_ref()
+            .map(|(st, _, _, _)| Arc::clone(&st.child_pgids))
+    });
+    let mut guard = match effective_pgids {
+        Some(reg) => ProcessGroupDropGuard::new_tracked(pid, reg),
+        None => ProcessGroupDropGuard::new(pid),
+    };
+
+    if let Some(bytes) = stdin_data {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(bytes).await;
+            let _ = stdin.shutdown().await;
+        }
+    }
+
+    let stdout_task = child.stdout.take().map(|mut out| {
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf).await;
+            buf
+        })
+    });
+    let stderr_task = child.stderr.take().map(|mut err| {
+        tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = err.read_to_end(&mut buf).await;
+            buf
+        })
+    });
+
+    let deadline = tokio::time::sleep(Duration::from_secs(timeout_secs));
+    tokio::pin!(deadline);
+
+    let status = tokio::select! {
+        wait_res = child.wait() => {
+            match wait_res {
+                Ok(s) => {
+                    guard.disarm();
+                    s
+                }
+                Err(e) => {
+                    kill_child_group(&mut child, pid).await;
+                    guard.disarm();
+                    if let Some(t) = stdout_task {
+                        t.abort();
+                    }
+                    if let Some(t) = stderr_task {
+                        t.abort();
+                    }
+                    return Err(format!("Failed waiting for `{}`: {e}", invoker.display_path()));
+                }
+            }
+        }
+        _ = &mut deadline => {
+            kill_child_group(&mut child, pid).await;
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            return Err(format!(
+                "`colab {}` timed out after {timeout_secs}s",
+                args.join(" ")
+            ));
+        }
+        _ = async {
+            if let Some((st, svc, ref mut rx, started_active)) = cancel_ctx {
+                let mut opt_rx = Some(rx.clone());
+                wait_for_optional_drive_service_cancel(&mut opt_rx, st, Some(svc), started_active).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {
+            kill_child_group(&mut child, pid).await;
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            return Err("Startup cancelled by user".to_string());
+        }
+    };
+
+    let stdout_bytes = match stdout_task {
+        Some(t) => t.await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let stderr_bytes = match stderr_task {
+        Some(t) => t.await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+
+    let stdout = String::from_utf8_lossy(&stdout_bytes).to_string();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).to_string();
+    Ok((status.success(), stdout, stderr))
+}
+
+pub(super) async fn run_colab_capture_with_auth_and_pgids(
+    args: &[&str],
+    timeout_secs: u64,
+    auth: Option<&ColabAccountContext>,
+    pgids: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+) -> Result<(bool, String, String), String> {
+    run_colab_capture_inner_with_auth_and_pgids(args, None, timeout_secs, None, auth, pgids).await
+}
+
+pub(super) async fn run_colab_capture_with_stdin_auth_and_pgids(
+    args: &[&str],
+    stdin_data: &[u8],
+    timeout_secs: u64,
+    auth: Option<&ColabAccountContext>,
+    pgids: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+) -> Result<(bool, String, String), String> {
+    run_colab_capture_inner_with_auth_and_pgids(
+        args,
+        Some(stdin_data),
+        timeout_secs,
+        None,
+        auth,
+        pgids,
+    )
+    .await
+}
+
+pub(super) async fn run_colab_streaming(
+    state: &Arc<AppState>,
+    service: ServiceId,
+    args: &[String],
+    timeout_secs: u64,
+) -> Result<(), String> {
+    run_colab_streaming_inner(state, service, args, timeout_secs, true).await
+}
+
+pub(super) async fn run_colab_streaming_inner(
+    state: &Arc<AppState>,
+    service: ServiceId,
+    args: &[String],
+    timeout_secs: u64,
+    cancellable: bool,
+) -> Result<(), String> {
+    let mut cancel_rx = state.subscribe_service_cancel(service);
+    if cancellable && is_service_cancelled(state, service).await {
+        return Err("Startup cancelled by user".to_string());
+    }
+
+    let invoker = resolve_colab_invoker().ok_or_else(|| {
+        "google-colab-cli (`colab`) not found in PATH (or WSL2 on Windows)".to_string()
+    })?;
+    let auth = state.active_account_context().await;
+
+    state
+        .push_log(
+            Some(service),
+            LogLevel::Info,
+            format!("$ colab {}", args.join(" ")),
+        )
+        .await;
+
+    let mut cmd = invoker.build_command();
+    configure_detached_session(&mut cmd);
+    apply_non_interactive_ssh_env(
+        &mut cmd,
+        args.first().map(String::as_str) == Some("ssh"),
+    );
+    invoker.apply_auth_to_command(&mut cmd, auth.as_ref());
+    if args.first().map(String::as_str) == Some("new") {
+        // Keep colab-cli's same-nbh retry & reconciliation (2 retries = 3 attempts at 0s/+8s/+16s)
+        // which significantly improves GPU catch rate on HTTP 503 and reconciles uncertain POSTs,
+        // while staying bounded and immediately cancellable via cancel_rx.
+        cmd.env("COLAB_CLI_ASSIGN_RETRIES", "2");
+        cmd.env("COLAB_CLI_RETRY_BACKOFF", "8");
+    }
+    let mut child = cmd
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn `{}`: {e}", invoker.display_path()))?;
+    let pid = child.id();
+    let mut guard = ProcessGroupDropGuard::new_tracked(pid, Arc::clone(&state.child_pgids));
+
+    let captured_output = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+
+    let stdout_task = child.stdout.take().map(|out| {
+        let st = Arc::clone(state);
+        let cap = Arc::clone(&captured_output);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(out).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    {
+                        let mut buf = cap.lock().await;
+                        if buf.len() >= 40 {
+                            buf.remove(0);
+                        }
+                        buf.push(trimmed.to_string());
+                    }
+                    st.push_log(Some(service), LogLevel::Info, trimmed).await;
+                    if let Some(p) = parse_progress_line(trimmed) {
+                        st.apply_parsed_progress(service, p.stage, p.percent, p.detail, trimmed)
+                            .await;
+                    } else {
+                        st.apply_parsed_progress(service, None, None, None, trimmed)
+                            .await;
+                    }
+                }
+            }
+        })
+    });
+
+    let stderr_task = child.stderr.take().map(|err| {
+        let st = Arc::clone(state);
+        let cap = Arc::clone(&captured_output);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(err).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    {
+                        let mut buf = cap.lock().await;
+                        if buf.len() >= 40 {
+                            buf.remove(0);
+                        }
+                        buf.push(trimmed.to_string());
+                    }
+                    st.push_log(Some(service), LogLevel::Warn, trimmed).await;
+                    if let Some(p) = parse_progress_line(trimmed) {
+                        st.apply_parsed_progress(service, p.stage, p.percent, p.detail, trimmed)
+                            .await;
+                    }
+                }
+            }
+        })
+    });
+
+    let deadline = tokio::time::sleep(Duration::from_secs(timeout_secs));
+    tokio::pin!(deadline);
+
+    let status = tokio::select! {
+        wait_res = child.wait() => {
+            match wait_res {
+                Ok(s) => {
+                    guard.disarm();
+                    s
+                }
+                Err(e) => {
+                    kill_child_group(&mut child, pid).await;
+                    guard.disarm();
+                    if let Some(t) = stdout_task {
+                        t.abort();
+                    }
+                    if let Some(t) = stderr_task {
+                        t.abort();
+                    }
+                    return Err(format!("Failed waiting for `colab`: {e}"));
+                }
+            }
+        }
+        _ = &mut deadline => {
+            kill_child_group(&mut child, pid).await;
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            return Err(format!(
+                "`colab {}` timed out after {timeout_secs}s",
+                args.join(" ")
+            ));
+        }
+        _ = wait_for_service_cancel(&mut cancel_rx, state, service), if cancellable => {
+            kill_child_group(&mut child, pid).await;
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            return Err("Startup cancelled by user".to_string());
+        }
+    };
+
+    if let Some(t) = stdout_task {
+        let _ = t.await;
+    }
+    if let Some(t) = stderr_task {
+        let _ = t.await;
+    }
+
+    if !status.success() {
+        let captured = captured_output.lock().await;
+        let tail: Vec<&str> = captured
+            .iter()
+            .rev()
+            .take(8)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if tail.is_empty() {
+            return Err(format!(
+                "`colab {}` exited with status {}",
+                args.join(" "),
+                status
+            ));
+        }
+        return Err(format!(
+            "`colab {}` exited with status {} ({})",
+            args.join(" "),
+            status,
+            tail.join(" | ")
+        ));
+    }
+    Ok(())
+}
+
+pub fn parse_usage_output(output: &str) -> ParsedUsage {
+    let mut balance_cu = None;
+    let mut usage_rate_per_hour = None;
+    let mut active_assignments = 0u32;
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("current balance:") {
+            let rest = line.split_once(':').map(|(_, r)| r).unwrap_or("");
+            balance_cu = extract_first_f64(rest);
+        } else if lower.starts_with("usage rate:") {
+            let rest = line.split_once(':').map(|(_, r)| r).unwrap_or("");
+            usage_rate_per_hour = extract_first_f64(rest);
+        } else if lower.starts_with("active assignments:") {
+            let rest = line.split_once(':').map(|(_, r)| r).unwrap_or("");
+            if let Some(val) = extract_first_f64(rest) {
+                active_assignments = val.max(0.0).round() as u32;
+            }
+        }
+    }
+
+    ParsedUsage {
+        balance_cu,
+        usage_rate_per_hour,
+        active_assignments,
+    }
+}
+
+fn extract_first_f64(s: &str) -> Option<f64> {
+    let mut buf = String::new();
+    let mut started = false;
+    for ch in s.chars() {
+        if ch.is_ascii_digit() || (ch == '.' && started) {
+            buf.push(ch);
+            started = true;
+        } else if started {
+            break;
+        }
+    }
+    if buf.is_empty() {
+        None
+    } else {
+        buf.parse::<f64>().ok()
+    }
+}
+
+pub fn parse_sessions_output(output: &str) -> Vec<LiveSessionInfo> {
+    let mut sessions = Vec::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with("[colab]")
+            || line.starts_with("Session")
+            || line.starts_with("NAME")
+            || line.starts_with("─")
+            || line.starts_with("-")
+            || line.starts_with("╭")
+            || line.starts_with("╰")
+        {
+            continue;
+        }
+
+        // Format from google-colab-cli 0.8.0:
+        // [colabdash-qwen_vl] gpu-l4-s-ass1a0-1mghciw89liz1 | Hardware: L4 | Shape: Standard | Variant: GPU
+        if let Some(after_open) = line.strip_prefix('[') {
+            if let Some((name_part, rest)) = after_open.split_once(']') {
+                let name = name_part.trim();
+                // `?` = server-side assignment without local CLI state (e.g. a browser notebook).
+                if !name.is_empty()
+                    && name != "colab"
+                    && (name == "?"
+                        || name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                {
+                    let mut endpoint = None;
+                    let mut hardware = None;
+                    let mut shape = None;
+                    let mut variant = None;
+
+                    for (idx, seg) in rest.split('|').enumerate() {
+                        let s = seg.trim();
+                        if idx == 0 && !s.is_empty() && !s.contains(':') {
+                            endpoint = Some(s.to_string());
+                        } else if let Some((k, v)) = s.split_once(':') {
+                            match k.trim().to_ascii_lowercase().as_str() {
+                                "hardware" => hardware = Some(v.trim().to_string()),
+                                "shape" => shape = Some(v.trim().to_string()),
+                                "variant" => variant = Some(v.trim().to_string()),
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    sessions.push(LiveSessionInfo {
+                        name: name.to_string(),
+                        endpoint,
+                        hardware,
+                        shape,
+                        variant,
+                    });
+                    continue;
+                }
+            }
+        }
+
+        // Fallback table format: `<name> <gpu> <status>`
+        let cleaned = line.trim_matches(|c| c == '│' || c == '|' || c == ' ');
+        let mut tokens = cleaned.split_whitespace();
+        if let Some(first_token) = tokens.next() {
+            if !first_token.is_empty()
+                && first_token
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                let second = tokens.next().map(str::to_string);
+                sessions.push(LiveSessionInfo {
+                    name: first_token.to_string(),
+                    endpoint: None,
+                    hardware: second,
+                    shape: None,
+                    variant: None,
+                });
+            }
+        }
+    }
+    sessions
+}
+
+pub async fn check_setup() -> ColabSetupStatus {
+    let default_cfg = crate::config::AppConfig::default();
+    check_setup_with_auth(
+        None,
+        None,
+        0,
+        false,
+        DriveStatus::Disabled,
+        default_cfg.drive_cache_path,
+        false,
+    )
+    .await
+}
+
+pub async fn check_setup_for_state(state: &AppState) -> ColabSetupStatus {
+    let auth = state.active_account_context().await;
+    let accounts_count = state.accounts.read().await.accounts.len();
+    let (use_drive_cache, drive_cache_path, onboarding_dismissed) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.use_drive_cache,
+            cfg.drive_cache_path.clone(),
+            cfg.onboarding_dismissed,
+        )
+    };
+    let drive_status = state.get_drive_state().await.drive_status;
+    check_setup_with_auth(
+        auth.as_ref(),
+        Some(Arc::clone(&state.child_pgids)),
+        accounts_count,
+        use_drive_cache,
+        drive_status,
+        drive_cache_path,
+        onboarding_dismissed,
+    )
+    .await
+}
+
+async fn check_setup_with_auth(
+    auth: Option<&ColabAccountContext>,
+    pgids: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+    accounts_count: usize,
+    use_drive_cache: bool,
+    drive_status: DriveStatus,
+    drive_cache_path: String,
+    onboarding_dismissed: bool,
+) -> ColabSetupStatus {
+    let Some(invoker) = resolve_colab_invoker() else {
+        return ColabSetupStatus {
+            cli_found: false,
+            cli_path: None,
+            cli_version: None,
+            authenticated: false,
+            error: Some(
+                "google-colab-cli (`colab`) not found in PATH. Install with `uv tool install google-colab-cli` (on Windows, install inside WSL2)."
+                    .to_string(),
+            ),
+            accounts_count,
+            use_drive_cache,
+            drive_status,
+            drive_cache_path,
+            onboarding_dismissed,
+        };
+    };
+
+    let cli_path = Some(invoker.display_path());
+    let cli_version = match run_colab_capture_with_auth_and_pgids(&["version"], 8, None, pgids.clone()).await {
+        Ok((true, out, _)) => Some(
+            out.trim()
+                .trim_start_matches("Version:")
+                .trim()
+                .to_string(),
+        ),
+        _ => None,
+    };
+
+    match run_colab_capture_with_auth_and_pgids(&["usage"], 12, auth, pgids).await {
+        Ok((true, out, _)) => {
+            let parsed = parse_usage_output(&out);
+            let authenticated = parsed.balance_cu.is_some()
+                || out.to_ascii_lowercase().contains("compute units")
+                || out.to_ascii_lowercase().contains("active assignments");
+            ColabSetupStatus {
+                cli_found: true,
+                cli_path,
+                cli_version,
+                authenticated,
+                error: if authenticated {
+                    None
+                } else {
+                    Some(format!("Unexpected `colab usage` output: {}", out.trim()))
+                },
+                accounts_count,
+                use_drive_cache,
+                drive_status,
+                drive_cache_path,
+                onboarding_dismissed,
+            }
+        }
+        Ok((false, out, err)) => {
+            let msg = if !err.trim().is_empty() {
+                err.trim().to_string()
+            } else {
+                out.trim().to_string()
+            };
+            ColabSetupStatus {
+                cli_found: true,
+                cli_path,
+                cli_version,
+                authenticated: false,
+                error: Some(msg),
+                accounts_count,
+                use_drive_cache,
+                drive_status,
+                drive_cache_path,
+                onboarding_dismissed,
+            }
+        }
+        Err(e) => ColabSetupStatus {
+            cli_found: true,
+            cli_path,
+            cli_version,
+            authenticated: false,
+            error: Some(e),
+            accounts_count,
+            use_drive_cache,
+            drive_status,
+            drive_cache_path,
+            onboarding_dismissed,
+        },
+    }
+}
+
+pub(crate) fn is_usage_auth_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    [
+        "not logged in",
+        "login",
+        "authenticate",
+        "unauthenticated",
+        "unauthorized",
+        "credentials",
+        "oauth",
+        "401",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+pub async fn refresh_usage_internal(state: &Arc<AppState>) -> Result<UsageSnapshot, String> {
+    if let Some(ctx) = state.active_account_context().await {
+        return crate::accounts::refresh_account_usage(state, &ctx.account_id).await;
+    }
+
+    let _refresh_guard = state.usage_refresh_lock.lock().await;
+    let (ok, stdout, stderr) = run_colab_capture_with_auth_and_pgids(
+        &["usage"],
+        15,
+        None,
+        Some(Arc::clone(&state.child_pgids)),
+    )
+    .await?;
+    if !ok {
+        let msg = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout.trim().to_string()
+        };
+        if is_usage_auth_error(&msg) {
+            state.set_cli_authenticated(Some(false)).await;
+        }
+        return Err(format!("`colab usage` failed: {msg}"));
+    }
+    state.set_cli_authenticated(Some(true)).await;
+    let parsed = parse_usage_output(&stdout);
+    let snapshot = state
+        .record_usage_sample(
+            parsed.balance_cu,
+            parsed.usage_rate_per_hour,
+            parsed.active_assignments,
+            stdout.trim().to_string(),
+        )
+        .await;
+    Ok(snapshot)
+}
+
+pub async fn get_usage(state: &Arc<AppState>) -> Result<UsageSnapshot, String> {
+    refresh_usage_internal(state).await
+}
+
+pub async fn refresh_usage_best_effort(state: &Arc<AppState>, context: &str) {
+    if let Err(e) = refresh_usage_internal(state).await {
+        state
+            .push_log(
+                None,
+                LogLevel::Debug,
+                format!("Lifecycle CU refresh ({context}) skipped: {e}"),
+            )
+            .await;
+    }
+}
+
+pub async fn list_sessions() -> Result<Vec<LiveSessionInfo>, String> {
+    list_sessions_with_auth(None).await
+}
+
+pub async fn list_sessions_for_state(state: &AppState) -> Result<Vec<LiveSessionInfo>, String> {
+    let auth = state.active_account_context().await;
+    list_sessions_with_auth_and_pgids(auth.as_ref(), Some(Arc::clone(&state.child_pgids))).await
+}
+
+async fn list_sessions_with_auth(
+    auth: Option<&ColabAccountContext>,
+) -> Result<Vec<LiveSessionInfo>, String> {
+    list_sessions_with_auth_and_pgids(auth, None).await
+}
+
+pub(super) async fn list_sessions_with_auth_and_pgids(
+    auth: Option<&ColabAccountContext>,
+    pgids: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+) -> Result<Vec<LiveSessionInfo>, String> {
+    let (ok, stdout, stderr) =
+        run_colab_capture_with_auth_and_pgids(&["sessions"], 15, auth, pgids).await?;
+    if !ok {
+        let msg = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout.trim().to_string()
+        };
+        return Err(format!("`colab sessions` failed: {msg}"));
+    }
+    Ok(parse_sessions_output(&stdout))
+}
+
+/// Stops a named `colab` session that this app does not manage as a service.
+pub async fn stop_named_session(state: &Arc<AppState>, session_name: &str) -> Result<(), String> {
+    if session_name.is_empty()
+        || !session_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("Invalid session name `{session_name}`"));
+    }
+    let auth = state.active_account_context().await;
+    let (ok, stdout, stderr) = run_colab_capture_with_auth_and_pgids(
+        &["stop", "-s", session_name],
+        30,
+        auth.as_ref(),
+        Some(Arc::clone(&state.child_pgids)),
+    )
+    .await?;
+    if !ok || stdout.contains("not found") {
+        let msg = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
+        return Err(format!("`colab stop -s {session_name}` failed: {msg}"));
+    }
+    refresh_usage_best_effort(state, "stop_named_session").await;
+    Ok(())
+}
+

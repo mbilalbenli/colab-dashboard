@@ -1,0 +1,799 @@
+use super::cli::{
+    list_sessions_for_state, refresh_usage_best_effort, resolve_colab_invoker,
+    run_colab_capture_with_auth_and_pgids, run_colab_capture_with_stdin_auth_and_pgids,
+    run_colab_streaming_inner, ColabInvoker,
+};
+use super::progress::{
+    evaluate_worker_health, extract_vm_resources_from_health, WorkerHealthEval,
+    WorkerHealthResponse,
+};
+use super::provisioning::start_service_with_options;
+use super::{apply_non_interactive_ssh_env, resolve_ssh_identity, SSH_NULL_HOSTS};
+use crate::accounts::ColabAccountContext;
+use crate::config::ServiceId;
+use crate::state::{
+    configure_detached_session, AppState, BootStage, LogLevel, ManagedChild, ServiceStatus,
+};
+use serde::Deserialize;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::Mutex;
+
+#[derive(Debug, Deserialize)]
+pub(super) struct ExecWorkerCheck {
+    pub(super) alive: bool,
+    pub(super) offset: u64,
+    #[serde(default)]
+    pub(super) lines: Vec<String>,
+}
+
+pub(super) async fn check_remote_worker_via_exec(
+    session_name: &str,
+    svc: &str,
+    offset: u64,
+    auth: Option<&ColabAccountContext>,
+    pgids: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+) -> Result<ExecWorkerCheck, String> {
+    let script = format!(
+        r#"import json, os
+pidfile = "/content/logs/{svc}.pid"
+logfile = "/content/logs/{svc}.log"
+offset = {offset}
+alive = True
+if os.path.exists(pidfile):
+    try:
+        pid = int(open(pidfile).read().strip())
+        os.kill(pid, 0)
+        stat_p = f"/proc/{{pid}}/stat"
+        if os.path.exists(stat_p):
+            st = open(stat_p).read().split()
+            if len(st) > 2 and st[2] == "Z":
+                alive = False
+    except Exception:
+        alive = False
+lines = []
+if os.path.exists(logfile):
+    try:
+        sz = os.path.getsize(logfile)
+        if offset > sz:
+            offset = 0
+        with open(logfile, "rb") as f:
+            f.seek(offset)
+            data = f.read(65536)
+            offset += len(data)
+        lines = data.decode("utf-8", errors="replace").splitlines()[-60:]
+    except Exception:
+        pass
+print("__COLAB_EXEC_STATUS__" + json.dumps({{"alive": alive, "offset": offset, "lines": lines}}))
+"#
+    );
+
+    let (ok, stdout, stderr) = run_colab_capture_with_stdin_auth_and_pgids(
+        &["exec", "-s", session_name, "--timeout", "10"],
+        script.as_bytes(),
+        15,
+        auth,
+        pgids,
+    )
+    .await?;
+
+    for line in stdout.lines() {
+        if let Some(json_part) = line.trim().strip_prefix("__COLAB_EXEC_STATUS__") {
+            return serde_json::from_str::<ExecWorkerCheck>(json_part)
+                .map_err(|e| format!("Failed parsing colab exec worker check: {e}"));
+        }
+    }
+
+    Err(format!(
+        "colab exec worker check produced no status (ok={ok}): {}",
+        stderr.trim()
+    ))
+}
+
+pub(super) async fn spawn_tunnel(
+    state: &Arc<AppState>,
+    service: ServiceId,
+    invoker: &ColabInvoker,
+    session_name: &str,
+    local_port: u16,
+    remote_port: u16,
+) -> Result<Arc<Mutex<Vec<String>>>, String> {
+    kill_tunnel(state, service).await;
+    let auth = state.active_account_context().await;
+    let proxy_cmd = invoker.proxy_command_for_session_with_auth(session_name, auth.as_ref());
+
+    state
+        .push_log(
+            Some(service),
+            LogLevel::Info,
+            format!(
+                "Opening SSH tunnel 127.0.0.1:{local_port} -> {session_name}:127.0.0.1:{remote_port}"
+            ),
+        )
+        .await;
+
+    let mut ssh_cmd = Command::new("ssh");
+    configure_detached_session(&mut ssh_cmd);
+    apply_non_interactive_ssh_env(&mut ssh_cmd, true);
+    invoker.apply_auth_to_ssh_command(&mut ssh_cmd, auth.as_ref());
+    ssh_cmd
+        .arg("-N")
+        .arg("-L")
+        .arg(format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"))
+        .arg("-o")
+        .arg("BatchMode=yes")
+        .arg("-o")
+        .arg("ConnectTimeout=15")
+        .arg("-o")
+        .arg("LogLevel=ERROR")
+        .arg("-o")
+        .arg("StrictHostKeyChecking=no")
+        .arg("-o")
+        .arg(format!("UserKnownHostsFile={SSH_NULL_HOSTS}"))
+        .arg("-o")
+        .arg("ServerAliveInterval=30")
+        .arg("-o")
+        .arg("ServerAliveCountMax=3")
+        .arg("-o")
+        .arg("ExitOnForwardFailure=yes")
+        .arg("-o")
+        .arg(format!("ProxyCommand={proxy_cmd}"));
+
+    if let Some(identity) = resolve_ssh_identity() {
+        ssh_cmd
+            .arg("-i")
+            .arg(identity)
+            .arg("-o")
+            .arg("IdentitiesOnly=yes");
+    }
+
+    let tunnel = ssh_cmd
+        .arg("root@colab-runtime")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start SSH port-forward tunnel: {e}"))?;
+
+    let mut managed = ManagedChild::new_tracked(tunnel, Arc::clone(&state.child_pgids));
+    let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    if let Some(stderr) = managed.child.stderr.take() {
+        let st = Arc::clone(state);
+        let tail_ref = Arc::clone(&stderr_tail);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    {
+                        let mut buf = tail_ref.lock().await;
+                        if buf.len() >= 20 {
+                            buf.remove(0);
+                        }
+                        buf.push(trimmed.to_string());
+                    }
+                    st.push_log(Some(service), LogLevel::Debug, format!("[ssh] {trimmed}"))
+                        .await;
+                }
+            }
+        });
+    }
+
+    {
+        let mut tunnels = state.tunnels.lock().await;
+        tunnels.insert(service, managed);
+    }
+
+    Ok(stderr_tail)
+}
+
+async fn load_session_proxy_info(
+    state: &Arc<AppState>,
+    session_name: &str,
+) -> Result<(String, String), String> {
+    let auth = state.active_account_context().await;
+    let sessions_path = auth
+        .as_ref()
+        .map(|a| a.sessions_path.clone())
+        .unwrap_or_else(|| {
+            dirs::config_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("colab-cli")
+                .join("sessions.json")
+        });
+    let raw = tokio::fs::read_to_string(&sessions_path)
+        .await
+        .map_err(|e| format!("Failed reading {}: {e}", sessions_path.display()))?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid sessions JSON: {e}"))?;
+    let entry = parsed
+        .as_object()
+        .and_then(|m| m.get(session_name))
+        .or_else(|| {
+            parsed.as_array().and_then(|arr| {
+                arr.iter()
+                    .find(|v| v.get("name").and_then(|n| n.as_str()) == Some(session_name))
+            })
+        })
+        .ok_or_else(|| format!("Session `{session_name}` missing from sessions store"))?;
+    let url = entry
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Session runtime proxy URL is empty".to_string())?;
+    let token = entry
+        .get("token")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Session runtime proxy token is empty".to_string())?;
+    Ok((url, token))
+}
+
+pub(super) async fn spawn_http_proxy_tunnel_fallback(
+    state: &Arc<AppState>,
+    service: ServiceId,
+    session_name: &str,
+    local_port: u16,
+    remote_port: u16,
+) -> Result<(), String> {
+    kill_tunnel(state, service).await;
+    let (runtime_url, runtime_token) = load_session_proxy_info(state, session_name).await?;
+    let upstream_base = format!("{runtime_url}/proxy/{remote_port}");
+    let probe_url = format!("{upstream_base}/health");
+    let probe = state
+        .http_client
+        .get(&probe_url)
+        .header("X-Colab-Runtime-Proxy-Token", &runtime_token)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| format!("Colab runtime proxy unreachable: {e}"))?;
+    if probe.status() == reqwest::StatusCode::UNAUTHORIZED
+        || probe.status() == reqwest::StatusCode::FORBIDDEN
+        || probe.status() == reqwest::StatusCode::NOT_FOUND
+    {
+        return Err(format!(
+            "Colab runtime HTTP proxy returned HTTP {}",
+            probe.status()
+        ));
+    }
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", local_port))
+        .await
+        .map_err(|e| format!("Failed binding local proxy port 127.0.0.1:{local_port}: {e}"))?;
+    let client = state.http_client.clone();
+    let app = axum::Router::new().fallback(axum::routing::any(
+        move |req: axum::extract::Request| {
+            let client = client.clone();
+            let base = upstream_base.clone();
+            let token = runtime_token.clone();
+            async move {
+                use axum::response::IntoResponse;
+                use futures_util::StreamExt;
+                let method = req.method().clone();
+                let path_q = req
+                    .uri()
+                    .path_and_query()
+                    .map(|p| p.as_str())
+                    .unwrap_or("/");
+                let target = format!("{base}{path_q}");
+                let mut builder = client
+                    .request(method, &target)
+                    .header("X-Colab-Runtime-Proxy-Token", &token);
+                for (name, val) in req.headers() {
+                    if name == axum::http::header::HOST
+                        || name == axum::http::header::CONNECTION
+                        || name == axum::http::header::CONTENT_LENGTH
+                    {
+                        continue;
+                    }
+                    builder = builder.header(name, val);
+                }
+                let body_bytes = match axum::body::to_bytes(req.into_body(), 128 * 1024 * 1024).await
+                {
+                    Ok(b) => b,
+                    Err(e) => {
+                        return (axum::http::StatusCode::BAD_REQUEST, e.to_string())
+                            .into_response()
+                    }
+                };
+                if !body_bytes.is_empty() {
+                    builder = builder.body(body_bytes);
+                }
+                match builder.send().await {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        let mut out_headers = axum::http::HeaderMap::new();
+                        for (k, v) in resp.headers() {
+                            if k != axum::http::header::TRANSFER_ENCODING {
+                                out_headers.insert(k.clone(), v.clone());
+                            }
+                        }
+                        let stream = resp
+                            .bytes_stream()
+                            .map(|res| res.map_err(std::io::Error::other));
+                        (status, out_headers, axum::body::Body::from_stream(stream))
+                            .into_response()
+                    }
+                    Err(e) => (
+                        axum::http::StatusCode::BAD_GATEWAY,
+                        format!("Upstream proxy error: {e}"),
+                    )
+                        .into_response(),
+                }
+            }
+        },
+    ));
+
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    state.proxy_tunnels.lock().await.insert(service, handle);
+    Ok(())
+}
+
+pub(crate) async fn kill_tunnel(state: &Arc<AppState>, service: ServiceId) {
+    let removed = {
+        let mut tunnels = state.tunnels.lock().await;
+        tunnels.remove(&service)
+    };
+    if let Some(mut managed) = removed {
+        managed.kill_group().await;
+    }
+    let removed_proxy = {
+        let mut proxies = state.proxy_tunnels.lock().await;
+        proxies.remove(&service)
+    };
+    if let Some(handle) = removed_proxy {
+        handle.abort();
+    }
+}
+
+pub async fn ensure_tunnel_healthy(
+    state: &Arc<AppState>,
+    service: ServiceId,
+) -> Result<u16, String> {
+    let (local_port, session_name) = {
+        let services = state.services.read().await;
+        let rt = services.get(&service);
+        (
+            rt.map(|r| r.local_port)
+                .unwrap_or_else(|| service.default_local_port()),
+            rt.map(|r| r.session_name.clone())
+                .unwrap_or_else(|| service.session_name()),
+        )
+    };
+
+    // Reap exited tunnel process if tracked
+    let dead_tunnel = {
+        let mut tunnels = state.tunnels.lock().await;
+        if let Some(managed) = tunnels.get_mut(&service) {
+            matches!(managed.try_wait(), Ok(Some(_)))
+        } else {
+            false
+        }
+    };
+    if dead_tunnel {
+        kill_tunnel(state, service).await;
+        let mut services = state.services.write().await;
+        if let Some(rt) = services.get_mut(&service) {
+            rt.tunnel_connected = false;
+        }
+    }
+
+    // Probe local /health
+    let health_url = format!("http://127.0.0.1:{local_port}/health");
+    if let Ok(resp) = state
+        .http_client
+        .get(&health_url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            if let Ok(health) = serde_json::from_str::<WorkerHealthResponse>(&body) {
+                match evaluate_worker_health(&health) {
+                    WorkerHealthEval::Ready => {
+                        let resources = extract_vm_resources_from_health(&health);
+                        if resources.is_some() {
+                            state.update_service_resources(service, resources).await;
+                        }
+                        return Ok(local_port);
+                    }
+                    WorkerHealthEval::Loading { .. } => {
+                        return Err("MODEL_LOADING: Model still loading...".to_string());
+                    }
+                    WorkerHealthEval::Error(err_msg) => {
+                        {
+                            let mut services = state.services.write().await;
+                            if let Some(rt) = services.get_mut(&service) {
+                                rt.status = ServiceStatus::Error;
+                                rt.tunnel_connected = false;
+                                rt.error_message = Some(err_msg.clone());
+                                rt.resources = None;
+                            }
+                        }
+                        state.emit_service_state(service).await;
+                        return Err(err_msg);
+                    }
+                }
+            }
+            return Ok(local_port);
+        }
+    }
+
+    // Health probe failed
+    {
+        let mut services = state.services.write().await;
+        if let Some(rt) = services.get_mut(&service) {
+            rt.tunnel_connected = false;
+        }
+    }
+
+    let auto_wake = state.config.read().await.auto_wake;
+    if auto_wake {
+        // Attempt lightweight tunnel-only reconnect if Colab session is still alive
+        if let (Some(invoker), Ok(sessions)) =
+            (resolve_colab_invoker(), list_sessions_for_state(state).await)
+        {
+            if sessions.iter().any(|s| s.name == session_name) {
+                let remote_port = service.remote_port();
+                let mut ssh_reconnected = false;
+                if spawn_tunnel(state, service, &invoker, &session_name, local_port, remote_port)
+                    .await
+                    .is_ok()
+                {
+                    for _ in 0..10 {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        let tunnel_exited = {
+                            let mut tunnels = state.tunnels.lock().await;
+                            match tunnels.get_mut(&service) {
+                                Some(managed) => matches!(managed.try_wait(), Ok(Some(_))),
+                                None => true,
+                            }
+                        };
+                        if tunnel_exited {
+                            break;
+                        }
+                        if let Ok(resp) = state
+                            .http_client
+                            .get(&health_url)
+                            .timeout(Duration::from_secs(2))
+                            .send()
+                            .await
+                        {
+                            if resp.status().is_success() {
+                                ssh_reconnected = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !ssh_reconnected {
+                    let _ = spawn_http_proxy_tunnel_fallback(
+                        state,
+                        service,
+                        &session_name,
+                        local_port,
+                        remote_port,
+                    )
+                    .await;
+                }
+                if let Ok(resp) = state
+                    .http_client
+                    .get(&health_url)
+                    .timeout(Duration::from_secs(2))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        let body = resp.text().await.unwrap_or_default();
+                        if let Ok(health) =
+                            serde_json::from_str::<WorkerHealthResponse>(&body)
+                        {
+                            match evaluate_worker_health(&health) {
+                                WorkerHealthEval::Ready => {
+                                    let resources =
+                                        extract_vm_resources_from_health(&health);
+                                    {
+                                        let mut services = state.services.write().await;
+                                        if let Some(rt) = services.get_mut(&service) {
+                                            rt.status = ServiceStatus::Running;
+                                            rt.tunnel_connected = true;
+                                            rt.error_message = None;
+                                            if resources.is_some() {
+                                                rt.resources = resources;
+                                            }
+                                        }
+                                    }
+                                    state.emit_service_state(service).await;
+                                    return Ok(local_port);
+                                }
+                                WorkerHealthEval::Loading { .. } => {
+                                    return Err(
+                                        "MODEL_LOADING: Model still loading...".to_string(),
+                                    );
+                                }
+                                WorkerHealthEval::Error(err_msg) => {
+                                    {
+                                        let mut services = state.services.write().await;
+                                        if let Some(rt) = services.get_mut(&service) {
+                                            rt.status = ServiceStatus::Error;
+                                            rt.tunnel_connected = false;
+                                            rt.error_message = Some(err_msg.clone());
+                                            rt.resources = None;
+                                        }
+                                    }
+                                    state.emit_service_state(service).await;
+                                    return Err(err_msg);
+                                }
+                            }
+                        }
+                        return Ok(local_port);
+                    }
+                }
+            }
+        }
+
+        // Fall back to full service start/re-upload/re-launch
+        if let Err(err) = start_service_with_options(state, service, None, None, None).await {
+            let mut services = state.services.write().await;
+            if let Some(rt) = services.get_mut(&service) {
+                if !matches!(rt.status, ServiceStatus::Stopping | ServiceStatus::Sleeping) {
+                    rt.status = ServiceStatus::Error;
+                    rt.tunnel_connected = false;
+                    rt.error_message = Some(err.clone());
+                }
+                rt.resources = None;
+            }
+            drop(services);
+            state.emit_service_state(service).await;
+            return Err(err);
+        }
+
+        let updated_port = state
+            .services
+            .read()
+            .await
+            .get(&service)
+            .map(|r| r.local_port)
+            .unwrap_or(local_port);
+        return Ok(updated_port);
+    }
+
+    let err_msg = format!(
+        "Tunnel or worker for `{service}` is unreachable on 127.0.0.1:{local_port} and auto_wake is disabled."
+    );
+    {
+        let mut services = state.services.write().await;
+        if let Some(rt) = services.get_mut(&service) {
+            rt.status = ServiceStatus::Error;
+            rt.tunnel_connected = false;
+            rt.error_message = Some(err_msg.clone());
+            rt.resources = None;
+        }
+    }
+    state.emit_service_state(service).await;
+    Err(err_msg)
+}
+
+pub async fn stop_service(state: &Arc<AppState>, service: ServiceId) -> Result<(), String> {
+    stop_service_inner(state, service, true).await
+}
+
+pub async fn stop_services(state: &Arc<AppState>, services: Vec<ServiceId>) -> Result<(), String> {
+    let mut unique: Vec<ServiceId> = Vec::new();
+    for svc in services {
+        if !unique.contains(&svc) {
+            unique.push(svc);
+        }
+    }
+    if unique.is_empty() {
+        return Ok(());
+    }
+
+    let mut handles = Vec::with_capacity(unique.len());
+    for svc in unique {
+        let st = Arc::clone(state);
+        handles.push((
+            svc,
+            tokio::spawn(async move { stop_service_inner(&st, svc, false).await }),
+        ));
+    }
+
+    let mut outcomes: Vec<(ServiceId, Result<(), String>)> = Vec::with_capacity(handles.len());
+    for (svc, handle) in handles {
+        let res = match handle.await {
+            Ok(inner) => inner,
+            Err(e) => Err(format!("task failed ({e})")),
+        };
+        outcomes.push((svc, res));
+    }
+
+    refresh_usage_best_effort(state, "stop_services").await;
+    if let Some(msg) = format_stop_failures(&outcomes) {
+        return Err(msg);
+    }
+    Ok(())
+}
+
+pub(super) fn format_stop_failures(outcomes: &[(ServiceId, Result<(), String>)]) -> Option<String> {
+    let failures: Vec<String> = outcomes
+        .iter()
+        .filter_map(|(svc, res)| res.as_ref().err().map(|e| format!("{svc}: {e}")))
+        .collect();
+    if failures.is_empty() {
+        None
+    } else {
+        Some(format!("Failed to stop service(s): {}", failures.join("; ")))
+    }
+}
+
+pub(super) async fn stop_service_inner(
+    state: &Arc<AppState>,
+    service: ServiceId,
+    refresh_usage: bool,
+) -> Result<(), String> {
+    {
+        let mut services = state.services.write().await;
+        if let Some(rt) = services.get_mut(&service) {
+            rt.status = ServiceStatus::Stopping;
+        }
+    }
+    state.notify_service_cancel(service);
+    state.emit_service_state(service).await;
+
+    let any_active_while_stopping = {
+        let services = state.services.read().await;
+        services
+            .values()
+            .any(|s| matches!(s.status, ServiceStatus::Running | ServiceStatus::Starting))
+    };
+    if !any_active_while_stopping {
+        state.cancel_pending_drive_auth().await;
+    } else {
+        state.cancel_pending_drive_auth_for_service(service).await;
+    }
+
+    state
+        .push_log(
+            Some(service),
+            LogLevel::Info,
+            format!("Stopping service {service} and tearing down tunnel..."),
+        )
+        .await;
+
+    kill_tunnel(state, service).await;
+
+    // Wait for any cancelled start_service_with_options call to drop start_locks before running
+    // `colab stop` and resetting state to Sleeping, preventing a queued start from racing stop.
+    let start_lock = state.start_locks.get(&service).cloned();
+    let _start_guard = match start_lock {
+        Some(ref lock) => Some(lock.lock().await),
+        None => None,
+    };
+
+    let session_name = service.session_name();
+    let stop_args = vec!["stop".to_string(), "-s".to_string(), session_name];
+    let stop_res = run_colab_streaming_inner(state, service, &stop_args, 30, false).await;
+
+    {
+        let mut services = state.services.write().await;
+        if let Some(rt) = services.get_mut(&service) {
+            rt.status = ServiceStatus::Sleeping;
+            rt.fallback_from_model_id = None;
+            rt.started_at = None;
+            rt.tunnel_connected = false;
+            rt.error_message = None;
+            rt.resources = None;
+        }
+    }
+    state
+        .set_boot_stage(service, BootStage::Idle, None, None, None)
+        .await;
+
+    let any_active_left = {
+        let services = state.services.read().await;
+        services
+            .values()
+            .any(|s| matches!(s.status, ServiceStatus::Running | ServiceStatus::Starting))
+    };
+    if !any_active_left {
+        state.reset_drive_to_idle().await;
+    }
+
+    if let Err(e) = stop_res {
+        let lower = e.to_ascii_lowercase();
+        if lower.contains("404") || lower.contains("not found") {
+            let _ = list_sessions_for_state(state).await;
+            state
+                .push_log(
+                    Some(service),
+                    LogLevel::Info,
+                    format!("Session `{}` already gone (404); pruned stale CLI state.", service.session_name()),
+                )
+                .await;
+        } else {
+            state
+                .push_log(
+                    Some(service),
+                    LogLevel::Warn,
+                    format!("`colab stop` reported: {e}"),
+                )
+                .await;
+        }
+    } else {
+        state
+            .push_log(
+                Some(service),
+                LogLevel::Info,
+                format!("Service {service} stopped cleanly."),
+            )
+            .await;
+    }
+
+    if refresh_usage {
+        refresh_usage_best_effort(state, &format!("stop_service:{service}")).await;
+    }
+
+    Ok(())
+}
+
+pub async fn kill_all_vms(state: &Arc<AppState>) -> Result<(), String> {
+    state.cancel_pending_drive_auth().await;
+    state
+        .push_log(
+            None,
+            LogLevel::Warn,
+            "Kill All VMs triggered — terminating all tunnels and Colab sessions...",
+        )
+        .await;
+
+    let mut handles = Vec::new();
+    for svc in ServiceId::all() {
+        let st = Arc::clone(state);
+        handles.push(tokio::spawn(async move {
+            let _ = stop_service_inner(&st, svc, false).await;
+        }));
+    }
+    for h in handles {
+        let _ = h.await;
+    }
+
+    // Also sweep any stray colabdash-* sessions reported by `colab sessions`
+    let auth = state.active_account_context().await;
+    if let Ok(active) = list_sessions_for_state(state).await {
+        for sess in active {
+            if sess.name.starts_with("colabdash-") {
+                let _ = run_colab_capture_with_auth_and_pgids(
+                    &["stop", "-s", &sess.name],
+                    20,
+                    auth.as_ref(),
+                    Some(Arc::clone(&state.child_pgids)),
+                )
+                .await;
+                state
+                    .push_log(
+                        None,
+                        LogLevel::Info,
+                        format!("Stopped stray managed session `{}`", sess.name),
+                    )
+                    .await;
+            }
+        }
+    }
+
+    state.reset_drive_to_idle().await;
+    refresh_usage_best_effort(state, "kill_all_vms").await;
+
+    Ok(())
+}
+

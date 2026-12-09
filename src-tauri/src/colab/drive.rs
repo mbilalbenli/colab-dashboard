@@ -1,0 +1,1258 @@
+use super::cli::{
+    is_drive_service_cancelled, is_service_cancelled, list_sessions_for_state,
+    resolve_colab_invoker, run_colab_capture_inner_with_auth_and_pgids,
+    run_colab_capture_with_auth_and_pgids, wait_for_optional_drive_service_cancel, ColabInvoker,
+    ProcessGroupDropGuard,
+};
+use super::progress::{
+    format_drive_mount_error, parse_drive_check_details, strip_ipython_ansi, DriveAuthLineParser,
+};
+use crate::accounts::ColabAccountContext;
+use crate::config::ServiceId;
+use crate::state::{
+    configure_detached_session, kill_child_group, AppState, BootStage, DriveConnectionState,
+    DriveStatus, LogLevel, ServiceStatus,
+};
+use std::collections::HashSet;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{oneshot, watch, Mutex};
+use tokio::time::timeout;
+
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DriveMountTimeouts {
+    pub pre_auth: Duration,
+    pub auth_wait: Duration,
+    pub post_auth: Duration,
+}
+
+impl Default for DriveMountTimeouts {
+    fn default() -> Self {
+        Self {
+            pre_auth: Duration::from_secs(90),
+            auth_wait: Duration::from_secs(300),
+            post_auth: Duration::from_secs(90),
+        }
+    }
+}
+
+async fn collect_stream_tail(
+    stderr_tail: &Arc<Mutex<Vec<String>>>,
+    stdout_tail: &Arc<Mutex<Vec<String>>>,
+) -> String {
+    let err = stderr_tail.lock().await;
+    if !err.is_empty() {
+        return err.join(" | ");
+    }
+    let out = stdout_tail.lock().await;
+    out.join(" | ")
+}
+
+pub async fn verify_drive_mounted(session_name: &str) -> Result<bool, String> {
+    verify_drive_mounted_with_cancel(session_name, None, None, None).await
+}
+
+async fn verify_drive_mounted_with_cancel(
+    session_name: &str,
+    cancel_ctx: Option<(&Arc<AppState>, ServiceId, watch::Receiver<u64>, bool)>,
+    auth: Option<&ColabAccountContext>,
+    pgid_registry: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+) -> Result<bool, String> {
+    let state_ref = cancel_ctx.as_ref().map(|(st, _, _, _)| Arc::clone(*st));
+    let cache_path = if let Some(st) = &state_ref {
+        st.config.read().await.drive_cache_path.clone()
+    } else {
+        "/content/drive/MyDrive/colab-dashboard-cache".to_string()
+    };
+    let escaped_cache = cache_path.replace('\\', "\\\\").replace('\'', "\\'");
+    let script = format!(
+        "import json, os, shutil, subprocess\n\
+         mounted = (os.path.ismount('/content/drive') or os.path.ismount('/content/drive/MyDrive')) and os.path.isdir('/content/drive/MyDrive')\n\
+         out = {{'mounted': bool(mounted)}}\n\
+         if mounted:\n\
+         \ttry:\n\
+         \t\tu = shutil.disk_usage('/content/drive/MyDrive')\n\
+         \t\tif u.total > 0:\n\
+         \t\t\tout['used_gb'] = round(u.used / (1024**3), 2)\n\
+         \t\t\tout['total_gb'] = round(u.total / (1024**3), 2)\n\
+         \texcept Exception:\n\
+         \t\tpass\n\
+         \tcache_dir = '{escaped_cache}'\n\
+         \tif os.path.isdir(cache_dir):\n\
+         \t\ttry:\n\
+         \t\t\tr = subprocess.run(['du', '-sb', cache_dir], capture_output=True, text=True, timeout=4)\n\
+         \t\t\tif r.returncode == 0 and r.stdout.strip():\n\
+         \t\t\t\tout['cache_used_gb'] = round(int(r.stdout.split()[0]) / (1024**3), 2)\n\
+         \t\texcept Exception:\n\
+         \t\t\tpass\n\
+         print('__COLAB_DRIVE_CHECK__' + json.dumps(out))\n"
+    );
+    let (ok, stdout, stderr) = run_colab_capture_inner_with_auth_and_pgids(
+        &["exec", "-s", session_name, "--timeout", "15"],
+        Some(script.as_bytes()),
+        20,
+        cancel_ctx,
+        auth,
+        pgid_registry,
+    )
+    .await?;
+    if !ok && !stdout.contains("__COLAB_DRIVE_CHECK__") {
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout.trim().to_string()
+        };
+        return Err(format!("`colab exec` Drive check failed: {detail}"));
+    }
+    let details = parse_drive_check_details(&stdout)?;
+    if details.mounted {
+        if let Some(st) = &state_ref {
+            if details.used_gb.is_some()
+                || details.total_gb.is_some()
+                || details.cache_used_gb.is_some()
+            {
+                st.set_drive_storage(details.used_gb, details.total_gb, details.cache_used_gb)
+                    .await;
+            }
+        }
+    }
+    Ok(details.mounted)
+}
+
+async fn is_drive_disabled(state: &Arc<AppState>) -> bool {
+    !state.config.read().await.use_drive_cache
+        || state.get_drive_state().await.drive_status == DriveStatus::Disabled
+}
+
+pub(super) async fn ensure_drive_idle_state(state: &Arc<AppState>) -> DriveConnectionState {
+    let target = state.idle_drive_status().await;
+    let current = state.get_drive_state().await;
+    if current.drive_status == target
+        && current.drive_auth_url.is_none()
+        && current.drive_error.is_none()
+    {
+        current
+    } else {
+        state.set_drive_state(target, None, None, None).await
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn run_drivemount_with_cmd(
+    state: &Arc<AppState>,
+    service: Option<ServiceId>,
+    cmd: Command,
+    drive_cache_path: &str,
+    on_initial_outcome: &mut Option<oneshot::Sender<DriveConnectionState>>,
+    timeouts: DriveMountTimeouts,
+) -> Result<(bool, String), String> {
+    let cancel_rx = service.map(|svc| state.subscribe_service_cancel(svc));
+    let started_active = match service {
+        Some(svc) => !is_service_cancelled(state, svc).await,
+        None => false,
+    };
+    run_drivemount_with_cmd_with_cancel(DriveMountRunParams {
+        state,
+        service,
+        cmd,
+        drive_cache_path,
+        on_initial_outcome,
+        timeouts,
+        cancel_rx,
+        started_active,
+    })
+    .await
+}
+
+struct DriveMountRunParams<'a> {
+    state: &'a Arc<AppState>,
+    service: Option<ServiceId>,
+    cmd: Command,
+    drive_cache_path: &'a str,
+    on_initial_outcome: &'a mut Option<oneshot::Sender<DriveConnectionState>>,
+    timeouts: DriveMountTimeouts,
+    cancel_rx: Option<watch::Receiver<u64>>,
+    started_active: bool,
+}
+
+async fn run_drivemount_with_cmd_with_cancel(
+    params: DriveMountRunParams<'_>,
+) -> Result<(bool, String), String> {
+    let DriveMountRunParams {
+        state,
+        service,
+        mut cmd,
+        drive_cache_path: _drive_cache_path,
+        on_initial_outcome,
+        timeouts,
+        mut cancel_rx,
+        started_active,
+    } = params;
+    if is_drive_service_cancelled(state, service, cancel_rx.as_ref(), started_active).await {
+        let snap = ensure_drive_idle_state(state).await;
+        if let Some(tx) = on_initial_outcome.take() {
+            let _ = tx.send(snap);
+        }
+        return Err("Startup cancelled by user".to_string());
+    }
+
+    let started_enabled = state.config.read().await.use_drive_cache;
+    configure_detached_session(&mut cmd);
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn `colab drivemount`: {e}"))?;
+    let pid = child.id();
+    let mut guard = ProcessGroupDropGuard::new_tracked(pid, Arc::clone(&state.child_pgids));
+
+    let mut stdin_opt = child.stdin.take();
+    let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let stdout_tail = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (url_tx, mut url_rx) = oneshot::channel::<String>();
+
+    let stdout_task = child.stdout.take().map(|out| {
+        let st = Arc::clone(state);
+        let tail_ref = Arc::clone(&stdout_tail);
+        let mut url_sender = Some(url_tx);
+        tokio::spawn(async move {
+            let mut parser = DriveAuthLineParser::default();
+            let mut lines = BufReader::new(out).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    st.push_log(service, LogLevel::Info, trimmed).await;
+                    {
+                        let mut buf = tail_ref.lock().await;
+                        if buf.len() >= 10 {
+                            buf.remove(0);
+                        }
+                        buf.push(trimmed.to_string());
+                    }
+                    if let Some(url) = parser.feed_line(trimmed) {
+                        if let Some(tx) = url_sender.take() {
+                            let _ = tx.send(url);
+                        }
+                    }
+                }
+            }
+        })
+    });
+
+    let stderr_task = child.stderr.take().map(|err| {
+        let st = Arc::clone(state);
+        let tail_ref = Arc::clone(&stderr_tail);
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(err).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    st.push_log(service, LogLevel::Warn, trimmed).await;
+                    let mut buf = tail_ref.lock().await;
+                    if buf.len() >= 10 {
+                        buf.remove(0);
+                    }
+                    buf.push(trimmed.to_string());
+                }
+            }
+        })
+    });
+
+    let pre_auth_sleep = tokio::time::sleep(timeouts.pre_auth);
+    tokio::pin!(pre_auth_sleep);
+
+    let detected_url: Option<String> = tokio::select! {
+        url_res = &mut url_rx => {
+            url_res.ok()
+        }
+        wait_res = child.wait() => {
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                let _ = timeout(Duration::from_secs(2), t).await;
+            }
+            if let Some(t) = stderr_task {
+                let _ = timeout(Duration::from_secs(2), t).await;
+            }
+            let tail = collect_stream_tail(&stderr_tail, &stdout_tail).await;
+            return match wait_res {
+                Ok(status) => Ok((status.success(), tail)),
+                Err(e) => Err(format!("Failed waiting for `colab drivemount`: {e}")),
+            };
+        }
+        _ = &mut pre_auth_sleep => {
+            kill_child_group(&mut child, pid).await;
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            let msg = format!(
+                "`colab drivemount` timed out after {}s",
+                timeouts.pre_auth.as_secs()
+            );
+            let snap = if started_enabled && is_drive_disabled(state).await {
+                ensure_drive_idle_state(state).await
+            } else {
+                state
+                    .set_drive_state(DriveStatus::Error, None, Some(msg.clone()), None)
+                    .await
+            };
+            if let Some(tx) = on_initial_outcome.take() {
+                let _ = tx.send(snap);
+            }
+            return Err(msg);
+        }
+        _ = wait_for_optional_drive_service_cancel(&mut cancel_rx, state, service, started_active) => {
+            kill_child_group(&mut child, pid).await;
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            let snap = ensure_drive_idle_state(state).await;
+            if let Some(tx) = on_initial_outcome.take() {
+                let _ = tx.send(snap);
+            }
+            return Err("Startup cancelled by user".to_string());
+        }
+    };
+
+    if let Some(auth_url) = detected_url {
+        let svc_cancelled =
+            is_drive_service_cancelled(state, service, cancel_rx.as_ref(), started_active).await;
+        if svc_cancelled || (started_enabled && is_drive_disabled(state).await) {
+            kill_child_group(&mut child, pid).await;
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            let snap = ensure_drive_idle_state(state).await;
+            if let Some(tx) = on_initial_outcome.take() {
+                let _ = tx.send(snap);
+            }
+            return Err(if svc_cancelled {
+                "Startup cancelled by user".to_string()
+            } else {
+                "Google Drive authorization cancelled".to_string()
+            });
+        }
+
+        let (confirm_tx, confirm_rx) = oneshot::channel::<bool>();
+        state.register_pending_drive_auth(service, confirm_tx).await;
+
+        let svc_cancelled_after_reg =
+            is_drive_service_cancelled(state, service, cancel_rx.as_ref(), started_active).await;
+        if svc_cancelled_after_reg || (started_enabled && is_drive_disabled(state).await) {
+            let _ = state.take_pending_drive_auth().await;
+            kill_child_group(&mut child, pid).await;
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            let snap = ensure_drive_idle_state(state).await;
+            if let Some(tx) = on_initial_outcome.take() {
+                let _ = tx.send(snap);
+            }
+            return Err(if svc_cancelled_after_reg {
+                "Startup cancelled by user".to_string()
+            } else {
+                "Google Drive authorization cancelled".to_string()
+            });
+        }
+
+        let snap = state
+            .set_drive_state(
+                DriveStatus::AuthRequired,
+                Some(auth_url.clone()),
+                None,
+                None,
+            )
+            .await;
+        crate::notifications::send_system_notification(
+            state,
+            crate::notifications::NotificationEvent::DriveAuthRequired { service },
+        )
+        .await;
+        if let Some(svc) = service {
+            state
+                .set_boot_stage(
+                    svc,
+                    BootStage::MountingDrive,
+                    Some(10.0),
+                    Some("Waiting for Google Drive authorization...".to_string()),
+                    None,
+                )
+                .await;
+        }
+        state
+            .push_log(
+                service,
+                LogLevel::Info,
+                format!("Google Drive authorization required. Open URL and confirm: {auth_url}"),
+            )
+            .await;
+        if let Some(tx) = on_initial_outcome.take() {
+            let _ = tx.send(snap);
+        }
+
+        let auth_sleep = tokio::time::sleep(timeouts.auth_wait);
+        tokio::pin!(auth_sleep);
+        tokio::select! {
+            res = confirm_rx => {
+                let _ = state.take_pending_drive_auth().await;
+                if !matches!(res, Ok(true)) {
+                    kill_child_group(&mut child, pid).await;
+                    guard.disarm();
+                    if let Some(t) = stdout_task {
+                        t.abort();
+                    }
+                    if let Some(t) = stderr_task {
+                        t.abort();
+                    }
+                    let _ = ensure_drive_idle_state(state).await;
+                    return Err("Google Drive authorization cancelled".to_string());
+                }
+            }
+            wait_res = child.wait() => {
+                let _ = state.take_pending_drive_auth().await;
+                guard.disarm();
+                if let Some(t) = stdout_task {
+                    let _ = timeout(Duration::from_secs(2), t).await;
+                }
+                if let Some(t) = stderr_task {
+                    let _ = timeout(Duration::from_secs(2), t).await;
+                }
+                let tail = collect_stream_tail(&stderr_tail, &stdout_tail).await;
+                return match wait_res {
+                    Ok(status) => Ok((status.success(), tail)),
+                    Err(e) => Err(format!("Failed waiting for `colab drivemount`: {e}")),
+                };
+            }
+            _ = &mut auth_sleep => {
+                let _ = state.take_pending_drive_auth().await;
+                kill_child_group(&mut child, pid).await;
+                guard.disarm();
+                if let Some(t) = stdout_task {
+                    t.abort();
+                }
+                if let Some(t) = stderr_task {
+                    t.abort();
+                }
+                let msg = format!(
+                    "Timed out after {}s waiting for Google Drive authorization",
+                    timeouts.auth_wait.as_secs()
+                );
+                if started_enabled && is_drive_disabled(state).await {
+                    let _ = ensure_drive_idle_state(state).await;
+                } else {
+                    state
+                        .set_drive_state(DriveStatus::Error, None, Some(msg.clone()), None)
+                        .await;
+                }
+                return Err(msg);
+            }
+            _ = wait_for_optional_drive_service_cancel(&mut cancel_rx, state, service, started_active) => {
+                let _ = state.take_pending_drive_auth().await;
+                kill_child_group(&mut child, pid).await;
+                guard.disarm();
+                if let Some(t) = stdout_task {
+                    t.abort();
+                }
+                if let Some(t) = stderr_task {
+                    t.abort();
+                }
+                let _ = ensure_drive_idle_state(state).await;
+                return Err("Startup cancelled by user".to_string());
+            }
+        }
+
+        let svc_cancelled_post_confirm =
+            is_drive_service_cancelled(state, service, cancel_rx.as_ref(), started_active).await;
+        if svc_cancelled_post_confirm || (started_enabled && is_drive_disabled(state).await) {
+            kill_child_group(&mut child, pid).await;
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            let _ = ensure_drive_idle_state(state).await;
+            return Err(if svc_cancelled_post_confirm {
+                "Startup cancelled by user".to_string()
+            } else {
+                "Google Drive authorization cancelled".to_string()
+            });
+        }
+
+        state
+            .set_drive_state(DriveStatus::Mounting, None, None, None)
+            .await;
+
+        if let Some(mut stdin) = stdin_opt.take() {
+            let _ = stdin.write_all(b"\n").await;
+            let _ = stdin.flush().await;
+            drop(stdin);
+        }
+    }
+
+    let post_auth_sleep = tokio::time::sleep(timeouts.post_auth);
+    tokio::pin!(post_auth_sleep);
+    let status = tokio::select! {
+        wait_res = child.wait() => {
+            match wait_res {
+                Ok(s) => {
+                    guard.disarm();
+                    s
+                }
+                Err(e) => {
+                    kill_child_group(&mut child, pid).await;
+                    guard.disarm();
+                    if let Some(t) = stdout_task {
+                        t.abort();
+                    }
+                    if let Some(t) = stderr_task {
+                        t.abort();
+                    }
+                    return Err(format!("Failed waiting for `colab drivemount`: {e}"));
+                }
+            }
+        }
+        _ = &mut post_auth_sleep => {
+            kill_child_group(&mut child, pid).await;
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            let msg = format!(
+                "`colab drivemount` timed out after {}s following authorization",
+                timeouts.post_auth.as_secs()
+            );
+            if started_enabled && is_drive_disabled(state).await {
+                let _ = ensure_drive_idle_state(state).await;
+            } else {
+                state
+                    .set_drive_state(DriveStatus::Error, None, Some(msg.clone()), None)
+                    .await;
+            }
+            return Err(msg);
+        }
+        _ = wait_for_optional_drive_service_cancel(&mut cancel_rx, state, service, started_active) => {
+            kill_child_group(&mut child, pid).await;
+            guard.disarm();
+            if let Some(t) = stdout_task {
+                t.abort();
+            }
+            if let Some(t) = stderr_task {
+                t.abort();
+            }
+            let _ = ensure_drive_idle_state(state).await;
+            return Err("Startup cancelled by user".to_string());
+        }
+    };
+
+    if let Some(t) = stdout_task {
+        let _ = timeout(Duration::from_secs(2), t).await;
+    }
+    if let Some(t) = stderr_task {
+        let _ = timeout(Duration::from_secs(2), t).await;
+    }
+
+    let tail = collect_stream_tail(&stderr_tail, &stdout_tail).await;
+    Ok((status.success(), tail))
+}
+
+pub(crate) async fn mount_and_verify_drive(
+    state: &Arc<AppState>,
+    service: Option<ServiceId>,
+    session_name: &str,
+    drive_cache_path: &str,
+    on_initial_outcome: Option<oneshot::Sender<DriveConnectionState>>,
+) -> Result<bool, String> {
+    let cancel_rx = service.map(|svc| state.subscribe_service_cancel(svc));
+    let started_active = match service {
+        Some(svc) => !is_service_cancelled(state, svc).await,
+        None => false,
+    };
+    mount_and_verify_drive_with_cancel(
+        state,
+        service,
+        session_name,
+        drive_cache_path,
+        on_initial_outcome,
+        cancel_rx,
+        started_active,
+    )
+    .await
+}
+
+/// One-time local `rclone` Google Drive OAuth setup (loopback, zero future prompts on new VMs).
+pub async fn setup_persistent_drive_rclone(
+    state: &Arc<AppState>,
+) -> Result<DriveConnectionState, String> {
+    let conf_path = state.active_rclone_config_path().await;
+    if let Some(parent) = conf_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create rclone config dir: {e}"))?;
+    }
+
+    state
+        .push_log(
+            None,
+            LogLevel::Info,
+            "Starting one-time persistent Google Drive authorization via rclone (browser will open once)...",
+        )
+        .await;
+
+    let mut cmd = Command::new("rclone");
+    cmd.args([
+        "config",
+        "create",
+        "gdrive",
+        "drive",
+        "scope=drive",
+        "--config",
+        &conf_path.to_string_lossy(),
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+
+    let output = tokio::time::timeout(Duration::from_secs(180), cmd.output())
+        .await
+        .map_err(|_| "Timed out waiting for rclone browser authorization (180s).".to_string())?
+        .map_err(|e| {
+            format!("`rclone` is not installed or could not be started ({e}). Install rclone and retry.")
+        })?;
+
+    if !output.status.success() || !conf_path.is_file() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout.trim().to_string()
+        };
+        return Err(format!("rclone Google Drive setup failed: {detail}"));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&conf_path, std::fs::Permissions::from_mode(0o600));
+    }
+
+    state
+        .push_log(
+            None,
+            LogLevel::Info,
+            "Permanent Google Drive token saved via rclone. Future Colab VMs will mount Drive automatically with zero prompts.",
+        )
+        .await;
+
+    let status = state.idle_drive_status().await;
+    Ok(state.set_drive_state(status, None, None, None).await)
+}
+
+pub async fn clear_persistent_drive_rclone(
+    state: &Arc<AppState>,
+) -> Result<DriveConnectionState, String> {
+    let conf_path = state.active_rclone_config_path().await;
+    if conf_path.is_file() {
+        std::fs::remove_file(&conf_path)
+            .map_err(|e| format!("Failed to remove persistent Drive config: {e}"))?;
+    }
+    let status = state.idle_drive_status().await;
+    Ok(state.set_drive_state(status, None, None, None).await)
+}
+
+pub(super) async fn try_mount_drive_via_rclone(
+    state: &Arc<AppState>,
+    service: Option<ServiceId>,
+    session_name: &str,
+    invoker: &ColabInvoker,
+    auth: Option<&ColabAccountContext>,
+    cancel_rx: Option<watch::Receiver<u64>>,
+    started_active: bool,
+) -> Result<bool, String> {
+    let conf_path = state.active_rclone_config_path().await;
+    if !conf_path.is_file() {
+        return Ok(false);
+    }
+
+    state
+        .push_log(
+            service,
+            LogLevel::Info,
+            format!("Mounting Google Drive automatically via permanent rclone token on `{session_name}`..."),
+        )
+        .await;
+
+    let remote_conf = "/root/.config/rclone/colabdash.conf";
+
+    // Ensure /root/.config/rclone exists before upload
+    let prep_script = "import os\nos.makedirs('/root/.config/rclone', mode=0o700, exist_ok=True)\nos.makedirs('/content/drive/MyDrive', exist_ok=True)\n";
+    let _ = run_colab_capture_inner_with_auth_and_pgids(
+        &["exec", "-s", session_name, "--timeout", "15"],
+        Some(prep_script.as_bytes()),
+        20,
+        None,
+        auth,
+        Some(Arc::clone(&state.child_pgids)),
+    )
+    .await?;
+
+    let upload_args = [
+        "upload".to_string(),
+        "-s".to_string(),
+        session_name.to_string(),
+        invoker.format_local_path(&conf_path),
+        remote_conf.to_string(),
+    ];
+    let upload_refs: Vec<&str> = upload_args.iter().map(String::as_str).collect();
+    let (up_ok, up_out, up_err) = run_colab_capture_with_auth_and_pgids(
+        &upload_refs,
+        30,
+        auth,
+        Some(Arc::clone(&state.child_pgids)),
+    )
+    .await?;
+    if !up_ok {
+        return Err(format!(
+            "Failed uploading rclone config: {}",
+            if !up_err.trim().is_empty() {
+                up_err.trim()
+            } else {
+                up_out.trim()
+            }
+        ));
+    }
+
+    let mount_script = format!(
+        "import os, shutil, subprocess, time\n\
+         os.chmod('{remote_conf}', 0o600)\n\
+         if not shutil.which('rclone'):\n\
+         \tsubprocess.run(['bash', '-c', 'curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1'], check=False, timeout=90)\n\
+         if not shutil.which('rclone'):\n\
+         \traise RuntimeError('rclone installation failed on Colab VM')\n\
+         if not (shutil.which('fusermount3') or shutil.which('fusermount')):\n\
+         \tsubprocess.run(['bash', '-c', 'apt-get -qq update && apt-get -qq install -y fuse3 >/dev/null 2>&1'], check=False, timeout=90)\n\
+         os.makedirs('/content/drive/MyDrive', exist_ok=True)\n\
+         if not os.path.ismount('/content/drive/MyDrive'):\n\
+         \tproc = subprocess.run(['rclone', 'mount', 'gdrive:', '/content/drive/MyDrive', '--config', '{remote_conf}', '--daemon', '--links', '--dir-cache-time', '5m', '--vfs-cache-mode', 'writes', '--vfs-cache-max-age', '15m'], capture_output=True, text=True, timeout=30)\n\
+         \tif proc.returncode != 0:\n\
+         \t\traise RuntimeError((proc.stderr or proc.stdout or 'rclone mount failed').strip())\n\
+         \tfor _ in range(24):\n\
+         \t\tif os.path.ismount('/content/drive/MyDrive'):\n\
+         \t\t\tbreak\n\
+         \t\ttime.sleep(0.5)\n\
+         print('RCLONE_MOUNTED=' + str(os.path.ismount('/content/drive/MyDrive')))\n"
+    );
+    let cancel_ctx = match (service, cancel_rx.as_ref()) {
+        (Some(svc), Some(rx)) => Some((state, svc, rx.clone(), started_active)),
+        _ => None,
+    };
+    let (m_ok, m_out, m_err) = run_colab_capture_inner_with_auth_and_pgids(
+        &["exec", "-s", session_name, "--timeout", "120"],
+        Some(mount_script.as_bytes()),
+        135,
+        cancel_ctx,
+        auth,
+        Some(Arc::clone(&state.child_pgids)),
+    )
+    .await?;
+    if !m_ok || !m_out.contains("RCLONE_MOUNTED=True") {
+        let detail = if !m_err.trim().is_empty() {
+            m_err.trim()
+        } else {
+            m_out.trim()
+        };
+        return Err(format!("rclone mount failed: {}", strip_ipython_ansi(detail)));
+    }
+    Ok(true)
+}
+
+pub(super) async fn mount_and_verify_drive_with_cancel(
+    state: &Arc<AppState>,
+    service: Option<ServiceId>,
+    session_name: &str,
+    drive_cache_path: &str,
+    mut on_initial_outcome: Option<oneshot::Sender<DriveConnectionState>>,
+    cancel_rx: Option<watch::Receiver<u64>>,
+    started_active: bool,
+) -> Result<bool, String> {
+    if is_drive_service_cancelled(state, service, cancel_rx.as_ref(), started_active).await {
+        let snap = ensure_drive_idle_state(state).await;
+        if let Some(tx) = on_initial_outcome.take() {
+            let _ = tx.send(snap);
+        }
+        return Err("Startup cancelled by user".to_string());
+    }
+
+    let _mount_guard = state.drive_mount_lock.lock().await;
+
+    if is_drive_service_cancelled(state, service, cancel_rx.as_ref(), started_active).await {
+        let snap = ensure_drive_idle_state(state).await;
+        if let Some(tx) = on_initial_outcome.take() {
+            let _ = tx.send(snap);
+        }
+        return Err("Startup cancelled by user".to_string());
+    }
+
+    if !state.config.read().await.use_drive_cache {
+        let snap = ensure_drive_idle_state(state).await;
+        if let Some(tx) = on_initial_outcome.take() {
+            let _ = tx.send(snap);
+        }
+        return Ok(false);
+    }
+
+    state
+        .set_drive_state(
+            DriveStatus::Mounting,
+            None,
+            None,
+            Some(drive_cache_path.to_string()),
+        )
+        .await;
+
+    let auth = state.active_account_context().await;
+
+    let pre_check_cancel = match (service, cancel_rx.as_ref()) {
+        (Some(svc), Some(rx)) => Some((state, svc, rx.clone(), started_active)),
+        _ => None,
+    };
+    let pre_verify_res = verify_drive_mounted_with_cancel(
+        session_name,
+        pre_check_cancel,
+        auth.as_ref(),
+        Some(Arc::clone(&state.child_pgids)),
+    )
+    .await;
+    if is_drive_service_cancelled(state, service, cancel_rx.as_ref(), started_active).await {
+        let snap = ensure_drive_idle_state(state).await;
+        if let Some(tx) = on_initial_outcome.take() {
+            let _ = tx.send(snap);
+        }
+        return Err("Startup cancelled by user".to_string());
+    }
+    if matches!(pre_verify_res, Ok(true)) {
+        if is_drive_disabled(state).await {
+            let snap = ensure_drive_idle_state(state).await;
+            if let Some(tx) = on_initial_outcome.take() {
+                let _ = tx.send(snap);
+            }
+            return Ok(false);
+        }
+        let snap = state
+            .set_drive_state(DriveStatus::Mounted, None, None, None)
+            .await;
+        if let Some(tx) = on_initial_outcome.take() {
+            let _ = tx.send(snap);
+        }
+        return Ok(true);
+    }
+
+    if is_drive_disabled(state).await {
+        let snap = ensure_drive_idle_state(state).await;
+        if let Some(tx) = on_initial_outcome.take() {
+            let _ = tx.send(snap);
+        }
+        return Ok(false);
+    }
+
+    let Some(invoker) = resolve_colab_invoker() else {
+        if is_drive_disabled(state).await {
+            let snap = ensure_drive_idle_state(state).await;
+            if let Some(tx) = on_initial_outcome.take() {
+                let _ = tx.send(snap);
+            }
+            return Ok(false);
+        }
+        let msg = "google-colab-cli (`colab`) not found in PATH (or WSL2 on Windows)".to_string();
+        let snap = state
+            .set_drive_state(DriveStatus::Error, None, Some(msg.clone()), None)
+            .await;
+        if let Some(tx) = on_initial_outcome.take() {
+            let _ = tx.send(snap);
+        }
+        return Err(msg);
+    };
+
+    // Use permanent rclone when authorized; otherwise fall back cleanly to `colab drivemount`
+    // so users who haven't set up rclone yet can still mount Drive via browser consent.
+    if !state.active_rclone_config_path().await.is_file() {
+        state
+            .push_log(
+                service,
+                LogLevel::Info,
+                format!("$ colab drivemount -s {session_name}"),
+            )
+            .await;
+        let mut cmd = invoker.build_command();
+        invoker.apply_auth_to_command(&mut cmd, auth.as_ref());
+        cmd.args(["drivemount", "-s", session_name]);
+        let outcome = run_drivemount_with_cmd_with_cancel(DriveMountRunParams {
+            state,
+            service,
+            cmd,
+            drive_cache_path,
+            on_initial_outcome: &mut on_initial_outcome,
+            timeouts: DriveMountTimeouts::default(),
+            cancel_rx: cancel_rx.clone(),
+            started_active,
+        })
+        .await;
+        return finalize_drive_mount_outcome(DriveMountOutcomeParams {
+            state,
+            service,
+            session_name,
+            drive_cache_path,
+            outcome,
+            on_final: on_initial_outcome.take(),
+            cancel_rx,
+            started_active,
+        })
+        .await;
+    }
+
+    let outcome = match try_mount_drive_via_rclone(
+        state,
+        service,
+        session_name,
+        &invoker,
+        auth.as_ref(),
+        cancel_rx.clone(),
+        started_active,
+    )
+    .await
+    {
+        Ok(true) => Ok((true, String::new())),
+        Ok(false) => Err(
+            "Google Drive (rclone) config was not found for the active account.".to_string(),
+        ),
+        Err(rclone_err) => Err(rclone_err),
+    };
+
+    finalize_drive_mount_outcome(DriveMountOutcomeParams {
+        state,
+        service,
+        session_name,
+        drive_cache_path,
+        outcome,
+        on_final: on_initial_outcome.take(),
+        cancel_rx,
+        started_active,
+    })
+    .await
+}
+
+struct DriveMountOutcomeParams<'a> {
+    state: &'a Arc<AppState>,
+    service: Option<ServiceId>,
+    session_name: &'a str,
+    drive_cache_path: &'a str,
+    outcome: Result<(bool, String), String>,
+    on_final: Option<oneshot::Sender<DriveConnectionState>>,
+    cancel_rx: Option<watch::Receiver<u64>>,
+    started_active: bool,
+}
+
+async fn finalize_drive_mount_outcome(
+    params: DriveMountOutcomeParams<'_>,
+) -> Result<bool, String> {
+    let DriveMountOutcomeParams {
+        state,
+        service,
+        session_name,
+        drive_cache_path: _drive_cache_path,
+        outcome,
+        on_final,
+        cancel_rx,
+        started_active,
+    } = params;
+    let (cli_ok, tail) = match outcome {
+        Ok(pair) => pair,
+        Err(e) => {
+            if is_drive_service_cancelled(state, service, cancel_rx.as_ref(), started_active).await {
+                let snap = ensure_drive_idle_state(state).await;
+                if let Some(tx) = on_final {
+                    let _ = tx.send(snap);
+                }
+                return Err(e);
+            }
+            let use_drive_cache = state.config.read().await.use_drive_cache;
+            if !use_drive_cache {
+                let snap = ensure_drive_idle_state(state).await;
+                if let Some(tx) = on_final {
+                    let _ = tx.send(snap);
+                }
+                return Ok(false);
+            }
+            if state.get_drive_state().await.drive_status == DriveStatus::Disabled {
+                let snap = ensure_drive_idle_state(state).await;
+                if let Some(tx) = on_final {
+                    let _ = tx.send(snap);
+                }
+                return Err(e);
+            }
+            let snap = state
+                .set_drive_state(DriveStatus::Error, None, Some(e.clone()), None)
+                .await;
+            if let Some(tx) = on_final {
+                let _ = tx.send(snap);
+            }
+            return Err(e);
+        }
+    };
+
+    if is_drive_service_cancelled(state, service, cancel_rx.as_ref(), started_active).await {
+        let snap = ensure_drive_idle_state(state).await;
+        if let Some(tx) = on_final {
+            let _ = tx.send(snap);
+        }
+        return Err("Startup cancelled by user".to_string());
+    }
+
+    if is_drive_disabled(state).await {
+        let snap = ensure_drive_idle_state(state).await;
+        if let Some(tx) = on_final {
+            let _ = tx.send(snap);
+        }
+        return Ok(false);
+    }
+
+    let auth = state.active_account_context().await;
+    let post_check_cancel = match (service, cancel_rx.as_ref()) {
+        (Some(svc), Some(rx)) => Some((state, svc, rx.clone(), started_active)),
+        _ => None,
+    };
+    let verify_res = verify_drive_mounted_with_cancel(
+        session_name,
+        post_check_cancel,
+        auth.as_ref(),
+        Some(Arc::clone(&state.child_pgids)),
+    )
+    .await;
+
+    if is_drive_service_cancelled(state, service, cancel_rx.as_ref(), started_active).await {
+        let snap = ensure_drive_idle_state(state).await;
+        if let Some(tx) = on_final {
+            let _ = tx.send(snap);
+        }
+        return Err("Startup cancelled by user".to_string());
+    }
+
+    if is_drive_disabled(state).await {
+        let snap = ensure_drive_idle_state(state).await;
+        if let Some(tx) = on_final {
+            let _ = tx.send(snap);
+        }
+        return Ok(false);
+    }
+
+    match verify_res {
+        Ok(true) => {
+            let snap = state
+                .set_drive_state(DriveStatus::Mounted, None, None, None)
+                .await;
+            if let Some(tx) = on_final {
+                let _ = tx.send(snap);
+            }
+            Ok(true)
+        }
+        Ok(false) => {
+            let msg = if !tail.is_empty() {
+                format_drive_mount_error(&tail)
+            } else if !cli_ok {
+                "`colab drivemount` exited with an error and /content/drive is not mounted."
+                    .to_string()
+            } else {
+                "Google Drive verification failed: /content/drive/MyDrive is not mounted."
+                    .to_string()
+            };
+            let snap = state
+                .set_drive_state(DriveStatus::Error, None, Some(msg.clone()), None)
+                .await;
+            if let Some(tx) = on_final {
+                let _ = tx.send(snap);
+            }
+            Err(msg)
+        }
+        Err(e) => {
+            let msg = if tail.is_empty() {
+                e
+            } else {
+                format!("{e} ({tail})")
+            };
+            let snap = state
+                .set_drive_state(DriveStatus::Error, None, Some(msg.clone()), None)
+                .await;
+            if let Some(tx) = on_final {
+                let _ = tx.send(snap);
+            }
+            Err(msg)
+        }
+    }
+}
+
+pub async fn connect_drive(state: &Arc<AppState>) -> Result<DriveConnectionState, String> {
+    let mut cfg = state.config.read().await.clone();
+    if !cfg.use_drive_cache {
+        cfg.use_drive_cache = true;
+        cfg.normalize();
+        cfg.save()?;
+        {
+            let mut cfg_guard = state.config.write().await;
+            *cfg_guard = cfg.clone();
+        }
+        state
+            .set_drive_state(
+                DriveStatus::Configured,
+                None,
+                None,
+                Some(cfg.drive_cache_path.clone()),
+            )
+            .await;
+        state
+            .push_log(
+                None,
+                LogLevel::Info,
+                "Enabled Google Drive model cache in configuration.",
+            )
+            .await;
+    }
+
+    if state.drive_mount_lock.try_lock().is_err() {
+        return Ok(state.get_drive_state().await);
+    }
+
+    // Ensure one-time permanent rclone token is configured before attempting mount.
+    #[cfg(not(test))]
+    if !state.active_rclone_config_path().await.is_file() {
+        setup_persistent_drive_rclone(state).await?;
+    }
+
+    let active_service_session: Option<(Option<ServiceId>, String)> = {
+        let services = state.services.read().await;
+        services
+            .values()
+            .find(|s| s.status == ServiceStatus::Running)
+            .or_else(|| {
+                services
+                    .values()
+                    .find(|s| s.status == ServiceStatus::Starting)
+            })
+            .map(|s| (Some(s.service), s.session_name.clone()))
+    };
+
+    let (target_service, session_name) = match active_service_session {
+        Some(pair) => pair,
+        None => {
+            let live_sess = list_sessions_for_state(state)
+                .await
+                .ok()
+                .and_then(|list| list.into_iter().find(|s| s.name.starts_with("colabdash-")));
+            match live_sess {
+                Some(s) => (None, s.name),
+                None => {
+                    let snap = state
+                        .set_drive_state(
+                            DriveStatus::Configured,
+                            None,
+                            None,
+                            Some(cfg.drive_cache_path.clone()),
+                        )
+                        .await;
+                    return Ok(snap);
+                }
+            }
+        }
+    };
+
+    let (outcome_tx, outcome_rx) = oneshot::channel::<DriveConnectionState>();
+    let st = Arc::clone(state);
+    let cache_path = cfg.drive_cache_path.clone();
+    tokio::spawn(async move {
+        if let Err(e) = mount_and_verify_drive(
+            &st,
+            target_service,
+            &session_name,
+            &cache_path,
+            Some(outcome_tx),
+        )
+        .await
+        {
+            st.push_log(target_service, LogLevel::Warn, format!("Drive connect: {e}"))
+                .await;
+        }
+    });
+
+    match outcome_rx.await {
+        Ok(snap) => {
+            if snap.drive_status == DriveStatus::Error {
+                Err(snap
+                    .drive_error
+                    .unwrap_or_else(|| "Google Drive mount failed.".to_string()))
+            } else {
+                Ok(snap)
+            }
+        }
+        Err(_) => {
+            let snap = state.get_drive_state().await;
+            if snap.drive_status == DriveStatus::Error {
+                Err(snap
+                    .drive_error
+                    .unwrap_or_else(|| "Google Drive mount failed.".to_string()))
+            } else {
+                Ok(snap)
+            }
+        }
+    }
+}
+
+pub async fn confirm_drive_auth(state: &Arc<AppState>) -> Result<DriveConnectionState, String> {
+    let tx = state
+        .take_pending_drive_auth()
+        .await
+        .ok_or_else(|| "No Google Drive authorization is currently pending.".to_string())?;
+
+    if tx.send(true).is_err() {
+        return Err("Pending Google Drive authorization already closed.".to_string());
+    }
+
+    match timeout(Duration::from_secs(115), state.drive_mount_lock.lock()).await {
+        Ok(_guard) => {
+            let snap = state.get_drive_state().await;
+            if snap.drive_status == DriveStatus::Error {
+                Err(snap
+                    .drive_error
+                    .unwrap_or_else(|| "Google Drive mount failed.".to_string()))
+            } else {
+                Ok(snap)
+            }
+        }
+        Err(_) => Err(
+            "Timed out waiting for Google Drive mount verification after authorization.".to_string(),
+        ),
+    }
+}
+

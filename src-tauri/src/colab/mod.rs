@@ -1,0 +1,61 @@
+pub mod cli;
+pub mod drive;
+pub mod progress;
+pub mod provisioning;
+pub mod tunnel;
+pub mod worker;
+
+#[cfg(test)]
+mod tests;
+
+pub use cli::{
+    check_setup, check_setup_for_state, list_sessions, list_sessions_for_state,
+    parse_sessions_output, parse_usage_output, refresh_usage_best_effort, refresh_usage_internal,
+    get_usage, resolve_colab_bin, resolve_colab_invoker, resolve_ssh_identity, stop_named_session,
+    ColabInvoker, ParsedUsage,
+};
+pub(crate) use cli::is_usage_auth_error;
+pub use drive::{
+    clear_persistent_drive_rclone, confirm_drive_auth, connect_drive, setup_persistent_drive_rclone,
+    verify_drive_mounted,
+};
+pub use progress::{parse_progress_line, LiveSessionInfo, ParsedProgress};
+pub(crate) use progress::{
+    evaluate_worker_health, extract_vm_resources_from_health, WorkerHealthEval,
+    WorkerHealthResponse,
+};
+pub use provisioning::{start_service, start_service_with_options};
+pub(crate) use tunnel::kill_tunnel;
+pub use tunnel::{ensure_tunnel_healthy, kill_all_vms, stop_service, stop_services};
+pub use worker::{
+    build_remote_exec_launch_script, build_remote_launch_command, pip_packages_for_service,
+};
+
+#[cfg(target_os = "windows")]
+pub(super) const SSH_NULL_HOSTS: &str = "NUL";
+#[cfg(not(target_os = "windows"))]
+pub(super) const SSH_NULL_HOSTS: &str = "/dev/null";
+
+pub(super) const MAX_SSH_LAUNCH_ATTEMPTS: usize = 2;
+pub(super) const MAX_TUNNEL_SPAWN_ATTEMPTS: usize = 2;
+
+use tokio::process::Command;
+
+pub const DEFAULT_SSH_LAUNCH_TIMEOUT_SECS: u64 = 120;
+pub const DEFAULT_EXEC_LAUNCH_TIMEOUT_SECS: u64 = 30;
+
+pub fn ssh_launch_timeout_secs() -> u64 {
+    crate::state::parse_positive_u64_env(
+        std::env::var("COLAB_SSH_LAUNCH_TIMEOUT_SECS").ok().as_deref(),
+        DEFAULT_SSH_LAUNCH_TIMEOUT_SECS,
+    )
+}
+
+pub(crate) fn apply_non_interactive_ssh_env(cmd: &mut Command, strip_display: bool) {
+    cmd.env("SSH_ASKPASS_REQUIRE", "never")
+        .env("SSH_ASKPASS", "")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if strip_display {
+        cmd.env_remove("DISPLAY");
+    }
+}
