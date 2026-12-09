@@ -2261,7 +2261,10 @@ async fn launch_remote_worker(
         return Err("Startup cancelled by user".to_string());
     }
 
-    // 1. Primary path: `colab exec` (zero SSH gateway handshake latency; avoids SSH 403/502 stalls).
+    // 1. Heal/pin stale kernel_id before `colab exec` so container recycles don't leak kernels.
+    crate::machines::heal_session_kernel(state, Some(service), session_name).await;
+
+    // 2. Primary path: `colab exec` (zero SSH gateway handshake latency; avoids SSH 403/502 stalls).
     let exec_script = build_remote_exec_launch_script(
         service,
         remote_script,
@@ -3211,6 +3214,8 @@ async fn start_service_inner(
     if is_service_cancelled(state, service).await {
         return Err("Startup cancelled by user".to_string());
     }
+
+    crate::machines::heal_session_kernel(state, Some(service), session_name).await;
 
     // 2. Optionally mount & verify Google Drive for Hugging Face / TTS cache persistence
     let mut drive_verified_mounted = false;
