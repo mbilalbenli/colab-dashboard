@@ -285,6 +285,8 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub auto_wake: bool,
     #[serde(default = "default_true")]
+    pub fast_gpu_fallback: bool,
+    #[serde(default = "default_true")]
     pub close_to_tray: bool,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
@@ -338,6 +340,7 @@ impl Default for AppConfig {
             api_port: default_api_port(),
             api_key: None,
             auto_wake: true,
+            fast_gpu_fallback: true,
             close_to_tray: true,
             notifications_enabled: true,
             notification_sound: true,
@@ -360,6 +363,55 @@ impl Default for AppConfig {
             services,
             custom_models: Vec::new(),
         }
+    }
+}
+
+/// Returns the fast L4/T4-compatible fallback model ID when an A100/H100 model hits
+/// repeated HTTP 503 capacity errors under `fast_gpu_fallback`.
+/// Vision capabilities are preserved for `QwenVl` (never falls back to text-only models).
+pub fn fast_tier_fallback_model_id(
+    service: ServiceId,
+    current_model_id: &str,
+    catalog: &[ModelEntry],
+) -> Option<&'static str> {
+    let cur_vram = catalog
+        .iter()
+        .find(|m| m.id == current_model_id)
+        .map(|m| m.vram_gb)
+        .unwrap_or(0.0);
+    match service {
+        ServiceId::Flux => {
+            if matches!(
+                current_model_id,
+                "krea-2-turbo-uncensored" | "flux-2-dev-bnb-4bit" | "chroma1-hd"
+            ) || cur_vram > 24.0
+            {
+                Some("krea-2-turbo-bnb-4bit")
+            } else {
+                None
+            }
+        }
+        ServiceId::QwenVl => {
+            let is_text_only = catalog
+                .iter()
+                .find(|m| m.id == current_model_id)
+                .is_some_and(|m| !m.supports_vision);
+            if is_text_only {
+                return None;
+            }
+            if matches!(
+                current_model_id,
+                "huihui-qwen38-27b-abliterated"
+                    | "qwen38-27b-heretic-ara"
+                    | "huihui-qwen3-vl-32b-abliterated"
+            ) || cur_vram >= 20.0
+            {
+                Some("gemma-4-12b-it-uncensored")
+            } else {
+                None
+            }
+        }
+        ServiceId::TtsTr => None,
     }
 }
 

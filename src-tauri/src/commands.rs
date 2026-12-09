@@ -2,14 +2,14 @@ use crate::accounts;
 use crate::api;
 use crate::chats::ChatThread;
 use crate::colab;
-use crate::config::{AppConfig, ModelEntry, ServiceId};
+use crate::config::{AppConfig, GpuType, ModelEntry, ServiceId};
 use crate::diagnostics::{
     self, DiagnosticExport, DiagnosticFormat, SavedDiagnosticFile,
 };
 use crate::state::{
     AppState, ColabAccountSummary, ColabSetupStatus, DashboardState, DriveConnectionState,
     DriveStatus, LogEntry, LogLevel, McpCallRecord, McpConnectionInfo, OAuthPendingInfo,
-    UsageSnapshot,
+    ServiceRuntimeState, UsageSnapshot,
 };
 use std::sync::Arc;
 use tauri::State;
@@ -140,6 +140,24 @@ pub async fn start_service(
 ) -> Result<DashboardState, String> {
     colab::start_service(state.inner(), service).await?;
     Ok(state.dashboard_snapshot().await)
+}
+
+#[tauri::command]
+pub async fn start_service_with_options(
+    state: State<'_, Arc<AppState>>,
+    service: ServiceId,
+    model_id: Option<String>,
+    gpu: Option<GpuType>,
+    high_mem: Option<bool>,
+) -> Result<ServiceRuntimeState, String> {
+    colab::start_service_with_options(state.inner(), service, model_id, gpu, high_mem).await?;
+    state
+        .services
+        .read()
+        .await
+        .get(&service)
+        .cloned()
+        .ok_or_else(|| format!("Missing runtime state for {service}"))
 }
 
 #[tauri::command]

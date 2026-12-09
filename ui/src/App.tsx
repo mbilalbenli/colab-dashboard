@@ -52,6 +52,7 @@ import {
   removeCustomModel,
   resetTutorials,
   saveConfig,
+  setupPersistentDrive,
   startAddAccount,
   startService,
   stopService,
@@ -61,6 +62,7 @@ import {
   syncTutorialSha,
 } from './api/tauri';
 import { TopBar } from './components/TopBar';
+import { QuickLaunchBar } from './components/QuickLaunchBar';
 import { DriveAuthBanner } from './components/DriveAuthBanner';
 import { OnboardingSetupCard } from './components/OnboardingSetupCard';
 import { ServiceCard } from './components/ServiceCard';
@@ -177,6 +179,10 @@ export const App: React.FC = () => {
   const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [activeTour, setActiveTour] = useState<TourSectionId | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [pendingPrompts, setPendingPrompts] = useState<
+    Partial<Record<ServiceId, { text: string; token: number } | null>>
+  >({});
+  const quickLaunchTokenRef = useRef(0);
   const [setupStatus, setSetupStatus] = useState<ColabSetupStatus | null>(null);
   const [setupChecking, setSetupChecking] = useState(false);
   const [onboardingLocalDismissed, setOnboardingLocalDismissed] = useState(false);
@@ -338,6 +344,12 @@ export const App: React.FC = () => {
                 drive_auth_url: drive.drive_auth_url,
                 drive_error: drive.drive_error,
                 drive_cache_path: drive.drive_cache_path,
+                drive_account_email: drive.drive_account_email ?? prev.drive_account_email ?? null,
+                drive_used_gb: drive.drive_used_gb ?? prev.drive_used_gb ?? null,
+                drive_total_gb: drive.drive_total_gb ?? prev.drive_total_gb ?? null,
+                drive_cache_used_gb: drive.drive_cache_used_gb ?? prev.drive_cache_used_gb ?? null,
+                drive_persistent_configured:
+                  drive.drive_persistent_configured ?? prev.drive_persistent_configured ?? false,
               }
             : prev
         );
@@ -688,6 +700,12 @@ export const App: React.FC = () => {
               drive_auth_url: drive.drive_auth_url,
               drive_error: drive.drive_error,
               drive_cache_path: drive.drive_cache_path,
+              drive_account_email: drive.drive_account_email ?? prev.drive_account_email ?? null,
+              drive_used_gb: drive.drive_used_gb ?? prev.drive_used_gb ?? null,
+              drive_total_gb: drive.drive_total_gb ?? prev.drive_total_gb ?? null,
+              drive_cache_used_gb: drive.drive_cache_used_gb ?? prev.drive_cache_used_gb ?? null,
+              drive_persistent_configured:
+                drive.drive_persistent_configured ?? prev.drive_persistent_configured ?? false,
             }
           : prev
       );
@@ -696,6 +714,57 @@ export const App: React.FC = () => {
       showToast(e instanceof Error ? e.message : String(e));
       throw e;
     }
+  };
+
+  const handleToggleFastMode = async (enabled: boolean): Promise<void> => {
+    if (!state) return;
+    await handleSaveConfig({
+      ...state.config,
+      fast_gpu_fallback: enabled,
+    });
+  };
+
+  const handleSetupPersistentDriveFromBar = async (): Promise<void> => {
+    mutationEpochRef.current += 1;
+    try {
+      const drive = await setupPersistentDrive();
+      mutationEpochRef.current += 1;
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              drive_status: drive.drive_status,
+              drive_auth_url: drive.drive_auth_url,
+              drive_error: drive.drive_error,
+              drive_cache_path: drive.drive_cache_path,
+              drive_account_email: drive.drive_account_email ?? prev.drive_account_email ?? null,
+              drive_used_gb: drive.drive_used_gb ?? prev.drive_used_gb ?? null,
+              drive_total_gb: drive.drive_total_gb ?? prev.drive_total_gb ?? null,
+              drive_cache_used_gb: drive.drive_cache_used_gb ?? prev.drive_cache_used_gb ?? null,
+              drive_persistent_configured:
+                drive.drive_persistent_configured ?? prev.drive_persistent_configured ?? false,
+            }
+          : prev
+      );
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleQuickLaunchSubmit = (service: ServiceId, promptText: string): void => {
+    const token = ++quickLaunchTokenRef.current;
+    setPendingPrompts((prev) => ({
+      ...prev,
+      [service]: { text: promptText, token },
+    }));
+    if (
+      state &&
+      !state.config.auto_wake &&
+      state.services[service]?.status === 'sleeping'
+    ) {
+      void handleStartService(service);
+    }
+    setView(service === 'qwen_vl' ? 'chat' : service === 'flux' ? 'flux' : 'tts');
   };
 
   const handleSwitchAccount = async (accountId: string): Promise<void> => {
@@ -888,6 +957,11 @@ export const App: React.FC = () => {
     drive_auth_url: state.drive_auth_url ?? null,
     drive_error: state.drive_error ?? null,
     drive_cache_path: state.drive_cache_path ?? state.config.drive_cache_path,
+    drive_account_email: state.drive_account_email ?? null,
+    drive_used_gb: state.drive_used_gb ?? null,
+    drive_total_gb: state.drive_total_gb ?? null,
+    drive_cache_used_gb: state.drive_cache_used_gb ?? null,
+    drive_persistent_configured: state.drive_persistent_configured ?? false,
   };
   const accounts = state.accounts ?? [];
   const activeAccountId = state.active_account_id ?? null;
@@ -1062,6 +1136,17 @@ export const App: React.FC = () => {
                 <h2>{t.dashboard.title}</h2>
               </div>
 
+              <QuickLaunchBar
+                t={t}
+                fastMode={state.config.fast_gpu_fallback ?? true}
+                useDriveCache={state.config.use_drive_cache}
+                driveState={driveState}
+                services={state.services}
+                onToggleFastMode={(enabled) => void handleToggleFastMode(enabled)}
+                onSetupDrive={handleSetupPersistentDriveFromBar}
+                onSubmit={handleQuickLaunchSubmit}
+              />
+
               {showOnboarding && (
                 <OnboardingSetupCard
                   setupStatus={setupStatus}
@@ -1142,6 +1227,10 @@ export const App: React.FC = () => {
               selectedModelId={state.config.services.qwen_vl.selected_model_id}
               driveState={driveState}
               onConfirmDriveAuth={handleConfirmDriveAuth}
+              pendingPrompt={pendingPrompts.qwen_vl ?? null}
+              onPendingPromptConsumed={() =>
+                setPendingPrompts((prev) => ({ ...prev, qwen_vl: null }))
+              }
               t={t}
               onStartService={() => void handleStartService('qwen_vl')}
             />
@@ -1157,6 +1246,10 @@ export const App: React.FC = () => {
               selectedModelId={state.config.services.flux.selected_model_id}
               driveState={driveState}
               onConfirmDriveAuth={handleConfirmDriveAuth}
+              pendingPrompt={pendingPrompts.flux ?? null}
+              onPendingPromptConsumed={() =>
+                setPendingPrompts((prev) => ({ ...prev, flux: null }))
+              }
               t={t}
               onStartService={() => void handleStartService('flux')}
             />
@@ -1172,6 +1265,10 @@ export const App: React.FC = () => {
               selectedModelId={state.config.services.tts_tr.selected_model_id}
               driveState={driveState}
               onConfirmDriveAuth={handleConfirmDriveAuth}
+              pendingPrompt={pendingPrompts.tts_tr ?? null}
+              onPendingPromptConsumed={() =>
+                setPendingPrompts((prev) => ({ ...prev, tts_tr: null }))
+              }
               t={t}
               onStartService={() => void handleStartService('tts_tr')}
             />

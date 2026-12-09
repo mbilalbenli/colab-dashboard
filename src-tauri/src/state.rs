@@ -430,6 +430,8 @@ pub struct ServiceRuntimeState {
     pub status: ServiceStatus,
     pub session_name: String,
     pub active_model_id: Option<String>,
+    #[serde(default)]
+    pub fallback_from_model_id: Option<String>,
     pub local_port: u16,
     pub started_at: Option<DateTime<Utc>>,
     pub last_activity_at: Option<DateTime<Utc>>,
@@ -447,6 +449,7 @@ impl ServiceRuntimeState {
             status: ServiceStatus::Sleeping,
             session_name: service.session_name(),
             active_model_id: None,
+            fallback_from_model_id: None,
             local_port,
             started_at: None,
             last_activity_at: None,
@@ -614,6 +617,16 @@ pub struct DashboardState {
     pub drive_error: Option<String>,
     pub drive_cache_path: String,
     #[serde(default)]
+    pub drive_account_email: Option<String>,
+    #[serde(default)]
+    pub drive_used_gb: Option<f64>,
+    #[serde(default)]
+    pub drive_total_gb: Option<f64>,
+    #[serde(default)]
+    pub drive_cache_used_gb: Option<f64>,
+    #[serde(default)]
+    pub drive_persistent_configured: bool,
+    #[serde(default)]
     pub accounts: Vec<ColabAccountSummary>,
     #[serde(default)]
     pub active_account_id: Option<String>,
@@ -634,12 +647,14 @@ pub struct AppState {
     pub chats: Mutex<ChatStore>,
     pub images: Mutex<crate::images::ImageStore>,
     pub tunnels: Mutex<HashMap<ServiceId, ManagedChild>>,
+    pub proxy_tunnels: Mutex<HashMap<ServiceId, tokio::task::JoinHandle<()>>>,
     pub child_pgids: Arc<std::sync::Mutex<HashSet<u32>>>,
     shutdown_cleanup_lock: std::sync::Mutex<()>,
     pub http_servers: Mutex<ManagedHttpServers>,
     pub start_locks: HashMap<ServiceId, Arc<Mutex<()>>>,
     pub assign_lock: Mutex<()>,
     pub service_cancel_tx: HashMap<ServiceId, watch::Sender<u64>>,
+    pub service_status_notify: HashMap<ServiceId, Arc<tokio::sync::Notify>>,
     pub http_client: reqwest::Client,
     pub(crate) app_handle: RwLock<Option<tauri::AppHandle>>,
     log_seq: AtomicU64,
@@ -665,6 +680,7 @@ impl AppState {
         let mut services = HashMap::new();
         let mut start_locks = HashMap::new();
         let mut service_cancel_tx = HashMap::new();
+        let mut service_status_notify = HashMap::new();
         for svc in ServiceId::all() {
             let port = config
                 .services
@@ -675,6 +691,7 @@ impl AppState {
             start_locks.insert(svc, Arc::new(Mutex::new(())));
             let (cancel_tx, _) = watch::channel(0u64);
             service_cancel_tx.insert(svc, cancel_tx);
+            service_status_notify.insert(svc, Arc::new(tokio::sync::Notify::new()));
         }
 
         let today = Utc::now().format("%Y-%m-%d").to_string();
@@ -734,12 +751,14 @@ impl AppState {
             chats: Mutex::new(ChatStore::load()),
             images: Mutex::new(crate::images::ImageStore::load()),
             tunnels: Mutex::new(HashMap::new()),
+            proxy_tunnels: Mutex::new(HashMap::new()),
             child_pgids: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_cleanup_lock: std::sync::Mutex::new(()),
             http_servers: Mutex::new(ManagedHttpServers::default()),
             start_locks,
             assign_lock: Mutex::new(()),
             service_cancel_tx,
+            service_status_notify,
             http_client,
             app_handle: RwLock::new(None),
             log_seq: AtomicU64::new(1),
@@ -830,6 +849,11 @@ impl AppState {
             for (_, mut managed) in tunnels.drain() {
                 let _ = managed.child.try_wait();
                 managed.pid = None;
+            }
+        }
+        if let Ok(mut proxies) = self.proxy_tunnels.try_lock() {
+            for (_, handle) in proxies.drain() {
+                handle.abort();
             }
         }
     }
@@ -946,7 +970,14 @@ impl AppState {
         *guard = Some(handle);
     }
 
+    pub fn notify_service_status_changed(&self, service: ServiceId) {
+        if let Some(n) = self.service_status_notify.get(&service) {
+            n.notify_waiters();
+        }
+    }
+
     pub async fn emit_service_state(&self, service: ServiceId) {
+        self.notify_service_status_changed(service);
         let payload = {
             let services = self.services.read().await;
             services.get(&service).cloned()
@@ -1792,7 +1823,7 @@ impl AppState {
         let config = self.config.read().await.clone();
         let services = self.services.read().await.clone();
         let usage = self.usage.read().await.clone();
-        let drive = self.drive.read().await.clone();
+        let drive = self.get_drive_state().await;
         let catalog = load_merged_catalog(&config.custom_models);
         let api_base_url = format!("http://127.0.0.1:{}/v1", config.api_port);
         let openai_base_url = format!("http://127.0.0.1:{}/openai/v1", config.api_port);
@@ -1811,6 +1842,11 @@ impl AppState {
             drive_auth_url: drive.drive_auth_url,
             drive_error: drive.drive_error,
             drive_cache_path: drive.drive_cache_path,
+            drive_account_email: drive.drive_account_email,
+            drive_used_gb: drive.drive_used_gb,
+            drive_total_gb: drive.drive_total_gb,
+            drive_cache_used_gb: drive.drive_cache_used_gb,
+            drive_persistent_configured: drive.drive_persistent_configured,
             accounts,
             active_account_id,
         }

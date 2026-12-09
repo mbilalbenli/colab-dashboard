@@ -26,7 +26,7 @@ const SSH_NULL_HOSTS: &str = "/dev/null";
 pub const DEFAULT_SSH_LAUNCH_TIMEOUT_SECS: u64 = 120;
 pub const DEFAULT_EXEC_LAUNCH_TIMEOUT_SECS: u64 = 30;
 const MAX_SSH_LAUNCH_ATTEMPTS: usize = 2;
-const MAX_TUNNEL_SPAWN_ATTEMPTS: usize = 3;
+const MAX_TUNNEL_SPAWN_ATTEMPTS: usize = 2;
 
 pub fn ssh_launch_timeout_secs() -> u64 {
     crate::state::parse_positive_u64_env(
@@ -588,13 +588,11 @@ pub fn parse_progress_line(line: &str) -> Option<ParsedProgress> {
     None
 }
 
-#[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct DriveAuthLineParser {
     awaiting_url: bool,
 }
 
-#[cfg(test)]
 fn strip_ansi_csi(input: &str) -> String {
     if !input.contains('\x1b') {
         return input.to_string();
@@ -628,7 +626,6 @@ fn strip_ansi_csi(input: &str) -> String {
     out
 }
 
-#[cfg(test)]
 fn extract_http_url(line: &str) -> Option<String> {
     let idx = line.find("https://").or_else(|| line.find("http://"))?;
     let rest = &line[idx..];
@@ -640,7 +637,6 @@ fn extract_http_url(line: &str) -> Option<String> {
     }
 }
 
-#[cfg(test)]
 impl DriveAuthLineParser {
     pub(crate) fn feed_line(&mut self, line: &str) -> Option<String> {
         let cleaned = strip_ansi_csi(line);
@@ -768,17 +764,25 @@ pub(crate) fn build_drive_cache_env_and_flag(
     drive_verified_mounted: bool,
     drive_cache_path: &str,
 ) -> (Vec<String>, String) {
-    let trimmed = drive_cache_path.trim();
+    let trimmed = drive_cache_path.trim().trim_end_matches('/');
     if !use_drive_cache || !drive_verified_mounted || trimmed.is_empty() {
         return (Vec::new(), String::new());
     }
 
-    let mut envs = vec![format!("HF_HOME={}", shell_escape_single(trimmed))];
+    let hf_dir = format!("{trimmed}/hf");
+    let torch_dir = format!("{trimmed}/torch");
+    let xdg_dir = format!("{trimmed}/xdg");
+    let mut envs = vec![
+        format!("COLAB_DRIVE_CACHE_ROOT={}", shell_escape_single(trimmed)),
+        format!("HF_HOME={}", shell_escape_single(&hf_dir)),
+        format!("TORCH_HOME={}", shell_escape_single(&torch_dir)),
+        format!("XDG_CACHE_HOME={}", shell_escape_single(&xdg_dir)),
+    ];
     if service == ServiceId::TtsTr {
-        let tts_home = format!("{}/tts", trimmed.trim_end_matches('/'));
+        let tts_home = format!("{trimmed}/tts");
         envs.push(format!("TTS_HOME={}", shell_escape_single(&tts_home)));
     }
-    let cache_flag = format!(" --cache-dir {}", shell_escape_single(trimmed));
+    let cache_flag = format!(" --cache-dir {}", shell_escape_single(&hf_dir));
     (envs, cache_flag)
 }
 
@@ -1881,22 +1885,34 @@ fn build_worker_inner_command(
     env_parts: &[String],
     cache_flag: &str,
 ) -> String {
-    // Reuse Google Drive pip wheel cache whenever Drive cache is mounted so packages
-    // are not re-downloaded from PyPI on every cold VM start.
-    let pip_cache_prefix = env_parts
+    // When Google Drive cache is mounted, reuse Drive pip/uv wheelhouse cache and pin
+    // Colab's preinstalled CUDA/PyTorch/numpy base stack in /tmp/colab_constraints.txt
+    // so installs go cleanly to local NVMe in seconds with zero ABI conflicts or FUSE PYTHONPATH slowdowns.
+    let drive_root = env_parts
         .iter()
-        .find_map(|p| p.strip_prefix("HF_HOME="))
-        .map(|raw| {
-            let unquoted = raw.trim_matches('\'');
-            let pip_dir = format!("{}/pip", unquoted.trim_end_matches('/'));
-            format!(
-                "mkdir -p {d} && PIP_CACHE_DIR={d} ",
-                d = shell_escape_single(&pip_dir)
-            )
-        })
-        .unwrap_or_default();
+        .find_map(|p| p.strip_prefix("COLAB_DRIVE_CACHE_ROOT="))
+        .or_else(|| env_parts.iter().find_map(|p| p.strip_prefix("HF_HOME=")))
+        .map(|raw| raw.trim_matches('\'').trim_end_matches('/').to_string());
+
+    let install_cmd = if let Some(root) = drive_root {
+        let pip_dir = format!("{root}/pip");
+        let uv_cache_dir = format!("{root}/uv-cache");
+        let uv_bin = format!("{root}/bin/uv");
+        let wheel_base = format!("{root}/wheelhouse");
+        let constraints_cmd = "pip freeze 2>/dev/null | grep -iE '^(torch|torchaudio|torchvision|nvidia-|triton|numpy)==' > /tmp/colab_constraints.txt || true";
+        format!(
+            "mkdir -p {pip_d} {uv_d} {wheel_b} && {constraints_cmd} && PY_TAG=$(python3 -c 'import sys;print(f\"cp{{sys.version_info.major}}{{sys.version_info.minor}}\")') && WHEEL_DIR={wheel_b}/\"$PY_TAG\" && mkdir -p \"$WHEEL_DIR\" && ( ( [ -x {uv_b} ] && {uv_b} pip install --system --no-break-system-packages -q --cache-dir {uv_d} -c /tmp/colab_constraints.txt --find-links \"$WHEEL_DIR\" {pip_pkgs} ) || ( PIP_CACHE_DIR={pip_d} pip install -q -c /tmp/colab_constraints.txt --find-links \"$WHEEL_DIR\" {pip_pkgs} ) || ( PIP_CACHE_DIR={pip_d} pip install -q {pip_pkgs} ) )",
+            pip_d = shell_escape_single(&pip_dir),
+            uv_d = shell_escape_single(&uv_cache_dir),
+            wheel_b = shell_escape_single(&wheel_base),
+            uv_b = shell_escape_single(&uv_bin),
+        )
+    } else {
+        format!("pip install -q {pip_pkgs}")
+    };
+
     format!(
-        "{REMOTE_FD_CLEANUP}; {pip_cache_prefix}pip install -q {pip_pkgs} && exec env {envs} python3 {remote} --host 127.0.0.1 --port {remote_port} --model {model}{cache_flag}",
+        "{REMOTE_FD_CLEANUP}; {install_cmd} && exec env {envs} python3 {remote} --host 127.0.0.1 --port {remote_port} --model {model}{cache_flag}",
         envs = env_parts.join(" "),
         remote = shell_escape_single(remote_script),
         model = shell_escape_single(hf_repo),
@@ -2218,6 +2234,15 @@ print('__COLAB_EXEC_LAUNCH__' + str(proc.pid))
     )
 }
 
+fn exec_launch_succeeded(stdout: &str, stderr: &str) -> bool {
+    let out_trimmed = stdout.trim();
+    let err_lower = stderr.to_ascii_lowercase();
+    if err_lower.contains("traceback") {
+        return false;
+    }
+    stdout.contains("__COLAB_EXEC_LAUNCH__") || out_trimmed == "ok"
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn launch_remote_worker(
     state: &Arc<AppState>,
@@ -2231,82 +2256,12 @@ async fn launch_remote_worker(
     cache_flag: &str,
     auth: Option<&ColabAccountContext>,
 ) -> Result<(), String> {
-    let remote_cmd = build_remote_launch_command(
-        service,
-        remote_script,
-        remote_port,
-        hf_repo,
-        pip_pkgs,
-        env_parts,
-        cache_flag,
-    );
-    let launch_args = vec![
-        "ssh".to_string(),
-        "-s".to_string(),
-        session_name.to_string(),
-        "--".to_string(),
-        "bash".to_string(),
-        "-lc".to_string(),
-        remote_cmd,
-    ];
-    let ssh_timeout = ssh_launch_timeout_secs();
     let mut cancel_rx = state.subscribe_service_cancel(service);
-    let mut last_ssh_err = String::new();
-
-    for attempt in 1..=MAX_SSH_LAUNCH_ATTEMPTS {
-        match run_colab_streaming(state, service, &launch_args, ssh_timeout).await {
-            Ok(()) => return Ok(()),
-            Err(err) => {
-                if err == "Startup cancelled by user" || is_service_cancelled(state, service).await
-                {
-                    return Err("Startup cancelled by user".to_string());
-                }
-                last_ssh_err = err.clone();
-                if err.contains("timed out after") {
-                    state
-                        .push_log(
-                            Some(service),
-                            LogLevel::Warn,
-                            format!(
-                                "SSH worker launch attempt {attempt}/{MAX_SSH_LAUNCH_ATTEMPTS} timed out ({err}); switching to `colab exec` fallback."
-                            ),
-                        )
-                        .await;
-                    break;
-                }
-                if attempt < MAX_SSH_LAUNCH_ATTEMPTS {
-                    state
-                        .push_log(
-                            Some(service),
-                            LogLevel::Warn,
-                            format!(
-                                "SSH worker launch attempt {attempt}/{MAX_SSH_LAUNCH_ATTEMPTS} failed ({err}); retrying in 2s..."
-                            ),
-                        )
-                        .await;
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-                        _ = wait_for_service_cancel(&mut cancel_rx, state, service) => {
-                            return Err("Startup cancelled by user".to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     if is_service_cancelled(state, service).await {
         return Err("Startup cancelled by user".to_string());
     }
 
-    state
-        .push_log(
-            Some(service),
-            LogLevel::Warn,
-            format!("Falling back to `colab exec` worker launch after SSH failure: {last_ssh_err}"),
-        )
-        .await;
-
+    // 1. Primary path: `colab exec` (zero SSH gateway handshake latency; avoids SSH 403/502 stalls).
     let exec_script = build_remote_exec_launch_script(
         service,
         remote_script,
@@ -2326,28 +2281,105 @@ async fn launch_remote_worker(
     )
     .await;
 
-    match exec_res {
-        Ok((true, _, _)) => Ok(()),
-        Ok((false, stdout, stderr)) => {
+    let last_exec_err = match exec_res {
+        Ok((true, stdout, stderr)) if exec_launch_succeeded(&stdout, &stderr) => {
+            return Ok(());
+        }
+        Ok((true, stdout, stderr)) => {
             let detail = if !stderr.trim().is_empty() {
                 stderr.trim().to_string()
             } else {
                 stdout.trim().to_string()
             };
-            Err(format!(
-                "{last_ssh_err}; colab exec fallback failed: {detail}"
-            ))
+            format!(
+                "`colab exec` exited 0 without launch marker (__COLAB_EXEC_LAUNCH__): {detail}"
+            )
+        }
+        Ok((false, stdout, stderr)) => {
+            if !stderr.trim().is_empty() {
+                stderr.trim().to_string()
+            } else {
+                stdout.trim().to_string()
+            }
         }
         Err(exec_err) => {
             if exec_err == "Startup cancelled by user" {
-                Err(exec_err)
-            } else {
-                Err(format!(
-                    "{last_ssh_err}; colab exec fallback also failed: {exec_err}"
-                ))
+                return Err(exec_err);
+            }
+            exec_err
+        }
+    };
+
+    if is_service_cancelled(state, service).await {
+        return Err("Startup cancelled by user".to_string());
+    }
+
+    state
+        .push_log(
+            Some(service),
+            LogLevel::Warn,
+            format!("`colab exec` worker launch failed ({last_exec_err}); falling back to `colab ssh`..."),
+        )
+        .await;
+
+    // 2. Fallback path: `colab ssh`
+    let remote_cmd = build_remote_launch_command(
+        service,
+        remote_script,
+        remote_port,
+        hf_repo,
+        pip_pkgs,
+        env_parts,
+        cache_flag,
+    );
+    let launch_args = vec![
+        "ssh".to_string(),
+        "-s".to_string(),
+        session_name.to_string(),
+        "--".to_string(),
+        "bash".to_string(),
+        "-lc".to_string(),
+        remote_cmd,
+    ];
+    let ssh_timeout = ssh_launch_timeout_secs();
+    let mut last_ssh_err = String::new();
+
+    for attempt in 1..=MAX_SSH_LAUNCH_ATTEMPTS {
+        match run_colab_streaming(state, service, &launch_args, ssh_timeout).await {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if err == "Startup cancelled by user" || is_service_cancelled(state, service).await
+                {
+                    return Err("Startup cancelled by user".to_string());
+                }
+                last_ssh_err = err.clone();
+                if err.contains("timed out after") {
+                    break;
+                }
+                if attempt < MAX_SSH_LAUNCH_ATTEMPTS {
+                    state
+                        .push_log(
+                            Some(service),
+                            LogLevel::Warn,
+                            format!(
+                                "SSH worker launch fallback attempt {attempt}/{MAX_SSH_LAUNCH_ATTEMPTS} failed ({err}); retrying in 2s..."
+                            ),
+                        )
+                        .await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                        _ = wait_for_service_cancel(&mut cancel_rx, state, service) => {
+                            return Err("Startup cancelled by user".to_string());
+                        }
+                    }
+                }
             }
         }
     }
+
+    Err(format!(
+        "colab exec failed: {last_exec_err}; ssh fallback also failed: {last_ssh_err}"
+    ))
 }
 
 pub fn pip_packages_for_service(service: ServiceId, model_id: &str, hf_repo: &str) -> String {
@@ -2413,12 +2445,14 @@ pub async fn start_service_with_options(
     let desired_gpu = gpu_override.unwrap_or(svc_cfg.gpu);
     let desired_high_mem = high_mem_override.unwrap_or(svc_cfg.high_mem);
 
-    // Fast path if already running with the same model and healthy
+    // Fast path if already running with the same model (or a valid fast-tier fallback) and healthy
     {
         let (is_candidate, local_port) = {
             let rt = state.services.read().await;
             if let Some(s) = rt.get(&service) {
-                let same_model = s.active_model_id.as_deref() == Some(desired_model_id.as_str());
+                let same_model = s.active_model_id.as_deref() == Some(desired_model_id.as_str())
+                    || (model_id_override.is_none()
+                        && s.fallback_from_model_id.as_deref() == Some(desired_model_id.as_str()));
                 (
                     s.status == ServiceStatus::Running && same_model && gpu_override.is_none(),
                     s.local_port,
@@ -2472,11 +2506,13 @@ pub async fn start_service_with_options(
             rt.status = ServiceStatus::Starting;
             rt.local_port = local_port;
             rt.active_model_id = Some(model.id.clone());
+            rt.fallback_from_model_id = None;
             rt.error_message = None;
             rt.tunnel_connected = false;
             rt.resources = None;
         }
     }
+    state.notify_service_status_changed(service);
     state
         .set_boot_stage(
             service,
@@ -2487,6 +2523,8 @@ pub async fn start_service_with_options(
         )
         .await;
 
+    let allow_model_fallback =
+        cfg.fast_gpu_fallback && model_id_override.is_none() && gpu_override.is_none();
     let mut vm_allocated = false;
     let result = start_service_inner(
         state,
@@ -2504,12 +2542,15 @@ pub async fn start_service_with_options(
         cfg.hf_token.as_deref(),
         cfg.use_drive_cache,
         &cfg.drive_cache_path,
+        allow_model_fallback,
+        &catalog,
         &mut vm_allocated,
     )
     .await;
 
     match result {
-        Ok(captured_resources) => {
+        Ok((captured_resources, effective_model_id, fallback_from)) => {
+            let final_model_id = effective_model_id.unwrap_or_else(|| model.id.clone());
             let now = Utc::now();
             let cancelled_at_finish = {
                 let mut services = state.services.write().await;
@@ -2519,6 +2560,8 @@ pub async fn start_service_with_options(
                         true
                     } else {
                         rt.status = ServiceStatus::Running;
+                        rt.active_model_id = Some(final_model_id.clone());
+                        rt.fallback_from_model_id = fallback_from;
                         rt.started_at = Some(now);
                         rt.last_activity_at = Some(now);
                         rt.tunnel_connected = true;
@@ -2553,7 +2596,7 @@ pub async fn start_service_with_options(
                     service,
                     BootStage::Ready,
                     Some(100.0),
-                    Some(model.id.clone()),
+                    Some(final_model_id.clone()),
                     None,
                 )
                 .await;
@@ -2562,8 +2605,7 @@ pub async fn start_service_with_options(
                     Some(service),
                     LogLevel::Info,
                     format!(
-                        "Service {service} is RUNNING on http://127.0.0.1:{local_port} (model: {})",
-                        model.id
+                        "Service {service} is RUNNING on http://127.0.0.1:{local_port} (model: {final_model_id})"
                     ),
                 )
                 .await;
@@ -2572,7 +2614,7 @@ pub async fn start_service_with_options(
                 state,
                 crate::notifications::NotificationEvent::ServiceReady {
                     service,
-                    model_id: model.id.clone(),
+                    model_id: final_model_id,
                 },
             )
             .await;
@@ -2661,9 +2703,17 @@ async fn start_service_inner(
     hf_token: Option<&str>,
     use_drive_cache: bool,
     drive_cache_path: &str,
+    allow_model_fallback: bool,
+    catalog: &[crate::config::ModelEntry],
     vm_allocated: &mut bool,
-) -> Result<Option<VmResources>, String> {
-    let gpu = desired_gpu.as_cli_arg();
+) -> Result<(Option<VmResources>, Option<String>, Option<String>), String> {
+    let mut active_desired_gpu = desired_gpu;
+    let mut active_high_mem = high_mem;
+    let mut active_model_id = model_id.to_string();
+    let mut active_hf_repo = hf_repo.to_string();
+    let mut active_default_lora = default_lora.map(str::to_string);
+    let mut fallback_from_model_id: Option<String> = None;
+    let gpu = active_desired_gpu.as_cli_arg();
     let mut cancel_rx = state.subscribe_service_cancel(service);
     if is_service_cancelled(state, service).await {
         return Err("Startup cancelled by user".to_string());
@@ -2734,7 +2784,7 @@ async fn start_service_inner(
     }
 
     if !reuse_existing {
-        if high_mem && !desired_gpu.supports_high_mem() {
+        if active_high_mem && !active_desired_gpu.supports_high_mem() {
             state
                 .push_log(
                     Some(service),
@@ -2742,13 +2792,6 @@ async fn start_service_inner(
                     format!("Skipping --high-mem for single-shape accelerator {gpu}."),
                 )
                 .await;
-        }
-
-        // Serialize `colab new` across services so parallel Start clicks do not collide on
-        // Google Colab's `/tun/m/assign` quota/rate limits.
-        let _assign_guard = state.assign_lock.lock().await;
-        if is_service_cancelled(state, service).await {
-            return Err("Startup cancelled by user".to_string());
         }
 
         let (eligible, balance_cu) = {
@@ -2761,17 +2804,17 @@ async fn start_service_inner(
                 usage.balance_cu,
             )
         };
-        let provision_plan = build_gpu_provision_plan(
-            desired_gpu,
-            high_mem,
+        let mut provision_plan = build_gpu_provision_plan(
+            active_desired_gpu,
+            active_high_mem,
             min_vram_gb,
             eligible.as_deref(),
             &occupied_gpus,
             retry_gpus,
         );
 
-        if occupied_gpus.contains(&desired_gpu)
-            && provision_plan.first().map(|(g, _)| *g) != Some(desired_gpu)
+        if occupied_gpus.contains(&active_desired_gpu)
+            && provision_plan.first().map(|(g, _)| *g) != Some(active_desired_gpu)
         {
             let next_gpu = provision_plan
                 .first()
@@ -2821,12 +2864,13 @@ async fn start_service_inner(
         let mut tried_labels: Vec<String> = Vec::new();
         let mut skipped_attempts: std::collections::HashSet<(GpuType, bool)> =
             std::collections::HashSet::new();
-        let plan_len = provision_plan.len();
 
         'poll_rounds: for round in 1..=poll_rounds {
+            let plan_len = provision_plan.len();
             let mut attempted_this_round = false;
-            for (attempt_idx, (attempt_gpu, attempt_hm)) in provision_plan.iter().enumerate() {
-                if skipped_attempts.contains(&(*attempt_gpu, *attempt_hm)) {
+            for attempt_idx in 0..plan_len {
+                let (attempt_gpu, attempt_hm) = provision_plan[attempt_idx];
+                if skipped_attempts.contains(&(attempt_gpu, attempt_hm)) {
                     continue;
                 }
                 if is_service_cancelled(state, service).await {
@@ -2834,11 +2878,11 @@ async fn start_service_inner(
                 }
                 attempted_this_round = true;
                 let attempt_name = attempt_gpu.as_cli_arg();
-                let shape_tag = if *attempt_hm { " High-RAM" } else { "" };
+                let shape_tag = if attempt_hm { " High-RAM" } else { "" };
                 if !tried_labels.iter().any(|x| x == attempt_name) {
                     tried_labels.push(attempt_name.to_string());
                 }
-                let stage_msg = if round == 1 && *attempt_gpu == desired_gpu {
+                let stage_msg = if round == 1 && attempt_gpu == active_desired_gpu {
                     format!(
                         "Round 1/{rounds_label}: provisioning {attempt_name}{shape_tag} ({} GB VRAM)...",
                         attempt_gpu.vram_gb()
@@ -2859,25 +2903,40 @@ async fn start_service_inner(
                     )
                     .await;
                 if round > 1
-                    || *attempt_gpu != desired_gpu
-                    || (*attempt_gpu == desired_gpu
+                    || attempt_gpu != active_desired_gpu
+                    || (attempt_gpu == active_desired_gpu
                         && !attempt_hm
-                        && high_mem
-                        && desired_gpu.supports_high_mem())
+                        && active_high_mem
+                        && active_desired_gpu.supports_high_mem())
                 {
                     state
                         .push_log(Some(service), LogLevel::Warn, stage_msg)
                         .await;
                 }
 
-                let new_args = build_colab_new_args(session_name, attempt_name, *attempt_hm);
-                last_attempt_hm = *attempt_hm;
-                match run_colab_streaming(state, service, &new_args, PROVISION_ATTEMPT_TIMEOUT_SECS)
+                let new_args = build_colab_new_args(session_name, attempt_name, attempt_hm);
+                last_attempt_hm = attempt_hm;
+
+                // Acquire assign_lock ONLY for this single `colab new` call (never across cooldown sleeps)
+                // so parallel services like `tts_tr` are never starved during multi-round waits.
+                let attempt_res = {
+                    let _assign_guard = state.assign_lock.lock().await;
+                    if is_service_cancelled(state, service).await {
+                        return Err("Startup cancelled by user".to_string());
+                    }
+                    run_colab_streaming(
+                        state,
+                        service,
+                        &new_args,
+                        PROVISION_ATTEMPT_TIMEOUT_SECS,
+                    )
                     .await
-                {
+                };
+
+                match attempt_res {
                     Ok(()) => {
                         provisioned = true;
-                        if *attempt_gpu != desired_gpu || round > 1 {
+                        if attempt_gpu != active_desired_gpu || round > 1 {
                             state
                                 .push_log(
                                     Some(service),
@@ -2895,8 +2954,6 @@ async fn start_service_inner(
                         if err.contains("cancelled by user") {
                             return Err(err);
                         }
-                        // Like halisaha's acquire-gpu.sh, verify `colab sessions` after a failed/timed-out
-                        // `colab new`: Google Colab occasionally assigns the VM right as the CLI times out.
                         if let Ok(after_sessions) = list_sessions_with_auth_and_pgids(
                             auth.as_ref(),
                             Some(Arc::clone(&state.child_pgids)),
@@ -2917,7 +2974,7 @@ async fn start_service_inner(
                                 break 'poll_rounds;
                             }
                         }
-                        let err_kind = classify_assign_error(&err, *attempt_hm, balance_cu);
+                        let err_kind = classify_assign_error(&err, attempt_hm, balance_cu);
                         last_err = err.clone();
                         let has_more_in_plan = provision_plan
                             .iter()
@@ -2928,13 +2985,13 @@ async fn start_service_inner(
                             AssignErrorKind::AuthExpired => {
                                 return Err(format_colab_provision_error_detailed(
                                     attempt_name,
-                                    *attempt_hm,
+                                    attempt_hm,
                                     &err,
                                     balance_cu,
                                 ));
                             }
                             AssignErrorKind::RejectedShape => {
-                                skipped_attempts.insert((*attempt_gpu, *attempt_hm));
+                                skipped_attempts.insert((attempt_gpu, attempt_hm));
                                 state
                                     .push_log(
                                         Some(service),
@@ -2950,7 +3007,7 @@ async fn start_service_inner(
                                 continue;
                             }
                             AssignErrorKind::RejectedAccelerator => {
-                                skipped_attempts.insert((*attempt_gpu, *attempt_hm));
+                                skipped_attempts.insert((attempt_gpu, attempt_hm));
                                 if has_more_in_plan {
                                     state
                                         .push_log(
@@ -2969,12 +3026,12 @@ async fn start_service_inner(
                                 if balance_cu.is_some_and(|b| b <= 0.0) || !has_more_in_plan {
                                     return Err(format_colab_provision_error_detailed(
                                         attempt_name,
-                                        *attempt_hm,
+                                        attempt_hm,
                                         &err,
                                         balance_cu,
                                     ));
                                 }
-                                skipped_attempts.insert((*attempt_gpu, *attempt_hm));
+                                skipped_attempts.insert((attempt_gpu, attempt_hm));
                                 state
                                     .push_log(
                                         Some(service),
@@ -3000,12 +3057,12 @@ async fn start_service_inner(
                                 if !has_more_in_plan {
                                     return Err(format_colab_provision_error_detailed(
                                         attempt_name,
-                                        *attempt_hm,
+                                        attempt_hm,
                                         &err,
                                         balance_cu,
                                     ));
                                 }
-                                skipped_attempts.insert((*attempt_gpu, *attempt_hm));
+                                skipped_attempts.insert((attempt_gpu, attempt_hm));
                                 state
                                     .push_log(
                                         Some(service),
@@ -3029,6 +3086,58 @@ async fn start_service_inner(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Fast-tier auto-fallback after 2 rounds of 503 on high-VRAM A100/H100 models
+            if !provisioned
+                && round == 2
+                && allow_model_fallback
+                && fallback_from_model_id.is_none()
+            {
+                if let Some(fb_id) =
+                    crate::config::fast_tier_fallback_model_id(service, &active_model_id, catalog)
+                {
+                    if let Some(fb_entry) =
+                        catalog.iter().find(|m| m.id == fb_id && m.service == service)
+                    {
+                        fallback_from_model_id = Some(active_model_id.clone());
+                        active_model_id = fb_entry.id.clone();
+                        active_hf_repo = fb_entry.hf_repo.clone();
+                        active_default_lora = fb_entry.default_lora.clone();
+                        active_desired_gpu = fb_entry.recommended_gpu;
+                        active_high_mem = false;
+                        let fb_vram = fb_entry.vram_gb.max(0.0).ceil() as u32;
+                        provision_plan = build_gpu_provision_plan(
+                            active_desired_gpu,
+                            false,
+                            fb_vram,
+                            eligible.as_deref(),
+                            &occupied_gpus,
+                            &[],
+                        );
+                        skipped_attempts.clear();
+                        tried_labels.clear();
+                        {
+                            let mut svcs = state.services.write().await;
+                            if let Some(rt) = svcs.get_mut(&service) {
+                                rt.active_model_id = Some(active_model_id.clone());
+                                rt.fallback_from_model_id = fallback_from_model_id.clone();
+                            }
+                        }
+                        state.emit_service_state(service).await;
+                        state
+                            .push_log(
+                                Some(service),
+                                LogLevel::Warn,
+                                format!(
+                                    "High-VRAM GPUs unavailable after 2 rounds (HTTP 503); switching to fast L4/T4 model `{}` ({})...",
+                                    fb_entry.name, active_model_id
+                                ),
+                            )
+                            .await;
+                        continue 'poll_rounds;
                     }
                 }
             }
@@ -3187,6 +3296,26 @@ async fn start_service_inner(
     ];
     run_colab_streaming(state, service, &upload_args, 60).await?;
 
+    let local_staging = workers_dir.join("cache_staging.py");
+    if local_staging.is_file() {
+        let staging_args = vec![
+            "upload".to_string(),
+            "-s".to_string(),
+            session_name.to_string(),
+            invoker.format_local_path(&local_staging),
+            "/content/cache_staging.py".to_string(),
+        ];
+        if let Err(e) = run_colab_streaming(state, service, &staging_args, 45).await {
+            state
+                .push_log(
+                    Some(service),
+                    LogLevel::Warn,
+                    format!("Optional cache_staging.py upload skipped: {e}"),
+                )
+                .await;
+        }
+    }
+
     if is_service_cancelled(state, service).await {
         return Err("Startup cancelled by user".to_string());
     }
@@ -3197,16 +3326,16 @@ async fn start_service_inner(
             service,
             BootStage::InstallingDeps,
             None,
-            Some(hf_repo.to_string()),
+            Some(active_hf_repo.clone()),
             None,
         )
         .await;
-    let pip_pkgs = pip_packages_for_service(service, model_id, hf_repo);
+    let pip_pkgs = pip_packages_for_service(service, &active_model_id, &active_hf_repo);
 
     let mut env_parts = vec![
-        format!("MODEL_ID={}", shell_escape_single(model_id)),
-        format!("MODEL_REPO={}", shell_escape_single(hf_repo)),
-        format!("HF_REPO={}", shell_escape_single(hf_repo)),
+        format!("MODEL_ID={}", shell_escape_single(&active_model_id)),
+        format!("MODEL_REPO={}", shell_escape_single(&active_hf_repo)),
+        format!("HF_REPO={}", shell_escape_single(&active_hf_repo)),
         format!("PORT={remote_port}"),
         "HOST='127.0.0.1'".to_string(),
     ];
@@ -3219,7 +3348,7 @@ async fn start_service_inner(
             ));
         }
     }
-    append_default_lora_env(&mut env_parts, default_lora);
+    append_default_lora_env(&mut env_parts, active_default_lora.as_deref());
     let (drive_envs, cache_flag) = build_drive_cache_env_and_flag(
         service,
         use_drive_cache,
@@ -3234,7 +3363,7 @@ async fn start_service_inner(
         session_name,
         &remote_script,
         remote_port,
-        hf_repo,
+        &active_hf_repo,
         &pip_pkgs,
         &env_parts,
         &cache_flag,
@@ -3246,7 +3375,7 @@ async fn start_service_inner(
         return Err("Startup cancelled by user".to_string());
     }
 
-    // 5. Open local SSH port-forward tunnel using `colab ssh --proxy-mode`
+    // 5. Open local SSH port-forward tunnel (falling back to HTTPS runtime proxy if SSH gateway rejects)
     state
         .set_boot_stage(
             service,
@@ -3257,6 +3386,7 @@ async fn start_service_inner(
         )
         .await;
     let mut tunnel_attempts: usize = 1;
+    let mut using_http_proxy = false;
     let mut ssh_stderr_tail = spawn_tunnel(
         state,
         service,
@@ -3277,7 +3407,7 @@ async fn start_service_inner(
             service,
             BootStage::HealthCheck,
             None,
-            Some(format!("Waiting for {hf_repo}")),
+            Some(format!("Waiting for {active_hf_repo}")),
             None,
         )
         .await;
@@ -3298,13 +3428,15 @@ async fn start_service_inner(
             return Err("Startup cancelled by user".to_string());
         }
 
-        // Verify tunnel process hasn't died
-        let exited_status = {
+        // Verify tunnel process hasn't died (when using SSH tunnel)
+        let exited_status = if !using_http_proxy {
             let mut tunnels = state.tunnels.lock().await;
             match tunnels.get_mut(&service) {
                 Some(managed) => managed.try_wait().ok().flatten(),
                 None => None,
             }
+        } else {
+            None
         };
         if let Some(exit_status) = exited_status {
             let tail = ssh_stderr_tail.lock().await.join(" | ");
@@ -3336,6 +3468,43 @@ async fn start_service_inner(
                 .await?;
                 continue;
             }
+            if !seen_health_endpoint && !using_http_proxy {
+                match spawn_http_proxy_tunnel_fallback(
+                    state,
+                    service,
+                    session_name,
+                    local_port,
+                    remote_port,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        using_http_proxy = true;
+                        state
+                            .push_log(
+                                Some(service),
+                                LogLevel::Warn,
+                                format!(
+                                    "SSH tunnel failed ({tail}); switched to Colab HTTPS runtime proxy on 127.0.0.1:{local_port}."
+                                ),
+                            )
+                            .await;
+                        continue;
+                    }
+                    Err(proxy_err) => {
+                        let msg = if tail.is_empty() {
+                            format!(
+                                "SSH tunnel exited with status {exit_status}; HTTPS proxy fallback failed: {proxy_err}"
+                            )
+                        } else {
+                            format!(
+                                "SSH tunnel exited with status {exit_status}: {tail}; HTTPS proxy fallback failed: {proxy_err}"
+                            )
+                        };
+                        return Err(msg);
+                    }
+                }
+            }
             let msg = if tail.is_empty() {
                 format!("SSH tunnel exited prematurely with status {exit_status}")
             } else {
@@ -3357,7 +3526,11 @@ async fn start_service_inner(
                 if let Ok(health) = serde_json::from_str::<WorkerHealthResponse>(&body_text) {
                     match evaluate_worker_health(&health) {
                         WorkerHealthEval::Ready => {
-                            return Ok(extract_vm_resources_from_health(&health));
+                            return Ok((
+                                extract_vm_resources_from_health(&health),
+                                Some(active_model_id),
+                                fallback_from_model_id,
+                            ));
                         }
                         WorkerHealthEval::Error(err_msg) => {
                             return Err(format!("Remote worker `{service}` failed: {err_msg}"));
@@ -3393,7 +3566,7 @@ async fn start_service_inner(
                     }
                 } else {
                     // Legacy worker returning HTTP 200 without JSON fields
-                    return Ok(None);
+                    return Ok((None, Some(active_model_id), fallback_from_model_id));
                 }
             }
             _ => {
@@ -3481,7 +3654,6 @@ async fn start_service_inner(
     }
 }
 
-#[cfg(test)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DriveMountTimeouts {
     pub pre_auth: Duration,
@@ -3489,7 +3661,6 @@ pub(crate) struct DriveMountTimeouts {
     pub post_auth: Duration,
 }
 
-#[cfg(test)]
 impl Default for DriveMountTimeouts {
     fn default() -> Self {
         Self {
@@ -3500,7 +3671,6 @@ impl Default for DriveMountTimeouts {
     }
 }
 
-#[cfg(test)]
 async fn collect_stream_tail(
     stderr_tail: &Arc<Mutex<Vec<String>>>,
     stdout_tail: &Arc<Mutex<Vec<String>>>,
@@ -3629,7 +3799,6 @@ pub(crate) async fn run_drivemount_with_cmd(
     .await
 }
 
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn run_drivemount_with_cmd_with_cancel(
     state: &Arc<AppState>,
@@ -4156,21 +4325,6 @@ async fn try_mount_drive_via_rclone(
         .await;
 
     let remote_conf = "/root/.config/rclone/colabdash.conf";
-    let (mkdir_ok, _, mkdir_err) = run_colab_capture_with_auth_and_pgids(
-        &[
-            "exec",
-            "-s",
-            session_name,
-            "--timeout",
-            "15",
-        ],
-        20,
-        auth,
-        Some(Arc::clone(&state.child_pgids)),
-    )
-    .await
-    .unwrap_or((true, String::new(), String::new()));
-    let _ = (mkdir_ok, mkdir_err);
 
     // Ensure /root/.config/rclone exists before upload
     let prep_script = "import os\nos.makedirs('/root/.config/rclone', mode=0o700, exist_ok=True)\nos.makedirs('/content/drive/MyDrive', exist_ok=True)\n";
@@ -4214,14 +4368,14 @@ async fn try_mount_drive_via_rclone(
         "import os, shutil, subprocess, time\n\
          os.chmod('{remote_conf}', 0o600)\n\
          if not shutil.which('rclone'):\n\
-         \tsubprocess.run(['bash', '-c', 'curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1'], check=False, timeout=45)\n\
+         \tsubprocess.run(['bash', '-c', 'curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1'], check=False, timeout=90)\n\
          if not shutil.which('rclone'):\n\
          \traise RuntimeError('rclone installation failed on Colab VM')\n\
          if not (shutil.which('fusermount3') or shutil.which('fusermount')):\n\
-         \tsubprocess.run(['bash', '-c', 'apt-get -qq update && apt-get -qq install -y fuse3 >/dev/null 2>&1'], check=False, timeout=45)\n\
+         \tsubprocess.run(['bash', '-c', 'apt-get -qq update && apt-get -qq install -y fuse3 >/dev/null 2>&1'], check=False, timeout=90)\n\
          os.makedirs('/content/drive/MyDrive', exist_ok=True)\n\
          if not os.path.ismount('/content/drive/MyDrive'):\n\
-         \tproc = subprocess.run(['rclone', 'mount', 'gdrive:', '/content/drive/MyDrive', '--config', '{remote_conf}', '--daemon', '--vfs-cache-mode', 'writes', '--vfs-cache-max-age', '1h'], capture_output=True, text=True, timeout=25)\n\
+         \tproc = subprocess.run(['rclone', 'mount', 'gdrive:', '/content/drive/MyDrive', '--config', '{remote_conf}', '--daemon', '--links', '--dir-cache-time', '5m', '--vfs-cache-mode', 'writes', '--vfs-cache-max-age', '15m'], capture_output=True, text=True, timeout=30)\n\
          \tif proc.returncode != 0:\n\
          \t\traise RuntimeError((proc.stderr or proc.stdout or 'rclone mount failed').strip())\n\
          \tfor _ in range(24):\n\
@@ -4235,9 +4389,9 @@ async fn try_mount_drive_via_rclone(
         _ => None,
     };
     let (m_ok, m_out, m_err) = run_colab_capture_inner_with_auth_and_pgids(
-        &["exec", "-s", session_name, "--timeout", "60"],
+        &["exec", "-s", session_name, "--timeout", "120"],
         Some(mount_script.as_bytes()),
-        70,
+        135,
         cancel_ctx,
         auth,
         Some(Arc::clone(&state.child_pgids)),
@@ -4361,58 +4515,41 @@ async fn mount_and_verify_drive_with_cancel(
         return Err(msg);
     };
 
-    // Permanent rclone is the sole Google Drive mount method in production (zero per-VM prompts).
+    // Use permanent rclone when authorized; otherwise fall back cleanly to `colab drivemount`
+    // so users who haven't set up rclone yet can still mount Drive via browser consent.
     if !state.active_rclone_config_path().await.is_file() {
-        #[cfg(test)]
-        {
-            state
-                .push_log(
-                    service,
-                    LogLevel::Info,
-                    format!("$ colab drivemount -s {session_name}"),
-                )
-                .await;
-            let mut cmd = invoker.build_command();
-            invoker.apply_auth_to_command(&mut cmd, auth.as_ref());
-            cmd.args(["drivemount", "-s", session_name]);
-            let outcome = run_drivemount_with_cmd_with_cancel(
-                state,
+        state
+            .push_log(
                 service,
-                cmd,
-                drive_cache_path,
-                &mut on_initial_outcome,
-                DriveMountTimeouts::default(),
-                cancel_rx.clone(),
-                started_active,
+                LogLevel::Info,
+                format!("$ colab drivemount -s {session_name}"),
             )
             .await;
-            return finalize_drive_mount_outcome(
-                state,
-                service,
-                session_name,
-                drive_cache_path,
-                outcome,
-                on_initial_outcome.take(),
-                cancel_rx,
-                started_active,
-            )
-            .await;
-        }
-        #[cfg(not(test))]
-        {
-            let msg = "Google Drive (rclone) is not authorized yet. Click 'Set up Permanent Auth (rclone)' in Settings once.".to_string();
-            return finalize_drive_mount_outcome(
-                state,
-                service,
-                session_name,
-                drive_cache_path,
-                Err(msg),
-                on_initial_outcome.take(),
-                cancel_rx,
-                started_active,
-            )
-            .await;
-        }
+        let mut cmd = invoker.build_command();
+        invoker.apply_auth_to_command(&mut cmd, auth.as_ref());
+        cmd.args(["drivemount", "-s", session_name]);
+        let outcome = run_drivemount_with_cmd_with_cancel(
+            state,
+            service,
+            cmd,
+            drive_cache_path,
+            &mut on_initial_outcome,
+            DriveMountTimeouts::default(),
+            cancel_rx.clone(),
+            started_active,
+        )
+        .await;
+        return finalize_drive_mount_outcome(
+            state,
+            service,
+            session_name,
+            drive_cache_path,
+            outcome,
+            on_initial_outcome.take(),
+            cancel_rx,
+            started_active,
+        )
+        .await;
     }
 
     let outcome = match try_mount_drive_via_rclone(
@@ -4892,6 +5029,153 @@ async fn spawn_tunnel(
     Ok(stderr_tail)
 }
 
+async fn load_session_proxy_info(
+    state: &Arc<AppState>,
+    session_name: &str,
+) -> Result<(String, String), String> {
+    let auth = state.active_account_context().await;
+    let sessions_path = auth
+        .as_ref()
+        .map(|a| a.sessions_path.clone())
+        .unwrap_or_else(|| {
+            dirs::config_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("colab-cli")
+                .join("sessions.json")
+        });
+    let raw = tokio::fs::read_to_string(&sessions_path)
+        .await
+        .map_err(|e| format!("Failed reading {}: {e}", sessions_path.display()))?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid sessions JSON: {e}"))?;
+    let entry = parsed
+        .as_object()
+        .and_then(|m| m.get(session_name))
+        .or_else(|| {
+            parsed.as_array().and_then(|arr| {
+                arr.iter()
+                    .find(|v| v.get("name").and_then(|n| n.as_str()) == Some(session_name))
+            })
+        })
+        .ok_or_else(|| format!("Session `{session_name}` missing from sessions store"))?;
+    let url = entry
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Session runtime proxy URL is empty".to_string())?;
+    let token = entry
+        .get("token")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Session runtime proxy token is empty".to_string())?;
+    Ok((url, token))
+}
+
+async fn spawn_http_proxy_tunnel_fallback(
+    state: &Arc<AppState>,
+    service: ServiceId,
+    session_name: &str,
+    local_port: u16,
+    remote_port: u16,
+) -> Result<(), String> {
+    kill_tunnel(state, service).await;
+    let (runtime_url, runtime_token) = load_session_proxy_info(state, session_name).await?;
+    let upstream_base = format!("{runtime_url}/proxy/{remote_port}");
+    let probe_url = format!("{upstream_base}/health");
+    let probe = state
+        .http_client
+        .get(&probe_url)
+        .header("X-Colab-Runtime-Proxy-Token", &runtime_token)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| format!("Colab runtime proxy unreachable: {e}"))?;
+    if probe.status() == reqwest::StatusCode::UNAUTHORIZED
+        || probe.status() == reqwest::StatusCode::FORBIDDEN
+        || probe.status() == reqwest::StatusCode::NOT_FOUND
+    {
+        return Err(format!(
+            "Colab runtime HTTP proxy returned HTTP {}",
+            probe.status()
+        ));
+    }
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", local_port))
+        .await
+        .map_err(|e| format!("Failed binding local proxy port 127.0.0.1:{local_port}: {e}"))?;
+    let client = state.http_client.clone();
+    let app = axum::Router::new().fallback(axum::routing::any(
+        move |req: axum::extract::Request| {
+            let client = client.clone();
+            let base = upstream_base.clone();
+            let token = runtime_token.clone();
+            async move {
+                use axum::response::IntoResponse;
+                use futures_util::StreamExt;
+                let method = req.method().clone();
+                let path_q = req
+                    .uri()
+                    .path_and_query()
+                    .map(|p| p.as_str())
+                    .unwrap_or("/");
+                let target = format!("{base}{path_q}");
+                let mut builder = client
+                    .request(method, &target)
+                    .header("X-Colab-Runtime-Proxy-Token", &token);
+                for (name, val) in req.headers() {
+                    if name == axum::http::header::HOST
+                        || name == axum::http::header::CONNECTION
+                        || name == axum::http::header::CONTENT_LENGTH
+                    {
+                        continue;
+                    }
+                    builder = builder.header(name, val);
+                }
+                let body_bytes = match axum::body::to_bytes(req.into_body(), 128 * 1024 * 1024).await
+                {
+                    Ok(b) => b,
+                    Err(e) => {
+                        return (axum::http::StatusCode::BAD_REQUEST, e.to_string())
+                            .into_response()
+                    }
+                };
+                if !body_bytes.is_empty() {
+                    builder = builder.body(body_bytes);
+                }
+                match builder.send().await {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        let mut out_headers = axum::http::HeaderMap::new();
+                        for (k, v) in resp.headers() {
+                            if k != axum::http::header::TRANSFER_ENCODING {
+                                out_headers.insert(k.clone(), v.clone());
+                            }
+                        }
+                        let stream = resp
+                            .bytes_stream()
+                            .map(|res| res.map_err(std::io::Error::other));
+                        (status, out_headers, axum::body::Body::from_stream(stream))
+                            .into_response()
+                    }
+                    Err(e) => (
+                        axum::http::StatusCode::BAD_GATEWAY,
+                        format!("Upstream proxy error: {e}"),
+                    )
+                        .into_response(),
+                }
+            }
+        },
+    ));
+
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    state.proxy_tunnels.lock().await.insert(service, handle);
+    Ok(())
+}
+
 pub(crate) async fn kill_tunnel(state: &Arc<AppState>, service: ServiceId) {
     let removed = {
         let mut tunnels = state.tunnels.lock().await;
@@ -4899,6 +5183,13 @@ pub(crate) async fn kill_tunnel(state: &Arc<AppState>, service: ServiceId) {
     };
     if let Some(mut managed) = removed {
         managed.kill_group().await;
+    }
+    let removed_proxy = {
+        let mut proxies = state.proxy_tunnels.lock().await;
+        proxies.remove(&service)
+    };
+    if let Some(handle) = removed_proxy {
+        handle.abort();
     }
 }
 
@@ -4992,6 +5283,7 @@ pub async fn ensure_tunnel_healthy(
         {
             if sessions.iter().any(|s| s.name == session_name) {
                 let remote_port = service.remote_port();
+                let mut ssh_reconnected = false;
                 if spawn_tunnel(state, service, &invoker, &session_name, local_port, remote_port)
                     .await
                     .is_ok()
@@ -5016,51 +5308,73 @@ pub async fn ensure_tunnel_healthy(
                             .await
                         {
                             if resp.status().is_success() {
-                                let body = resp.text().await.unwrap_or_default();
-                                if let Ok(health) =
-                                    serde_json::from_str::<WorkerHealthResponse>(&body)
-                                {
-                                    match evaluate_worker_health(&health) {
-                                        WorkerHealthEval::Ready => {
-                                            let resources =
-                                                extract_vm_resources_from_health(&health);
-                                            {
-                                                let mut services = state.services.write().await;
-                                                if let Some(rt) = services.get_mut(&service) {
-                                                    rt.status = ServiceStatus::Running;
-                                                    rt.tunnel_connected = true;
-                                                    rt.error_message = None;
-                                                    if resources.is_some() {
-                                                        rt.resources = resources;
-                                                    }
-                                                }
-                                            }
-                                            state.emit_service_state(service).await;
-                                            return Ok(local_port);
-                                        }
-                                        WorkerHealthEval::Loading { .. } => {
-                                            return Err(
-                                                "MODEL_LOADING: Model still loading...".to_string(),
-                                            );
-                                        }
-                                        WorkerHealthEval::Error(err_msg) => {
-                                            {
-                                                let mut services = state.services.write().await;
-                                                if let Some(rt) = services.get_mut(&service) {
-                                                    rt.status = ServiceStatus::Error;
-                                                    rt.tunnel_connected = false;
-                                                    rt.error_message = Some(err_msg.clone());
-                                                    rt.resources = None;
-                                                }
-                                            }
-                                            state.emit_service_state(service).await;
-                                            return Err(err_msg);
-                                        }
-                                    }
-                                }
-                                return Ok(local_port);
+                                ssh_reconnected = true;
+                                break;
                             }
                         }
+                    }
+                }
+                if !ssh_reconnected {
+                    let _ = spawn_http_proxy_tunnel_fallback(
+                        state,
+                        service,
+                        &session_name,
+                        local_port,
+                        remote_port,
+                    )
+                    .await;
+                }
+                if let Ok(resp) = state
+                    .http_client
+                    .get(&health_url)
+                    .timeout(Duration::from_secs(2))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        let body = resp.text().await.unwrap_or_default();
+                        if let Ok(health) =
+                            serde_json::from_str::<WorkerHealthResponse>(&body)
+                        {
+                            match evaluate_worker_health(&health) {
+                                WorkerHealthEval::Ready => {
+                                    let resources =
+                                        extract_vm_resources_from_health(&health);
+                                    {
+                                        let mut services = state.services.write().await;
+                                        if let Some(rt) = services.get_mut(&service) {
+                                            rt.status = ServiceStatus::Running;
+                                            rt.tunnel_connected = true;
+                                            rt.error_message = None;
+                                            if resources.is_some() {
+                                                rt.resources = resources;
+                                            }
+                                        }
+                                    }
+                                    state.emit_service_state(service).await;
+                                    return Ok(local_port);
+                                }
+                                WorkerHealthEval::Loading { .. } => {
+                                    return Err(
+                                        "MODEL_LOADING: Model still loading...".to_string(),
+                                    );
+                                }
+                                WorkerHealthEval::Error(err_msg) => {
+                                    {
+                                        let mut services = state.services.write().await;
+                                        if let Some(rt) = services.get_mut(&service) {
+                                            rt.status = ServiceStatus::Error;
+                                            rt.tunnel_connected = false;
+                                            rt.error_message = Some(err_msg.clone());
+                                            rt.resources = None;
+                                        }
+                                    }
+                                    state.emit_service_state(service).await;
+                                    return Err(err_msg);
+                                }
+                            }
+                        }
+                        return Ok(local_port);
                     }
                 }
             }
@@ -5199,6 +5513,7 @@ async fn stop_service_inner(
         let mut services = state.services.write().await;
         if let Some(rt) = services.get_mut(&service) {
             rt.status = ServiceStatus::Sleeping;
+            rt.fallback_from_model_id = None;
             rt.started_at = None;
             rt.tunnel_connected = false;
             rt.error_message = None;
@@ -5655,7 +5970,7 @@ colabdash-qwen_vl A100 Running
         assert!(envs_disabled.is_empty());
         assert!(flag_disabled.is_empty());
 
-        // Enabled AND verified mounted -> exports HF_HOME, TTS_HOME (for TtsTr), and --cache-dir
+        // Enabled AND verified mounted -> exports COLAB_DRIVE_CACHE_ROOT, HF_HOME, TORCH_HOME, XDG_CACHE_HOME, TTS_HOME (for TtsTr), and --cache-dir
         let (envs_tts, flag_tts) = build_drive_cache_env_and_flag(
             ServiceId::TtsTr,
             true,
@@ -5665,13 +5980,16 @@ colabdash-qwen_vl A100 Running
         assert_eq!(
             envs_tts,
             vec![
-                "HF_HOME='/content/drive/MyDrive/colab-dashboard-cache'",
+                "COLAB_DRIVE_CACHE_ROOT='/content/drive/MyDrive/colab-dashboard-cache'",
+                "HF_HOME='/content/drive/MyDrive/colab-dashboard-cache/hf'",
+                "TORCH_HOME='/content/drive/MyDrive/colab-dashboard-cache/torch'",
+                "XDG_CACHE_HOME='/content/drive/MyDrive/colab-dashboard-cache/xdg'",
                 "TTS_HOME='/content/drive/MyDrive/colab-dashboard-cache/tts'",
             ]
         );
         assert_eq!(
             flag_tts,
-            " --cache-dir '/content/drive/MyDrive/colab-dashboard-cache'"
+            " --cache-dir '/content/drive/MyDrive/colab-dashboard-cache/hf'"
         );
 
         let (envs_qwen, flag_qwen) = build_drive_cache_env_and_flag(
@@ -5682,11 +6000,16 @@ colabdash-qwen_vl A100 Running
         );
         assert_eq!(
             envs_qwen,
-            vec!["HF_HOME='/content/drive/MyDrive/colab-dashboard-cache'"]
+            vec![
+                "COLAB_DRIVE_CACHE_ROOT='/content/drive/MyDrive/colab-dashboard-cache'",
+                "HF_HOME='/content/drive/MyDrive/colab-dashboard-cache/hf'",
+                "TORCH_HOME='/content/drive/MyDrive/colab-dashboard-cache/torch'",
+                "XDG_CACHE_HOME='/content/drive/MyDrive/colab-dashboard-cache/xdg'",
+            ]
         );
         assert_eq!(
             flag_qwen,
-            " --cache-dir '/content/drive/MyDrive/colab-dashboard-cache'"
+            " --cache-dir '/content/drive/MyDrive/colab-dashboard-cache/hf'"
         );
     }
 
@@ -7036,10 +7359,14 @@ sys.exit(0)
         let count_file = temp_dir.join("attempts.txt");
         let count_file_str = count_file.display().to_string();
 
+        // Force `colab exec` to fail so the SSH fallback retry path is exercised deterministically.
         let mock_colab = format!(
             r#"#!/usr/bin/env python3
 import sys
 cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "exec":
+    print("exec disabled for ssh fallback test", file=sys.stderr)
+    sys.exit(1)
 if cmd != "ssh":
     sys.exit(0)
 cf = {count_file_repr}
@@ -7074,7 +7401,7 @@ sys.exit(0)
             None,
         )
         .await
-        .expect("second ssh attempt should recover");
+        .expect("second ssh fallback attempt should recover");
 
         let recorded = std::fs::read_to_string(&count_file).unwrap();
         assert_eq!(recorded.lines().collect::<Vec<_>>(), vec!["ssh", "ssh"]);
@@ -7119,8 +7446,7 @@ if cmd == "exec":
     if os.path.exists(exec_fail_flag):
         print("exec failed", file=sys.stderr)
         sys.exit(1)
-    # Deliberately print generic "ok" (without __COLAB_EXEC_LAUNCH__) like e2e/shims/colab
-    print("ok")
+    print("__COLAB_EXEC_LAUNCH__4242")
     sys.exit(0)
 sys.exit(0)
 "#,
@@ -7140,7 +7466,7 @@ sys.exit(0)
             svcs.get_mut(&ServiceId::QwenVl).unwrap().status = ServiceStatus::Starting;
         }
 
-        // Case 1: SSH times out (1s) -> immediately falls back to colab exec and recovers
+        // Case 1: Primary `colab exec` succeeds immediately without touching SSH
         let t0 = std::time::Instant::now();
         launch_remote_worker(
             &state,
@@ -7155,34 +7481,16 @@ sys.exit(0)
             None,
         )
         .await
-        .expect("colab exec fallback should recover after ssh timeout");
-        assert!(
-            t0.elapsed() < Duration::from_secs(5),
-            "should break immediately to exec after 1s timeout without double-waiting, took {:?}",
-            t0.elapsed()
-        );
+        .expect("primary colab exec should succeed directly");
+        assert!(t0.elapsed() < Duration::from_secs(3));
 
         let calls = std::fs::read_to_string(&calls_file).unwrap();
-        assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["ssh", "exec"]);
+        assert_eq!(calls.lines().collect::<Vec<_>>(), vec!["exec"]);
         let captured_exec = std::fs::read_to_string(&exec_script_file).unwrap();
         assert!(captured_exec.contains("start_new_session=True"));
         assert!(captured_exec.contains("qwen_vl_server.py"));
 
-        // Verify the timed-out ssh child's `sleep 15` descendant was killed by kill_child_group
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let leaked_pid: i32 = std::fs::read_to_string(&sleep_pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let still_alive = std::process::Command::new("kill")
-            .args(["-0", &leaked_pid.to_string()])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        assert!(!still_alive, "timed-out ssh sleep child {leaked_pid} leaked!");
-
-        // Case 2: Both SSH timeout and exec fail -> bounded error naming both
+        // Case 2: Both exec fail and SSH timeout -> bounded error naming both & kills ssh descendant
         std::fs::write(&exec_fail_flag, "1").unwrap();
         let _ = std::fs::write(&calls_file, "");
         let t1 = std::time::Instant::now();
@@ -7201,11 +7509,27 @@ sys.exit(0)
         .await
         .expect_err("double failure should return error");
         assert!(t1.elapsed() < Duration::from_secs(5));
+        assert!(err.contains("colab exec failed: exec failed"), "unexpected err: {err}");
         assert!(err.contains("timed out after 1s"), "unexpected err: {err}");
-        assert!(
-            err.contains("colab exec fallback failed: exec failed"),
-            "unexpected err: {err}"
-        );
+
+        // Verify the timed-out ssh child's `sleep 15` descendant was killed by kill_child_group
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let leaked_pid: i32 = std::fs::read_to_string(&sleep_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let still_alive = std::process::Command::new("kill")
+            .args(["-0", &leaked_pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!still_alive, "timed-out ssh sleep child {leaked_pid} leaked!");
+
+        assert!(!exec_launch_succeeded("", ""));
+        assert!(!exec_launch_succeeded("ok", "Traceback (most recent call last):"));
+        assert!(exec_launch_succeeded("__COLAB_EXEC_LAUNCH__99\n", ""));
+        assert!(exec_launch_succeeded("ok\n", ""));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

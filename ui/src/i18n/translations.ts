@@ -449,6 +449,30 @@ export interface Translations {
     installModeLabel: string;
     topbarPillTitle: string;
   };
+  quickLaunch: {
+    title: string;
+    tabs: {
+      flux: string;
+      qwen_vl: string;
+      tts_tr: string;
+    };
+    placeholders: {
+      flux: string;
+      qwen_vl: string;
+      tts_tr: string;
+    };
+    submitLabels: {
+      flux: string;
+      qwen_vl: string;
+      tts_tr: string;
+    };
+    fastModeLabel: string;
+    fastModeHint: string;
+    driveReadyPill: string;
+    driveSetupPill: string;
+    driveConfiguringPill: string;
+    fallbackActiveNotice: string;
+  };
 }
 
 export const translations: Record<Language, Translations> = {
@@ -948,6 +972,30 @@ export const translations: Record<Language, Translations> = {
       installModeLabel: 'Kurulum Tipi',
       topbarPillTitle: 'Yeni sürüm mevcut — güncellemek için tıklayın',
     },
+    quickLaunch: {
+      title: 'Tek Tıkla Başlat & Çalıştır',
+      tabs: {
+        flux: 'Görsel Üret',
+        qwen_vl: 'Sohbet Et',
+        tts_tr: 'Türkçe TTS',
+      },
+      placeholders: {
+        flux: 'Bir görsel tarifi yazın (örn. sinematik İstanbul akşamı)...',
+        qwen_vl: 'Bir soru yazın veya sohbet başlatın...',
+        tts_tr: 'Seslendirilecek Türkçe metni yazın...',
+      },
+      submitLabels: {
+        flux: 'Üret',
+        qwen_vl: 'Gönder',
+        tts_tr: 'Seslendir',
+      },
+      fastModeLabel: 'Hızlı Mod (L4/T4)',
+      fastModeHint: 'A100 kota/yoğunlukta otomatik olarak L4/T4 uyumlu modele geçer',
+      driveReadyPill: 'Drive Hazır',
+      driveSetupPill: 'Kalıcı Drive Bağla',
+      driveConfiguringPill: 'Bağlanıyor...',
+      fallbackActiveNotice: 'Hızlı mod aktif — asıl model: {model}',
+    },
   },
   en: {
     appName: 'Colab GPU',
@@ -1444,6 +1492,30 @@ export const translations: Record<Language, Translations> = {
       lastChecked: 'Last checked',
       installModeLabel: 'Install Mode',
       topbarPillTitle: 'New update available — click to update',
+    },
+    quickLaunch: {
+      title: '1-Click Launch & Run',
+      tabs: {
+        flux: 'Image Gen',
+        qwen_vl: 'Chat',
+        tts_tr: 'Turkish TTS',
+      },
+      placeholders: {
+        flux: 'Describe an image to generate...',
+        qwen_vl: 'Ask a question or start chatting...',
+        tts_tr: 'Enter Turkish text to synthesize...',
+      },
+      submitLabels: {
+        flux: 'Generate',
+        qwen_vl: 'Send',
+        tts_tr: 'Speak',
+      },
+      fastModeLabel: 'Fast Mode (L4/T4)',
+      fastModeHint: 'Automatically falls back to an L4/T4-ready model on A100 503',
+      driveReadyPill: 'Drive Ready',
+      driveSetupPill: 'Connect Permanent Drive',
+      driveConfiguringPill: 'Connecting...',
+      fallbackActiveNotice: 'Fast fallback active (primary: {model})',
     },
   },
 };

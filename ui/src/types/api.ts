@@ -97,6 +97,7 @@ export interface AppConfig {
   auto_check_updates?: boolean;
   provision_retry_rounds?: number;
   provision_retry_cooldown_secs?: number;
+  fast_gpu_fallback?: boolean;
   hf_token: string | null;
   use_drive_cache: boolean;
   drive_cache_path: string;
@@ -135,6 +136,7 @@ export interface ServiceRuntimeState {
   status: ServiceStatus;
   session_name: string;
   active_model_id: string | null;
+  fallback_from_model_id?: string | null;
   local_port: number;
   started_at: string | null;
   last_activity_at: string | null;
@@ -303,6 +305,11 @@ export interface DashboardState {
   drive_auth_url: string | null;
   drive_error: string | null;
   drive_cache_path: string;
+  drive_account_email?: string | null;
+  drive_used_gb?: number | null;
+  drive_total_gb?: number | null;
+  drive_cache_used_gb?: number | null;
+  drive_persistent_configured?: boolean;
   accounts: ColabAccountSummary[];
   active_account_id: string | null;
 }

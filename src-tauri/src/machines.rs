@@ -629,12 +629,12 @@ pub(crate) fn parse_probe_output(stdout: &str, now: DateTime<Utc>) -> HashMap<St
     out
 }
 
-/// Endpoints the load probe may touch: only machines this app started. CLI sessions and external
-/// assignments belong to other tools or projects and are never sampled.
+/// Endpoints the load probe may touch: every assigned machine with a valid endpoint.
+/// Probing only calls the runtime proxy's read-only `GET /api/colab/resources` endpoint and never
+/// creates, connects to, or shuts down a Jupyter kernel.
 pub(crate) fn probe_targets(machines: &[MachineInfo]) -> Vec<String> {
     machines
         .iter()
-        .filter(|m| m.origin == MachineOrigin::Dashboard)
         .filter_map(|m| m.endpoint.clone())
         .filter(|e| is_valid_endpoint(e))
         .collect()
@@ -792,7 +792,7 @@ mod tests {
     }
 
     #[test]
-    fn probe_targets_only_dashboard_machines() {
+    fn probe_targets_includes_all_machines_with_valid_endpoints() {
         let mut seen = HashMap::new();
         let machines = build_machines(
             &[
@@ -800,12 +800,15 @@ mod tests {
                 sess("hs-l4", Some("cli-1"), "L4"),
                 sess("?", Some("ext-1"), "L4"),
                 sess("colabdash-qwen_vl", None, "A100"),
+                sess("?", Some("bad endpoint;rm"), "T4"),
             ],
             &mut seen,
             Utc::now(),
         );
-        assert_eq!(probe_targets(&machines), vec!["own-1".to_string()]);
-        assert!(probe_targets(&machines[1..3]).is_empty());
+        assert_eq!(
+            probe_targets(&machines),
+            vec!["own-1".to_string(), "cli-1".to_string(), "ext-1".to_string()]
+        );
     }
 
     #[test]

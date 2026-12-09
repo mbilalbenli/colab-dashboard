@@ -49,12 +49,24 @@ def configure_cache_dirs(cache_dir: str) -> Optional[str]:
     if not cleaned:
         return None
     hub_cache = os.path.join(cleaned, "hub")
+    torch_cache = os.path.join(cleaned, "torch")
+    xdg_cache = os.path.join(cleaned, "xdg")
     os.makedirs(cleaned, exist_ok=True)
     os.makedirs(hub_cache, exist_ok=True)
+    os.makedirs(torch_cache, exist_ok=True)
+    os.makedirs(xdg_cache, exist_ok=True)
     os.environ["HF_HOME"] = cleaned
     os.environ["HF_HUB_CACHE"] = hub_cache
     os.environ["HUGGINGFACE_HUB_CACHE"] = hub_cache
     os.environ["TRANSFORMERS_CACHE"] = hub_cache
+    os.environ["TORCH_HOME"] = torch_cache
+    os.environ["XDG_CACHE_HOME"] = xdg_cache
+    try:
+        import cache_staging
+
+        cache_staging.enable_safe_hf_transfer()
+    except ImportError:
+        pass
     return hub_cache
 
 
@@ -556,8 +568,25 @@ class FluxRuntime:
         return "cuda"
 
     def _resolve_hub_cache_dir(self) -> Optional[str]:
-        if self.cache_dir:
-            return configure_cache_dirs(self.cache_dir)
+        raw = (
+            self.cache_dir
+            or os.environ.get("COLAB_DRIVE_CACHE_ROOT")
+            or os.environ.get("HF_HOME")
+            or ""
+        ).strip()
+        if raw:
+            try:
+                import cache_staging
+
+                eff, backing = cache_staging.resolve_effective_cache_dir(raw)
+                if backing:
+                    self._backing_drive_dir = backing
+                    self.cache_dir = eff
+                    return configure_cache_dirs(eff or raw)
+            except ImportError:
+                pass
+            if self.cache_dir:
+                return configure_cache_dirs(self.cache_dir)
         env_hub = (
             os.environ.get("HF_HUB_CACHE")
             or os.environ.get("HUGGINGFACE_HUB_CACHE")
@@ -597,9 +626,28 @@ class FluxRuntime:
 
             try:
                 self._set_progress("downloading", 0.0, self.model_repo)
+                backing_drive = getattr(self, "_backing_drive_dir", None)
+                eff_root = self.cache_dir or os.environ.get("HF_HOME")
+                staged_hit = False
+                if backing_drive and eff_root:
+                    try:
+                        import cache_staging
+
+                        staged_hit = cache_staging.stage_from_drive_if_valid(
+                            self.model_repo, eff_root, backing_drive
+                        )
+                        if self.default_lora:
+                            cache_staging.stage_from_drive_if_valid(
+                                self.default_lora, eff_root, backing_drive
+                            )
+                    except ImportError:
+                        pass
+
                 dl_kwargs: Dict[str, Any] = {"repo_id": self.model_repo, "token": token}
                 if hub_cache is not None:
                     dl_kwargs["cache_dir"] = hub_cache
+                if staged_hit:
+                    dl_kwargs["local_files_only"] = True
                 if _is_krea2_repo(self.model_repo):
                     dl_kwargs["ignore_patterns"] = ["turbo.safetensors", "raw.safetensors", "*.gguf"]
                 tqdm_cls = _make_colab_tqdm(
@@ -607,7 +655,30 @@ class FluxRuntime:
                 )
                 if tqdm_cls is not None:
                     dl_kwargs["tqdm_class"] = tqdm_cls
-                local_dir = snapshot_download(**dl_kwargs)
+                watcher_stop = None
+                if hub_cache and os.environ.get("HF_HUB_ENABLE_HF_TRANSFER") == "1":
+                    try:
+                        import cache_staging
+
+                        watcher_stop = cache_staging.start_dir_progress_watcher(
+                            hub_cache,
+                            None,
+                            lambda pct, desc: self._set_progress("downloading", pct, desc),
+                            label=self.model_repo,
+                        )
+                    except ImportError:
+                        pass
+                try:
+                    try:
+                        local_dir = snapshot_download(**dl_kwargs)
+                    except Exception:
+                        if dl_kwargs.pop("local_files_only", None):
+                            local_dir = snapshot_download(**dl_kwargs)
+                        else:
+                            raise
+                finally:
+                    if watcher_stop is not None:
+                        watcher_stop.set()
                 self._set_progress("downloading", 100.0, self.model_repo)
 
                 self._set_progress("loading_model", 15.0, self.model_repo)
@@ -748,6 +819,15 @@ class FluxRuntime:
 
                 with self._progress_lock:
                     self.loaded = True
+                backing_drive = getattr(self, "_backing_drive_dir", None)
+                eff_root = self.cache_dir or os.environ.get("HF_HOME")
+                if backing_drive and eff_root:
+                    try:
+                        import cache_staging
+
+                        cache_staging.sync_to_drive_async(self.model_repo, eff_root, backing_drive)
+                    except ImportError:
+                        pass
                 self._set_progress("loading_model", 100.0, self.model_repo)
                 self._set_progress("ready", 100.0, self.model_repo)
                 logger.info("FLUX pipeline ready (safety_checker=disabled, strategy=%s)", strategy)
@@ -786,6 +866,15 @@ class FluxRuntime:
                 lora_kwargs["adapter_name"] = "default"
             self.pipe.load_lora_weights(lora_repo, **lora_kwargs)
             self.active_lora = lora_repo
+            backing_drive = getattr(self, "_backing_drive_dir", None)
+            eff_root = self.cache_dir or os.environ.get("HF_HOME")
+            if backing_drive and eff_root:
+                try:
+                    import cache_staging
+
+                    cache_staging.sync_to_drive_async(lora_repo, eff_root, backing_drive)
+                except ImportError:
+                    pass
 
     def generate(self, req: ImageGenerationRequest) -> Dict[str, Any]:
         if not self.loaded:

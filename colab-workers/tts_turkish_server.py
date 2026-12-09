@@ -51,15 +51,27 @@ def configure_cache_dirs(cache_dir: str) -> Optional[str]:
     if not cleaned:
         return None
     hub_cache = os.path.join(cleaned, "hub")
+    torch_cache = os.path.join(cleaned, "torch")
+    xdg_cache = os.path.join(cleaned, "xdg")
     os.makedirs(cleaned, exist_ok=True)
     os.makedirs(hub_cache, exist_ok=True)
+    os.makedirs(torch_cache, exist_ok=True)
+    os.makedirs(xdg_cache, exist_ok=True)
     os.environ["HF_HOME"] = cleaned
     os.environ["HF_HUB_CACHE"] = hub_cache
     os.environ["HUGGINGFACE_HUB_CACHE"] = hub_cache
     os.environ["TRANSFORMERS_CACHE"] = hub_cache
+    os.environ["TORCH_HOME"] = torch_cache
+    os.environ["XDG_CACHE_HOME"] = xdg_cache
     tts_home = os.path.join(cleaned, "tts")
     os.environ["TTS_HOME"] = tts_home
     os.makedirs(tts_home, exist_ok=True)
+    try:
+        import cache_staging
+
+        cache_staging.enable_safe_hf_transfer()
+    except ImportError:
+        pass
     return hub_cache
 
 
@@ -619,8 +631,25 @@ class TurkishTTSManager:
                 torch.cuda.empty_cache()
 
     def _resolve_hub_cache_dir(self) -> Optional[str]:
-        if self.cache_dir:
-            return configure_cache_dirs(self.cache_dir)
+        raw = (
+            self.cache_dir
+            or os.environ.get("COLAB_DRIVE_CACHE_ROOT")
+            or os.environ.get("HF_HOME")
+            or ""
+        ).strip()
+        if raw:
+            try:
+                import cache_staging
+
+                eff, backing = cache_staging.resolve_effective_cache_dir(raw, min_free_gb=8.0)
+                if backing:
+                    self._backing_drive_dir = backing
+                    self.cache_dir = eff
+                    return configure_cache_dirs(eff or raw)
+            except ImportError:
+                pass
+            if self.cache_dir:
+                return configure_cache_dirs(self.cache_dir)
         env_hub = (
             os.environ.get("HF_HUB_CACHE")
             or os.environ.get("HUGGINGFACE_HUB_CACHE")
@@ -649,6 +678,23 @@ class TurkishTTSManager:
             _ensure_engine_package(engine)
             self._set_progress("downloading", 0.0, engine)
 
+            backing_drive = getattr(self, "_backing_drive_dir", None)
+            eff_root = self.cache_dir or os.environ.get("HF_HOME")
+            engine_repos = {
+                "chatterbox": ["ResembleAI/chatterbox"],
+                "f5_tts_tr": ["marduk-ra/F5-TTS-Turkish", "charactr/vocos-mel-24khz"],
+                "mms_tur": ["facebook/mms-tts-tur"],
+                "piper_tr": ["rhasspy/piper-voices"],
+            }.get(engine, [])
+            if backing_drive and eff_root:
+                try:
+                    import cache_staging
+
+                    for r in engine_repos:
+                        cache_staging.stage_from_drive_if_valid(r, eff_root, backing_drive)
+                except ImportError:
+                    pass
+
             tqdm_cls = _make_colab_tqdm(
                 lambda pct, desc: self._set_progress("downloading", pct, desc)
             )
@@ -667,7 +713,19 @@ class TurkishTTSManager:
 
                 from chatterbox.mtl_tts import ChatterboxMultilingualTTS
 
-                self.engine_obj = ChatterboxMultilingualTTS.from_pretrained(device=self.device)
+                try:
+                    self.engine_obj = ChatterboxMultilingualTTS.from_pretrained(device=self.device)
+                except Exception as cb_exc:
+                    err_lower = str(cb_exc).lower()
+                    if any(
+                        n in err_lower
+                        for n in ("safetensor", "truncated", "unexpected eof", "deserializing")
+                    ):
+                        dl_kwargs["force_download"] = True
+                        snapshot_download(**dl_kwargs)
+                        self.engine_obj = ChatterboxMultilingualTTS.from_pretrained(device=self.device)
+                    else:
+                        raise
 
             elif engine == "xtts_v2":
                 os.environ.setdefault("COQUI_TOS_AGREED", "1")
@@ -700,11 +758,31 @@ class TurkishTTSManager:
                 )
                 self._set_progress("downloading", 100.0, "marduk-ra/F5-TTS-Turkish")
                 self._set_progress("loading_model", 30.0, "marduk-ra/F5-TTS-Turkish")
-                self.engine_obj = F5TTS(
-                    ckpt_file=ckpt_path,
-                    vocab_file=vocab_path,
-                    device=self.device,
-                )
+                try:
+                    self.engine_obj = F5TTS(
+                        ckpt_file=ckpt_path,
+                        vocab_file=vocab_path,
+                        device=self.device,
+                    )
+                except Exception as f5_exc:
+                    err_lower = str(f5_exc).lower()
+                    if any(
+                        n in err_lower
+                        for n in ("safetensor", "truncated", "unexpected eof", "deserializing")
+                    ):
+                        ckpt_path = hf_hub_download(
+                            repo_id="marduk-ra/F5-TTS-Turkish",
+                            filename="f5_tts_turkish_1000000.safetensors",
+                            force_download=True,
+                            **hub_dl_kwargs,
+                        )
+                        self.engine_obj = F5TTS(
+                            ckpt_file=ckpt_path,
+                            vocab_file=vocab_path,
+                            device=self.device,
+                        )
+                    else:
+                        raise
 
             elif engine == "mms_tur":
                 from huggingface_hub import snapshot_download
@@ -756,6 +834,14 @@ class TurkishTTSManager:
             self.active_engine = engine
             with self._progress_lock:
                 self.loaded = True
+            if backing_drive and eff_root:
+                try:
+                    import cache_staging
+
+                    for r in engine_repos:
+                        cache_staging.sync_to_drive_async(r, eff_root, backing_drive)
+                except ImportError:
+                    pass
             self._set_progress("loading_model", 100.0, engine)
             self._set_progress("ready", 100.0, engine)
             logger.info("Engine '%s' loaded successfully", engine)

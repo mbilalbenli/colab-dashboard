@@ -37,6 +37,8 @@ interface FluxPlaygroundProps {
   selectedModelId: string;
   driveState?: DriveConnectionState;
   onConfirmDriveAuth?: () => Promise<DriveConnectionState | void>;
+  pendingPrompt?: { text: string; token: number } | null;
+  onPendingPromptConsumed?: () => void;
   t: Translations;
   onStartService: () => void;
 }
@@ -85,11 +87,14 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
   selectedModelId,
   driveState,
   onConfirmDriveAuth,
+  pendingPrompt,
+  onPendingPromptConsumed,
   t,
   onStartService,
 }) => {
   const [modelId, setModelId] = useState(selectedModelId);
   const [prompt, setPrompt] = useState('');
+  const lastConsumedTokenRef = useRef<number | null>(null);
   const [negativePrompt, setNegativePrompt] = useState('');
   const [size, setSize] = useState('1024x1024');
   const [steps, setSteps] = useState(8);
@@ -187,8 +192,13 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
     badge: m.recommended_gpu,
   }));
 
-  const handleGenerate = async () => {
-    if (!prompt.trim() || generating) return;
+  const handleGenerate = async (overridePrompt?: string | unknown) => {
+    const hasOverride = typeof overridePrompt === 'string';
+    const activePrompt = (hasOverride ? overridePrompt : prompt).trim();
+    if (!activePrompt || generating) return;
+    if (hasOverride) {
+      setPrompt(overridePrompt);
+    }
     setGenerating(true);
     setError(null);
 
@@ -204,7 +214,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
           </linearGradient></defs>
           <rect width="512" height="512" fill="url(#g)"/>
           <text x="50%" y="46%" fill="#ffffff" font-family="sans-serif" font-size="22" text-anchor="middle">Image Mock (${size})</text>
-          <text x="50%" y="55%" fill="#cbd5e1" font-family="sans-serif" font-size="14" text-anchor="middle">${prompt
+          <text x="50%" y="55%" fill="#cbd5e1" font-family="sans-serif" font-size="14" text-anchor="middle">${activePrompt
             .slice(0, 46)
             .replace(/[<>&"]/g, '')}</text>
         </svg>`;
@@ -213,7 +223,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
       } else {
         const body: Record<string, unknown> = {
           model: modelId,
-          prompt: prompt.trim(),
+          prompt: activePrompt,
           size,
           steps,
           response_format: 'b64_json',
@@ -246,7 +256,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
 
       const fallbackEntry: ImageHistoryEntry = {
         id: `local-${Date.now()}`,
-        prompt: prompt.trim(),
+        prompt: activePrompt,
         negative_prompt: negativePrompt.trim() || null,
         model_id: modelId,
         size,
@@ -257,7 +267,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
         data_url: dataUrl,
       };
       const savedRaw = await saveImageHistory({
-        prompt: prompt.trim(),
+        prompt: activePrompt,
         negative_prompt: negativePrompt.trim() || null,
         model_id: modelId,
         size,
@@ -275,6 +285,15 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
       setGenerating(false);
     }
   };
+
+  useEffect(() => {
+    if (!pendingPrompt || !pendingPrompt.text.trim()) return;
+    if (lastConsumedTokenRef.current === pendingPrompt.token) return;
+    lastConsumedTokenRef.current = pendingPrompt.token;
+    onPendingPromptConsumed?.();
+    void handleGenerate(pendingPrompt.text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingPrompt?.token]);
 
   const downloadImage = (img: ImageHistoryEntry) => {
     const a = document.createElement('a');
@@ -505,7 +524,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
             className="btn btn-primary"
             style={{ height: 40 }}
             disabled={generating || !prompt.trim()}
-            onClick={handleGenerate}
+            onClick={() => void handleGenerate()}
           >
             {generating ? <Loader2 size={15} className="spin" /> : <Sparkles size={15} />}
             {generating ? t.flux.generating : t.flux.generate}

@@ -27,6 +27,8 @@ interface ChatPlaygroundProps {
   selectedModelId: string;
   driveState?: DriveConnectionState;
   onConfirmDriveAuth?: () => Promise<DriveConnectionState | void>;
+  pendingPrompt?: { text: string; token: number } | null;
+  onPendingPromptConsumed?: () => void;
   t: Translations;
   onStartService: () => void;
 }
@@ -40,6 +42,8 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
   selectedModelId,
   driveState,
   onConfirmDriveAuth,
+  pendingPrompt,
+  onPendingPromptConsumed,
   t,
   onStartService,
 }) => {
@@ -54,6 +58,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const lastConsumedTokenRef = useRef<number | null>(null);
 
   useEffect(() => {
     void chatManager.ensureInitialized(selectedModelId, t.chat.untitledChat);
@@ -129,13 +134,16 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
     if (file) loadImageFile(file);
   };
 
-  const handleSend = async () => {
+  const handleSend = async (overrideText?: string | unknown) => {
     if (!activeThread || isActiveStreaming) return;
-    const trimmed = input.trim();
+    const hasOverride = typeof overrideText === 'string';
+    const trimmed = (hasOverride ? overrideText : input).trim();
     if (!trimmed && !imageDataUrl) return;
-    const img = imageDataUrl;
-    setInput('');
-    setImageDataUrl(null);
+    const img = hasOverride ? null : imageDataUrl;
+    if (!hasOverride) {
+      setInput('');
+      setImageDataUrl(null);
+    }
     void chatManager.sendMessage({
       threadId: activeThread.id,
       text: trimmed,
@@ -146,6 +154,15 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
       supportsVision: selectedModel?.supports_vision ?? true,
     });
   };
+
+  useEffect(() => {
+    if (!pendingPrompt || !pendingPrompt.text.trim() || !activeThread) return;
+    if (lastConsumedTokenRef.current === pendingPrompt.token) return;
+    lastConsumedTokenRef.current = pendingPrompt.token;
+    onPendingPromptConsumed?.();
+    void handleSend(pendingPrompt.text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingPrompt?.token, activeThread?.id]);
 
   const commitRename = async () => {
     if (editingId && editingTitle.trim()) {

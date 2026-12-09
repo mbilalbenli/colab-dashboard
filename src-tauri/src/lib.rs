@@ -437,6 +437,7 @@ pub fn run() {
             commands::check_colab_setup,
             commands::refresh_usage,
             commands::start_service,
+            commands::start_service_with_options,
             commands::stop_service,
             commands::stop_services,
             commands::kill_all_vms,

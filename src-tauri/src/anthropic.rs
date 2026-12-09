@@ -101,6 +101,125 @@ pub async fn messages(State(state): State<Arc<AppState>>, body: Bytes) -> Respon
 
     let estimated_input_tokens = estimate_input_tokens(&req);
 
+    let (initial_status, auto_wake) = {
+        let services = state.services.read().await;
+        let status = services
+            .get(&ServiceId::QwenVl)
+            .map(|r| r.status)
+            .unwrap_or(crate::state::ServiceStatus::Sleeping);
+        let auto_wake = state.config.read().await.auto_wake;
+        (status, auto_wake)
+    };
+
+    if is_stream && initial_status != crate::state::ServiceStatus::Running && auto_wake {
+        let upstream_body = match serde_json::to_vec(&openai_req) {
+            Ok(bytes) => Bytes::from(bytes),
+            Err(e) => {
+                return render_error(
+                    true,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "api_error",
+                    &format!("Failed to serialize translated request: {e}"),
+                );
+            }
+        };
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
+        let wake_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            let wake_fut = ensure_service_ready(&wake_state, ServiceId::QwenVl);
+            tokio::pin!(wake_fut);
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let _ = tx.send(Ok(Bytes::from_static(b": waking\n\n"))).await;
+            let local_port = loop {
+                tokio::select! {
+                    res = &mut wake_fut => {
+                        match res {
+                            Ok(port) => break port,
+                            Err(err) => {
+                                let payload = json!({
+                                    "type": "error",
+                                    "error": {
+                                        "type": "api_error",
+                                        "message": err.message,
+                                    }
+                                });
+                                let frame = format!("event: error\ndata: {payload}\n\n");
+                                let _ = tx.send(Ok(Bytes::from(frame))).await;
+                                return;
+                            }
+                        }
+                    }
+                    _ = interval.tick() => {
+                        if tx.send(Ok(Bytes::from_static(b": waking\n\n"))).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            };
+
+            let url = format!("http://127.0.0.1:{local_port}/v1/chat/completions");
+            let timeout_secs = crate::state::upstream_timeout_secs();
+            let req_builder = wake_state
+                .http_client
+                .post(&url)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(upstream_body);
+            let send_res = tokio::time::timeout(
+                std::time::Duration::from_secs(timeout_secs),
+                req_builder.send(),
+            )
+            .await;
+            let upstream_resp = match send_res {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    let err_msg = format!(
+                        "Upstream worker `{}` unreachable at {url}: {e}",
+                        ServiceId::QwenVl
+                    );
+                    mark_upstream_error(&wake_state, ServiceId::QwenVl, err_msg.clone()).await;
+                    let payload = json!({"type": "error", "error": {"type": "api_error", "message": err_msg}});
+                    let _ = tx
+                        .send(Ok(Bytes::from(format!("event: error\ndata: {payload}\n\n"))))
+                        .await;
+                    return;
+                }
+                Err(_) => {
+                    let err_msg =
+                        format!("Upstream streaming headers timed out after {timeout_secs}s");
+                    mark_upstream_error(&wake_state, ServiceId::QwenVl, err_msg.clone()).await;
+                    let payload = json!({"type": "error", "error": {"type": "api_error", "message": err_msg}});
+                    let _ = tx
+                        .send(Ok(Bytes::from(format!("event: error\ndata: {payload}\n\n"))))
+                        .await;
+                    return;
+                }
+            };
+
+            wake_state.touch_activity(ServiceId::QwenVl).await;
+            let mut sse_stream = Box::pin(translate_openai_sse_stream(
+                upstream_resp.bytes_stream(),
+                req_model,
+                estimated_input_tokens,
+            ));
+            while let Some(item) = sse_stream.next().await {
+                if tx.send(item).await.is_err() {
+                    return;
+                }
+            }
+        });
+
+        let stream = stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .body(Body::from_stream(stream))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
     let local_port = match ensure_service_ready(&state, ServiceId::QwenVl).await {
         Ok(port) => port,
         Err(err) => {

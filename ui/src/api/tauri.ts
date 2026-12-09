@@ -564,6 +564,7 @@ const mockState: {
     notification_sound: true,
     provision_retry_rounds: 12,
     provision_retry_cooldown_secs: 30,
+    fast_gpu_fallback: true,
     hf_token: null,
     use_drive_cache: false,
     drive_cache_path: '/content/drive/MyDrive/colab-dashboard-cache',
@@ -608,6 +609,7 @@ const mockState: {
       status: 'sleeping',
       session_name: 'colabdash-qwen_vl',
       active_model_id: null,
+      fallback_from_model_id: null,
       local_port: 18001,
       started_at: null,
       last_activity_at: null,
@@ -621,6 +623,7 @@ const mockState: {
       status: 'sleeping',
       session_name: 'colabdash-flux',
       active_model_id: null,
+      fallback_from_model_id: null,
       local_port: 18002,
       started_at: null,
       last_activity_at: null,
@@ -634,6 +637,7 @@ const mockState: {
       status: 'sleeping',
       session_name: 'colabdash-tts_tr',
       active_model_id: null,
+      fallback_from_model_id: null,
       local_port: 18003,
       started_at: null,
       last_activity_at: null,
@@ -649,6 +653,11 @@ const mockState: {
     drive_auth_url: null,
     drive_error: null,
     drive_cache_path: '/content/drive/MyDrive/colab-dashboard-cache',
+    drive_account_email: 'primary@example.com',
+    drive_used_gb: null,
+    drive_total_gb: null,
+    drive_cache_used_gb: null,
+    drive_persistent_configured: false,
   },
   accounts: [
     {
@@ -727,6 +736,11 @@ function buildMockDashboard(): DashboardState {
     drive_auth_url: mockState.drive.drive_auth_url,
     drive_error: mockState.drive.drive_error,
     drive_cache_path: mockState.drive.drive_cache_path,
+    drive_account_email: mockState.drive.drive_account_email ?? null,
+    drive_used_gb: mockState.drive.drive_used_gb ?? null,
+    drive_total_gb: mockState.drive.drive_total_gb ?? null,
+    drive_cache_used_gb: mockState.drive.drive_cache_used_gb ?? null,
+    drive_persistent_configured: mockState.drive.drive_persistent_configured ?? false,
     accounts: structuredClone(mockState.accounts),
     active_account_id: mockState.active_account_id,
   };
@@ -1082,6 +1096,37 @@ export async function startService(service: ServiceId): Promise<DashboardState> 
     return buildMockDashboard();
   }
   return invoke<DashboardState>('start_service', { service });
+}
+
+export async function startServiceWithOptions(
+  service: ServiceId,
+  options?: {
+    modelId?: string | null;
+    gpu?: import('../types/api').GpuType | null;
+    highMem?: boolean | null;
+  }
+): Promise<ServiceRuntimeState> {
+  if (!isTauriEnv()) {
+    const cfg = mockState.config.services[service];
+    const targetModel = options?.modelId ?? cfg.selected_model_id;
+    const targetGpu = options?.gpu ?? cfg.gpu;
+    await startService(service);
+    mockState.services[service] = {
+      ...mockState.services[service],
+      active_model_id: targetModel,
+      progress: {
+        ...mockState.services[service].progress!,
+        detail: `Allocating ${targetGpu}`,
+      },
+    };
+    return structuredClone(mockState.services[service]);
+  }
+  return invoke<ServiceRuntimeState>('start_service_with_options', {
+    service,
+    modelId: options?.modelId ?? null,
+    gpu: options?.gpu ?? null,
+    highMem: options?.highMem ?? null,
+  });
 }
 
 export async function stopService(service: ServiceId): Promise<DashboardState> {

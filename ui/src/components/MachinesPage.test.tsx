@@ -13,24 +13,21 @@ describe('MachinesPage', () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   });
 
-  it('lists dashboard, CLI and external machines; only dashboard machines get live load', async () => {
+  it('lists dashboard, CLI and external machines and samples live load on all machines with endpoints', async () => {
     const t = translations.tr;
     render(<MachinesPage t={t} language="tr" />);
 
     const external = await screen.findByTestId('machine-gpu-t4-s-mock-browser');
     expect(within(external).getByText(t.machines.origin.external)).toBeInTheDocument();
     expect(within(external).getByText(t.machines.unnamed)).toBeInTheDocument();
-    expect(within(screen.getByTestId('machine-gpu-l4-s-mock-cli')).getByText('ball2')).toBeInTheDocument();
-    expect(
-      within(screen.getByTestId('machine-gpu-a100-s-mock-dashboard')).getByText(t.services.qwen_vl.title)
-    ).toBeInTheDocument();
-
-    // Live load meters appear after the first probe, on the dashboard's own machine only.
+    const cli = screen.getByTestId('machine-gpu-l4-s-mock-cli');
+    expect(within(cli).getByText('ball2')).toBeInTheDocument();
     const own = screen.getByTestId('machine-gpu-a100-s-mock-dashboard');
-    await waitFor(() => expect(within(own).getAllByRole('meter').length).toBe(5), { timeout: 3000 });
-    for (const card of [external, screen.getByTestId('machine-gpu-l4-s-mock-cli')]) {
-      expect(within(card).getByText('Ölçülmüyor')).toBeInTheDocument();
-      expect(within(card).queryAllByRole('meter')).toHaveLength(0);
+    expect(within(own).getByText(t.services.qwen_vl.title)).toBeInTheDocument();
+
+    // Live load meters appear after the first zero-kernel HTTP probe on all machines with endpoints.
+    for (const card of [own, cli, external]) {
+      await waitFor(() => expect(within(card).getAllByRole('meter').length).toBe(5), { timeout: 3000 });
       expect(card).toHaveAttribute('aria-busy', 'false');
     }
   });

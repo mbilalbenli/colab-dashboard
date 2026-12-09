@@ -25,6 +25,8 @@ interface TtsPlaygroundProps {
   selectedModelId: string;
   driveState?: DriveConnectionState;
   onConfirmDriveAuth?: () => Promise<DriveConnectionState | void>;
+  pendingPrompt?: { text: string; token: number } | null;
+  onPendingPromptConsumed?: () => void;
   t: Translations;
   onStartService: () => void;
 }
@@ -71,6 +73,8 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
   selectedModelId,
   driveState,
   onConfirmDriveAuth,
+  pendingPrompt,
+  onPendingPromptConsumed,
   t,
   onStartService,
 }) => {
@@ -85,6 +89,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
   const [clips, setClips] = useState<AudioClip[]>([]);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const lastConsumedTokenRef = useRef<number | null>(null);
 
   useEffect(() => {
     setModelId(selectedModelId);
@@ -118,8 +123,13 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const handleSynthesize = async () => {
-    if (!text.trim() || synthesizing) return;
+  const handleSynthesize = async (overrideText?: string | unknown) => {
+    const hasOverride = typeof overrideText === 'string';
+    const activeText = (hasOverride ? overrideText : text).trim();
+    if (!activeText || synthesizing) return;
+    if (hasOverride) {
+      setText(overrideText);
+    }
     setSynthesizing(true);
     setError(null);
 
@@ -132,7 +142,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
         const body: Record<string, unknown> = {
           model: modelId,
           voice: voice.trim() || 'default_tr',
-          input: text.trim(),
+          input: activeText,
           response_format: format,
         };
         if (refAudioB64) {
@@ -158,7 +168,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
           model: modelId,
           voice,
           format,
-          text: text.trim(),
+          text: activeText,
           createdAt: new Date().toLocaleTimeString(),
         },
         ...prev,
@@ -169,6 +179,15 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
       setSynthesizing(false);
     }
   };
+
+  useEffect(() => {
+    if (!pendingPrompt || !pendingPrompt.text.trim()) return;
+    if (lastConsumedTokenRef.current === pendingPrompt.token) return;
+    lastConsumedTokenRef.current = pendingPrompt.token;
+    onPendingPromptConsumed?.();
+    void handleSynthesize(pendingPrompt.text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingPrompt?.token]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: 1 }}>
@@ -293,7 +312,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
             className="btn btn-primary"
             style={{ height: 40 }}
             disabled={synthesizing || !text.trim()}
-            onClick={handleSynthesize}
+            onClick={() => void handleSynthesize()}
           >
             {synthesizing ? <Loader2 size={15} className="spin" /> : <Volume2 size={15} />}
             {synthesizing ? t.tts.synthesizing : t.tts.synthesize}

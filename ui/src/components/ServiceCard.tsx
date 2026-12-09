@@ -235,6 +235,18 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
         </span>
       </div>
 
+      {runtime.fallback_from_model_id && (
+        <div
+          className="compact-tags"
+          style={{ marginTop: -4, marginBottom: 6 }}
+          data-testid={`service-fallback-badge-${serviceId}`}
+        >
+          <span className="meta-tag warn">
+            {t.quickLaunch.fallbackActiveNotice.replace('{model}', runtime.fallback_from_model_id)}
+          </span>
+        </div>
+      )}
+
       {/* Model Selector */}
       <div className="field">
         <label>

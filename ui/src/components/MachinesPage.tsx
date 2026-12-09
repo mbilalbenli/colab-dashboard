@@ -35,10 +35,10 @@ import {
 const LIST_INTERVAL_MS = 30_000;
 // Each probe is one HTTP read of the runtime's resource endpoint; no kernel is created.
 const LOAD_INTERVAL_MS = 60_000;
-// Machines this app did not start belong to other tools or projects; their load is never probed.
+// All machines with an endpoint are sampled read-only via `/api/colab/resources` (no kernel created).
 const NOT_SAMPLED: Record<LanguageCode, string> = { tr: 'Ölçülmüyor', en: 'Not sampled' };
 
-const isSampled = (m: MachineInfo) => m.origin === 'dashboard';
+const isSampled = (m: MachineInfo) => Boolean(m.endpoint);
 
 /** Probing runs only while the page is visible and the window has focus. */
 function pageActive(): boolean {
@@ -224,7 +224,15 @@ const MachineCard: React.FC<{
   const probing = sampled && probeStartedAt != null;
   const now = useNow(probing);
   const elapsed = probing ? Math.max(0, Math.round((now - probeStartedAt) / 1000)) : 0;
-  const hasReading = !!load && !(load.error && !load.gpus?.length && load.cpu_pct == null);
+  const hasReading =
+    !!load &&
+    !(
+      load.error &&
+      !load.gpus?.length &&
+      load.cpu_pct == null &&
+      load.ram_total_gb == null &&
+      load.disk_total_gb == null
+    );
   const sampledMs = load?.sampled_at ? Date.parse(load.sampled_at) : NaN;
   const stale =
     hasReading && Number.isFinite(sampledMs) && Date.now() - sampledMs > LOAD_INTERVAL_MS * 3;

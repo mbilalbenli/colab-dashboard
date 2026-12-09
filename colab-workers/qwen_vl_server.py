@@ -51,12 +51,24 @@ def configure_cache_dirs(cache_dir: str) -> Optional[str]:
     if not cleaned:
         return None
     hub_cache = os.path.join(cleaned, "hub")
+    torch_cache = os.path.join(cleaned, "torch")
+    xdg_cache = os.path.join(cleaned, "xdg")
     os.makedirs(cleaned, exist_ok=True)
     os.makedirs(hub_cache, exist_ok=True)
+    os.makedirs(torch_cache, exist_ok=True)
+    os.makedirs(xdg_cache, exist_ok=True)
     os.environ["HF_HOME"] = cleaned
     os.environ["HF_HUB_CACHE"] = hub_cache
     os.environ["HUGGINGFACE_HUB_CACHE"] = hub_cache
     os.environ["TRANSFORMERS_CACHE"] = hub_cache
+    os.environ["TORCH_HOME"] = torch_cache
+    os.environ["XDG_CACHE_HOME"] = xdg_cache
+    try:
+        import cache_staging
+
+        cache_staging.enable_safe_hf_transfer()
+    except ImportError:
+        pass
     return hub_cache
 
 
@@ -822,8 +834,25 @@ class ModelRuntime:
         return False
 
     def _resolve_hub_cache_dir(self) -> Optional[str]:
-        if self.cache_dir:
-            return configure_cache_dirs(self.cache_dir)
+        raw = (
+            self.cache_dir
+            or os.environ.get("COLAB_DRIVE_CACHE_ROOT")
+            or os.environ.get("HF_HOME")
+            or ""
+        ).strip()
+        if raw:
+            try:
+                import cache_staging
+
+                eff, backing = cache_staging.resolve_effective_cache_dir(raw)
+                if backing:
+                    self._backing_drive_dir = backing
+                    self.cache_dir = eff
+                    return configure_cache_dirs(eff or raw)
+            except ImportError:
+                pass
+            if self.cache_dir:
+                return configure_cache_dirs(self.cache_dir)
         env_hub = (
             os.environ.get("HF_HUB_CACHE")
             or os.environ.get("HUGGINGFACE_HUB_CACHE")
@@ -855,15 +884,53 @@ class ModelRuntime:
             )
             try:
                 self._set_progress("downloading", 0.0, self.model_repo)
+                backing_drive = getattr(self, "_backing_drive_dir", None)
+                eff_root = self.cache_dir or os.environ.get("HF_HOME")
+                staged_hit = False
+                if backing_drive and eff_root:
+                    try:
+                        import cache_staging
+
+                        staged_hit = cache_staging.stage_from_drive_if_valid(
+                            self.model_repo, eff_root, backing_drive
+                        )
+                    except ImportError:
+                        pass
+
                 dl_kwargs: Dict[str, Any] = {"repo_id": self.model_repo, "token": token}
                 if hub_cache is not None:
                     dl_kwargs["cache_dir"] = hub_cache
+                if staged_hit:
+                    dl_kwargs["local_files_only"] = True
                 tqdm_cls = _make_colab_tqdm(
                     lambda pct, desc: self._set_progress("downloading", pct, desc)
                 )
                 if tqdm_cls is not None:
                     dl_kwargs["tqdm_class"] = tqdm_cls
-                local_dir = snapshot_download(**dl_kwargs)
+                watcher_stop = None
+                if hub_cache and os.environ.get("HF_HUB_ENABLE_HF_TRANSFER") == "1":
+                    try:
+                        import cache_staging
+
+                        watcher_stop = cache_staging.start_dir_progress_watcher(
+                            hub_cache,
+                            None,
+                            lambda pct, desc: self._set_progress("downloading", pct, desc),
+                            label=self.model_repo,
+                        )
+                    except ImportError:
+                        pass
+                try:
+                    try:
+                        local_dir = snapshot_download(**dl_kwargs)
+                    except Exception:
+                        if dl_kwargs.pop("local_files_only", None):
+                            local_dir = snapshot_download(**dl_kwargs)
+                        else:
+                            raise
+                finally:
+                    if watcher_stop is not None:
+                        watcher_stop.set()
                 self._set_progress("downloading", 100.0, self.model_repo)
 
                 self._set_progress("loading_model", 10.0, f"config & tokenizer: {self.model_repo}")
@@ -914,75 +981,115 @@ class ModelRuntime:
                     load_kwargs["torch_dtype"] = dtype
 
                 self._set_progress("loading_model", 35.0, f"weights -> {self.device}: {self.model_repo}")
-                if self.is_vision:
-                    if model_type == "qwen2_5_vl" and Qwen2_5_VLForConditionalGeneration is not None:
-                        raw_candidates = [
-                            Qwen2_5_VLForConditionalGeneration,
-                            AutoModelForMultimodalLM,
-                            AutoModelForImageTextToText,
-                            AutoModelForVision2Seq,
-                        ]
+
+                def _load_weights_from_dir(target_dir: str) -> None:
+                    if self.is_vision:
+                        if model_type == "qwen2_5_vl" and Qwen2_5_VLForConditionalGeneration is not None:
+                            raw_candidates = [
+                                Qwen2_5_VLForConditionalGeneration,
+                                AutoModelForMultimodalLM,
+                                AutoModelForImageTextToText,
+                                AutoModelForVision2Seq,
+                            ]
+                        else:
+                            raw_candidates = [
+                                AutoModelForMultimodalLM,
+                                AutoModelForImageTextToText,
+                                AutoModelForVision2Seq,
+                                Qwen2_5_VLForConditionalGeneration,
+                            ]
+                        candidates: List[Any] = []
+                        for cls in raw_candidates:
+                            if cls is not None and cls not in candidates:
+                                candidates.append(cls)
+                        if not candidates:
+                            raise RuntimeError(
+                                "transformers>=5.2.0 is required for multimodal vision-language models."
+                            )
+                        proc_kwargs: Dict[str, Any] = {"trust_remote_code": True, "token": token}
+                        if hub_cache is not None:
+                            proc_kwargs["cache_dir"] = hub_cache
+                        self.processor = AutoProcessor.from_pretrained(target_dir, **proc_kwargs)
+                        self.tokenizer = getattr(self.processor, "tokenizer", None) or self.processor
+                        loaded_model = None
+                        last_exc: Optional[Exception] = None
+                        for loader_cls in candidates:
+                            try:
+                                loaded_model = loader_cls.from_pretrained(
+                                    target_dir,
+                                    **load_kwargs,
+                                )
+                                break
+                            except (ValueError, KeyError) as exc:
+                                last_exc = exc
+                                logger.debug(
+                                    "Multimodal loader %s failed for model_type=%s (%s); trying fallback",
+                                    getattr(loader_cls, "__name__", loader_cls),
+                                    model_type,
+                                    exc,
+                                )
+                        if loaded_model is None:
+                            try:
+                                loaded_model = AutoModelForCausalLM.from_pretrained(
+                                    target_dir,
+                                    **load_kwargs,
+                                )
+                            except Exception:
+                                if last_exc is not None:
+                                    raise last_exc
+                                raise
+                        self.model = loaded_model
                     else:
-                        raw_candidates = [
-                            AutoModelForMultimodalLM,
-                            AutoModelForImageTextToText,
-                            AutoModelForVision2Seq,
-                            Qwen2_5_VLForConditionalGeneration,
-                        ]
-                    candidates: List[Any] = []
-                    for cls in raw_candidates:
-                        if cls is not None and cls not in candidates:
-                            candidates.append(cls)
-                    if not candidates:
-                        raise RuntimeError(
-                            "transformers>=5.2.0 is required for multimodal vision-language models."
+                        tok_kwargs: Dict[str, Any] = {"trust_remote_code": True, "token": token}
+                        if hub_cache is not None:
+                            tok_kwargs["cache_dir"] = hub_cache
+                        self.tokenizer = AutoTokenizer.from_pretrained(target_dir, **tok_kwargs)
+                        self.model = AutoModelForCausalLM.from_pretrained(
+                            target_dir,
+                            **load_kwargs,
                         )
-                    proc_kwargs: Dict[str, Any] = {"trust_remote_code": True, "token": token}
-                    if hub_cache is not None:
-                        proc_kwargs["cache_dir"] = hub_cache
-                    self.processor = AutoProcessor.from_pretrained(local_dir, **proc_kwargs)
-                    self.tokenizer = getattr(self.processor, "tokenizer", None) or self.processor
-                    loaded_model = None
-                    last_exc: Optional[Exception] = None
-                    for loader_cls in candidates:
-                        try:
-                            loaded_model = loader_cls.from_pretrained(
-                                local_dir,
-                                **load_kwargs,
-                            )
-                            break
-                        except (ValueError, KeyError) as exc:
-                            last_exc = exc
-                            logger.debug(
-                                "Multimodal loader %s failed for model_type=%s (%s); trying fallback",
-                                getattr(loader_cls, "__name__", loader_cls),
-                                model_type,
-                                exc,
-                            )
-                    if loaded_model is None:
-                        try:
-                            loaded_model = AutoModelForCausalLM.from_pretrained(
-                                local_dir,
-                                **load_kwargs,
-                            )
-                        except Exception:
-                            if last_exc is not None:
-                                raise last_exc
-                            raise
-                    self.model = loaded_model
-                else:
-                    tok_kwargs: Dict[str, Any] = {"trust_remote_code": True, "token": token}
-                    if hub_cache is not None:
-                        tok_kwargs["cache_dir"] = hub_cache
-                    self.tokenizer = AutoTokenizer.from_pretrained(local_dir, **tok_kwargs)
-                    self.model = AutoModelForCausalLM.from_pretrained(
-                        local_dir,
-                        **load_kwargs,
+
+                try:
+                    _load_weights_from_dir(local_dir)
+                except Exception as load_exc:
+                    err_lower = str(load_exc).lower()
+                    corrupted = any(
+                        needle in err_lower
+                        for needle in (
+                            "unable to load weights from checkpoint",
+                            "safetensorerror",
+                            "deserializing header",
+                            "unexpected eof",
+                            "truncated",
+                        )
                     )
+                    if not corrupted:
+                        raise
+                    logger.warning(
+                        "Corrupted cached checkpoint detected (%s); purging %s and forcing clean re-download",
+                        load_exc,
+                        local_dir,
+                    )
+                    self._set_progress("downloading", 0.0, f"Re-downloading corrupted cache: {self.model_repo}")
+                    try:
+                        shutil.rmtree(local_dir, ignore_errors=True)
+                    except Exception:
+                        pass
+                    dl_kwargs["force_download"] = True
+                    local_dir = snapshot_download(**dl_kwargs)
+                    self._set_progress("downloading", 100.0, self.model_repo)
+                    _load_weights_from_dir(local_dir)
 
                 self.model.eval()
                 with self._progress_lock:
                     self.loaded = True
+                if backing_drive and eff_root:
+                    try:
+                        import cache_staging
+
+                        cache_staging.sync_to_drive_async(self.model_repo, eff_root, backing_drive)
+                    except ImportError:
+                        pass
                 self._set_progress("loading_model", 100.0, self.model_repo)
                 self._set_progress("ready", 100.0, self.model_repo)
                 logger.info("Model loaded successfully (vision=%s)", self.is_vision)

@@ -16,6 +16,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;
 
+#[derive(Debug)]
 pub struct ApiReadyError {
     pub status: StatusCode,
     pub code: &'static str,
@@ -652,6 +653,52 @@ pub async fn ensure_service_ready(
         });
     }
 
+    if status == ServiceStatus::Starting {
+        let notify = state
+            .service_status_notify
+            .get(&service)
+            .cloned()
+            .expect("service_status_notify initialized for all services");
+        loop {
+            let notified = notify.notified();
+            let (cur_status, cur_port, cur_err) = {
+                let services = state.services.read().await;
+                let rt = services.get(&service);
+                (
+                    rt.map(|r| r.status).unwrap_or(ServiceStatus::Sleeping),
+                    rt.map(|r| r.local_port)
+                        .unwrap_or_else(|| service.default_local_port()),
+                    rt.and_then(|r| r.error_message.clone()),
+                )
+            };
+            match cur_status {
+                ServiceStatus::Running => {
+                    state.touch_activity(service).await;
+                    return Ok(cur_port);
+                }
+                ServiceStatus::Starting => {
+                    notified.await;
+                }
+                ServiceStatus::Error => {
+                    return Err(ApiReadyError {
+                        status: StatusCode::BAD_GATEWAY,
+                        code: "auto_wake_failed",
+                        message: cur_err.unwrap_or_else(|| {
+                            format!("Service `{service}` failed to start.")
+                        }),
+                    });
+                }
+                ServiceStatus::Sleeping | ServiceStatus::Stopping => {
+                    return Err(ApiReadyError {
+                        status: StatusCode::SERVICE_UNAVAILABLE,
+                        code: "service_sleeping",
+                        message: format!("Service `{service}` stopped before becoming ready."),
+                    });
+                }
+            }
+        }
+    }
+
     state
         .push_log(
             Some(service),
@@ -698,15 +745,126 @@ async fn proxy_post_json(
     upstream_path: &str,
     body: Bytes,
 ) -> Response {
-    let local_port = match ensure_service_ready(&state, service).await {
-        Ok(p) => p,
-        Err(err) => return render_error(false, err.status, err.code, &err.message),
-    };
-
     let is_stream = serde_json::from_slice::<Value>(&body)
         .ok()
         .and_then(|v| v.get("stream").and_then(Value::as_bool))
         .unwrap_or(false);
+
+    let (initial_status, auto_wake) = {
+        let services = state.services.read().await;
+        let status = services
+            .get(&service)
+            .map(|r| r.status)
+            .unwrap_or(ServiceStatus::Sleeping);
+        let auto_wake = state.config.read().await.auto_wake;
+        (status, auto_wake)
+    };
+
+    if is_stream && initial_status != ServiceStatus::Running && auto_wake {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
+        let wake_state = Arc::clone(&state);
+        let upstream_path_owned = upstream_path.to_string();
+        tokio::spawn(async move {
+            use futures_util::StreamExt;
+            let wake_fut = ensure_service_ready(&wake_state, service);
+            tokio::pin!(wake_fut);
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Send initial keepalive immediately so HTTP clients stay alive during cold boot
+            let _ = tx.send(Ok(Bytes::from_static(b": waking\n\n"))).await;
+            let local_port = loop {
+                tokio::select! {
+                    res = &mut wake_fut => {
+                        match res {
+                            Ok(port) => break port,
+                            Err(err) => {
+                                let payload = json!({
+                                    "error": {
+                                        "message": err.message,
+                                        "type": "api_error",
+                                        "code": err.code,
+                                    }
+                                });
+                                let frame = format!("data: {payload}\n\ndata: [DONE]\n\n");
+                                let _ = tx.send(Ok(Bytes::from(frame))).await;
+                                return;
+                            }
+                        }
+                    }
+                    _ = interval.tick() => {
+                        if tx.send(Ok(Bytes::from_static(b": waking\n\n"))).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            };
+
+            let url = format!("http://127.0.0.1:{local_port}{upstream_path_owned}");
+            let timeout_secs = crate::state::upstream_timeout_secs();
+            let req_builder = wake_state
+                .http_client
+                .post(&url)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body);
+            let send_res = tokio::time::timeout(
+                std::time::Duration::from_secs(timeout_secs),
+                req_builder.send(),
+            )
+            .await;
+            let upstream_resp = match send_res {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
+                    let err_msg = format!("Upstream worker `{service}` unreachable at {url}: {e}");
+                    mark_upstream_error(&wake_state, service, err_msg.clone()).await;
+                    let payload = json!({"error": {"message": err_msg, "type": "api_error", "code": "upstream_unreachable"}});
+                    let _ = tx
+                        .send(Ok(Bytes::from(format!("data: {payload}\n\ndata: [DONE]\n\n"))))
+                        .await;
+                    return;
+                }
+                Err(_) => {
+                    let err_msg = format!("Upstream streaming headers timed out after {timeout_secs}s");
+                    mark_upstream_error(&wake_state, service, err_msg.clone()).await;
+                    let payload = json!({"error": {"message": err_msg, "type": "api_error", "code": "upstream_timeout"}});
+                    let _ = tx
+                        .send(Ok(Bytes::from(format!("data: {payload}\n\ndata: [DONE]\n\n"))))
+                        .await;
+                    return;
+                }
+            };
+
+            wake_state.touch_activity(service).await;
+            let mut stream = upstream_resp.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(bytes) => {
+                        if tx.send(Ok(bytes)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
+                        return;
+                    }
+                }
+            }
+        });
+
+        let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .body(Body::from_stream(stream))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    let local_port = match ensure_service_ready(&state, service).await {
+        Ok(p) => p,
+        Err(err) => return render_error(false, err.status, err.code, &err.message),
+    };
 
     let url = format!("http://127.0.0.1:{local_port}{upstream_path}");
     let mut req_builder = state
@@ -1908,5 +2066,31 @@ mod tests {
         assert!(after["services"]["qwen_vl"]["resources"].is_null());
 
         gw_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn ensure_service_ready_single_flight_waits_for_starting_transition() {
+        let mut cfg = AppConfig::default();
+        cfg.auto_wake = true;
+        let state = AppState::new(cfg);
+        {
+            let mut services = state.services.write().await;
+            let flux = services.get_mut(&ServiceId::Flux).unwrap();
+            flux.status = ServiceStatus::Starting;
+            flux.local_port = 18999;
+        }
+
+        let st_wait = Arc::clone(&state);
+        let waiter = tokio::spawn(async move { ensure_service_ready(&st_wait, ServiceId::Flux).await });
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        {
+            let mut services = state.services.write().await;
+            services.get_mut(&ServiceId::Flux).unwrap().status = ServiceStatus::Running;
+        }
+        state.emit_service_state(ServiceId::Flux).await;
+
+        let port = waiter.await.unwrap().expect("waiter should resolve when Running");
+        assert_eq!(port, 18999);
     }
 }
