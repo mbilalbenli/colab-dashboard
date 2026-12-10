@@ -57,79 +57,31 @@ export interface BackendEventHandlers {
   onNavigateTab?: (tab: string) => void;
 }
 
+/** Backend event name for each handler, in subscription order (Rust `emit` names). */
+const BACKEND_EVENTS: { [K in keyof BackendEventHandlers]-?: string } = {
+  onServiceStateChanged: 'service-state-changed',
+  onUsageUpdated: 'usage-updated',
+  onDriveStateChanged: 'drive-state-changed',
+  onAccountsUpdated: 'accounts-updated',
+  onLogAppended: 'log-appended',
+  onMcpActivityUpdated: 'mcp-activity-updated',
+  onMachinesUpdated: 'machines-updated',
+  onUpdateAvailable: 'update-available',
+  onNavigateTab: 'navigate-tab',
+  onUpdateProgress: 'update-progress',
+};
+
 export async function subscribeToBackendEvents(
   handlers: BackendEventHandlers
 ): Promise<() => void> {
   if (!isTauriEnv()) return () => {};
 
   const unlisteners: UnlistenFn[] = [];
-  if (handlers.onServiceStateChanged) {
+  for (const key of Object.keys(BACKEND_EVENTS) as Array<keyof BackendEventHandlers>) {
+    if (!handlers[key]) continue;
     unlisteners.push(
-      await listen<ServiceRuntimeState>('service-state-changed', (ev) => {
-        handlers.onServiceStateChanged?.(ev.payload);
-      })
-    );
-  }
-  if (handlers.onUsageUpdated) {
-    unlisteners.push(
-      await listen<UsageSnapshot>('usage-updated', (ev) => {
-        handlers.onUsageUpdated?.(ev.payload);
-      })
-    );
-  }
-  if (handlers.onDriveStateChanged) {
-    unlisteners.push(
-      await listen<DriveConnectionState>('drive-state-changed', (ev) => {
-        handlers.onDriveStateChanged?.(ev.payload);
-      })
-    );
-  }
-  if (handlers.onAccountsUpdated) {
-    unlisteners.push(
-      await listen<ColabAccountSummary[]>('accounts-updated', (ev) => {
-        handlers.onAccountsUpdated?.(ev.payload);
-      })
-    );
-  }
-  if (handlers.onLogAppended) {
-    unlisteners.push(
-      await listen<LogEntry>('log-appended', (ev) => {
-        handlers.onLogAppended?.(ev.payload);
-      })
-    );
-  }
-  if (handlers.onMcpActivityUpdated) {
-    unlisteners.push(
-      await listen<McpCallRecord>('mcp-activity-updated', (ev) => {
-        handlers.onMcpActivityUpdated?.(ev.payload);
-      })
-    );
-  }
-  if (handlers.onMachinesUpdated) {
-    unlisteners.push(
-      await listen<MachineInfo[]>('machines-updated', (ev) => {
-        handlers.onMachinesUpdated?.(ev.payload);
-      })
-    );
-  }
-  if (handlers.onUpdateAvailable) {
-    unlisteners.push(
-      await listen<UpdateCheckResult>('update-available', (ev) => {
-        handlers.onUpdateAvailable?.(ev.payload);
-      })
-    );
-  }
-  if (handlers.onNavigateTab) {
-    unlisteners.push(
-      await listen<string>('navigate-tab', (ev) => {
-        handlers.onNavigateTab?.(ev.payload);
-      })
-    );
-  }
-  if (handlers.onUpdateProgress) {
-    unlisteners.push(
-      await listen<UpdateProgressEvent>('update-progress', (ev) => {
-        handlers.onUpdateProgress?.(ev.payload);
+      await listen(BACKEND_EVENTS[key], (ev) => {
+        (handlers[key] as ((payload: unknown) => void) | undefined)?.(ev.payload);
       })
     );
   }
