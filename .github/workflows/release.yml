@@ -74,16 +74,61 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Public Ed25519 key (base64, from `scripts/release-checksums.sh --pubkey`)
+          # baked into the app so it verifies signed checksum sidecars. Empty/unset
+          # means the app only checks the checksum (integrity, not authenticity).
+          COLAB_DASHBOARD_UPDATE_PUBKEY: ${{ vars.COLAB_DASHBOARD_UPDATE_PUBKEY }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Colab Dashboard ${{ github.ref_name }}"
           releaseBody: "Ready-to-download Linux (.AppImage, .deb) and Windows (.exe NSIS, .msi) installers for Colab Dashboard."
-          releaseDraft: false
+          # Stay a draft until the checksum/signature sidecars are uploaded (see the
+          # `finalize-release` job); clients never see a half-published release.
+          releaseDraft: true
           prerelease: false
           # `tauri build` embeds ui/dist (custom-protocol), see AGENTS.md
           args: ${{ matrix.args }} -- --locked
+
+      - name: Create and upload update checksum sidecars
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPDATE_SIGNING_KEY_PEM: ${{ secrets.COLAB_DASHBOARD_UPDATE_SIGNING_KEY }}
+          UPDATE_PUBKEY: ${{ vars.COLAB_DASHBOARD_UPDATE_PUBKEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$UPDATE_SIGNING_KEY_PEM" ]]; then
+            key_file="$RUNNER_TEMP/update-signing-key.pem"
+            (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY_PEM" > "$key_file")
+            export COLAB_DASHBOARD_UPDATE_SIGNING_KEY="$key_file"
+          elif [[ -n "$UPDATE_PUBKEY" ]]; then
+            echo "COLAB_DASHBOARD_UPDATE_PUBKEY is set but the COLAB_DASHBOARD_UPDATE_SIGNING_KEY secret is empty; the built app would refuse every update." >&2
+            exit 1
+          fi
+          bundle=src-tauri/target/release/bundle
+          scripts/release-checksums.sh "$bundle"
+          files=()
+          while IFS= read -r -d '' f; do files+=("$f"); done < <(
+            find "$bundle" -maxdepth 3 -type f \( -name '*.sha256' -o -name '*.sha256.sig' \) -print0)
+          [[ ${#files[@]} -gt 0 ]] || { echo "no checksum sidecars produced" >&2; exit 1; }
+          gh release upload "${{ github.ref_name }}" "${files[@]}" --clobber
+          rm -f "${key_file:-}"
 
       - name: Build release binary (dry run, no publish)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
         working-directory: src-tauri
         run: cargo build --release --locked --features custom-protocol
+
+  finalize-release:
+    # Publish the draft only after every platform uploaded its installers and
+    # sidecars. /releases/latest ignores drafts, so updaters never see a release
+    # whose checksum or signature files are still missing.
+    needs: publish-tauri
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ github.ref_name }}" --repo "${{ github.repository }}" --draft=false
