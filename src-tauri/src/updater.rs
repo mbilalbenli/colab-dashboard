@@ -770,6 +770,31 @@ async fn download_into(
     Ok(())
 }
 
+/// Refuses an asset whose file name does not carry the release's version
+/// (e.g. `Colab.Dashboard_0.2.5_amd64.AppImage` for tag `v0.2.5`). Checksums
+/// and signatures cover bytes, not the tag, so without this an older signed
+/// package re-posted under a newer tag would verify and silently downgrade.
+fn ensure_asset_matches_tag(asset_name: &str, tag: &str) -> Result<(), String> {
+    let version = tag.trim().trim_start_matches(['v', 'V']);
+    // The version must stand alone: not preceded by a digit/letter/dot
+    // ("10.2.5") and not continued by a digit or ".<digit>" ("0.2.50", "0.2.5.1").
+    let matches = !version.is_empty()
+        && asset_name.match_indices(version).any(|(i, _)| {
+            let before = asset_name[..i].chars().next_back();
+            let rest = &asset_name[i + version.len()..];
+            let continues_number = rest.starts_with(|c: char| c.is_ascii_digit())
+                || (rest.starts_with('.') && rest[1..].starts_with(|c: char| c.is_ascii_digit()));
+            !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '.') && !continues_number
+        });
+    if matches {
+        Ok(())
+    } else {
+        Err(format!(
+            "Release asset {asset_name} does not carry the release version {version}; refusing to install"
+        ))
+    }
+}
+
 /// Where a verified download ends up.
 struct DownloadTarget {
     dir: PathBuf,
@@ -861,12 +886,15 @@ fn download_progress_reporter(
 
 async fn fetch_latest_release(
     client: &reqwest::Client,
+    policy: &UrlPolicy,
     api_base: &str,
     repo: &str,
 ) -> Result<Option<GitHubRelease>, String> {
-    let latest_url = format!("{api_base}/repos/{repo}/releases/latest");
+    // The release JSON is the trust root for asset URLs and GitHub digests, so
+    // it is subject to the same host policy as the downloads.
+    let latest_url = policy.check(&format!("{api_base}/repos/{repo}/releases/latest"))?;
     let resp = client
-        .get(&latest_url)
+        .get(latest_url)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -874,9 +902,9 @@ async fn fetch_latest_release(
 
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         // Fallback: list releases in case only prereleases exist or no release yet
-        let list_url = format!("{api_base}/repos/{repo}/releases?per_page=5");
+        let list_url = policy.check(&format!("{api_base}/repos/{repo}/releases?per_page=5"))?;
         let list_resp = client
-            .get(&list_url)
+            .get(list_url)
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
@@ -914,7 +942,7 @@ async fn check_for_updates_inner(
 
     let policy = UrlPolicy::for_api_base(&api_base);
     let client = build_http_client(&policy, 20)?;
-    let release = fetch_latest_release(&client, &api_base, &repo).await?;
+    let release = fetch_latest_release(&client, &policy, &api_base, &repo).await?;
 
     let result = match &release {
         None => UpdateCheckResult {
@@ -1016,6 +1044,9 @@ pub async fn install_update(
     let policy = UrlPolicy::for_api_base(&github_api_base());
     let public_key = configured_public_key()?;
     let asset = select_release_asset(&release.assets, &mode);
+    if let Some(a) = asset {
+        ensure_asset_matches_tag(&a.name, &release.tag_name)?;
+    }
     let progress = download_progress_reporter(app_handle.clone());
 
     // Downloads `asset` into `dest_dir/final_name` after verification.
@@ -1827,6 +1858,43 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read(path).unwrap(), VEC_PAYLOAD);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn asset_must_carry_the_release_version() {
+        assert!(ensure_asset_matches_tag("Colab.Dashboard_0.2.5_amd64.AppImage", "v0.2.5").is_ok());
+        assert!(ensure_asset_matches_tag("Colab.Dashboard_0.3.0-rc.1_x64-setup.exe", "v0.3.0-rc.1").is_ok());
+        // Old package replayed under a newer tag.
+        assert!(ensure_asset_matches_tag("Colab.Dashboard_0.2.5_amd64.AppImage", "v0.3.0").is_err());
+        // Prefix/suffix lookalikes do not count.
+        assert!(ensure_asset_matches_tag("Colab.Dashboard_10.2.5_amd64.AppImage", "v0.2.5").is_err());
+        assert!(ensure_asset_matches_tag("Colab.Dashboard_0.2.50_amd64.AppImage", "v0.2.5").is_err());
+        assert!(ensure_asset_matches_tag("Colab.Dashboard_0.2.5.1_amd64.AppImage", "v0.2.5").is_err());
+        assert!(ensure_asset_matches_tag("anything.AppImage", "").is_err());
+    }
+
+    #[tokio::test]
+    async fn release_api_is_subject_to_the_url_policy() {
+        let release = r#"{"tag_name":"v9.9.9","assets":[]}"#;
+        let base = serve(vec![(
+            "/repos/o/r/releases/latest".to_string(),
+            Reply::Body(release.as_bytes().to_vec()),
+        )])
+        .await;
+        let policy = UrlPolicy::for_api_base(&base);
+        let client = build_http_client(&policy, 10).unwrap();
+        let rel = fetch_latest_release(&client, &policy, &base, "o/r").await.unwrap().unwrap();
+        assert_eq!(rel.tag_name, "v9.9.9");
+
+        // Plain HTTP to a non-loopback API base is refused before any request.
+        let insecure = UrlPolicy::for_api_base("http://mirror.example");
+        let err = fetch_latest_release(&client, &insecure, "http://mirror.example", "o/r")
+            .await
+            .unwrap_err();
+        assert!(err.contains("untrusted"), "{err}");
+        // Same for the loopback server when the policy does not include it.
+        let err = fetch_latest_release(&client, &UrlPolicy::default(), &base, "o/r").await.unwrap_err();
+        assert!(err.contains("untrusted"), "{err}");
     }
 
     #[cfg(unix)]
