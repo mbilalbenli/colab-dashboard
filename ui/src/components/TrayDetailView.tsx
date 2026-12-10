@@ -285,7 +285,7 @@ export const TrayDetailView: React.FC = () => {
     }
 
     return result;
-  }, [dashboard, machinesSnap, lang, t]);
+  }, [dashboard, machinesSnap, t]);
 
   const usage = machinesSnap?.usage ?? dashboard?.usage;
   const activeCount = Math.max(rows.length, usage?.active_assignments ?? 0);

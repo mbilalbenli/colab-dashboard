@@ -119,7 +119,8 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
     setVisibleMsgCount(CHAT_WINDOW_STEP);
   }, [activeThread?.id]);
 
-  const allMessages = activeThread?.messages ?? [];
+  const threadMessages = activeThread?.messages;
+  const allMessages = useMemo(() => threadMessages ?? [], [threadMessages]);
   const visibleMessages = useMemo(() => {
     if (allMessages.length <= visibleMsgCount) return allMessages;
     return allMessages.slice(allMessages.length - visibleMsgCount);
@@ -211,6 +212,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
     onPendingPromptConsumed?.();
     void handleSend(pendingPrompt.text);
     // Deliberately keyed on the prompt token only: re-running on every handler identity change would resend the prompt.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingPrompt?.token, activeThread?.id]);
 
   const commitRename = async () => {

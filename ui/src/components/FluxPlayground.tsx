@@ -296,6 +296,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
     onPendingPromptConsumed?.();
     void handleGenerate(pendingPrompt.text);
     // Deliberately keyed on the prompt token only: re-running on every handler identity change would resend the prompt.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingPrompt?.token]);
 
   const downloadImage = (img: ImageHistoryEntry) => {

@@ -264,7 +264,7 @@ export const App: React.FC = () => {
       setActiveTour(view as TourSectionId);
     }, 280);
     return () => clearTimeout(timer);
-  }, [view, stateLoaded, completedToursKey, setupGateActive, tourOpen]);
+  }, [view, stateLoaded, completedToursKey, setupGateActive, tourOpen, shaSyncedRef]);
 
   const completedSections = state?.config.completed_tour_sections ?? [];
 

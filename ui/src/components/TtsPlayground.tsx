@@ -189,6 +189,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
     onPendingPromptConsumed?.();
     void handleSynthesize(pendingPrompt.text);
     // Deliberately keyed on the prompt token only: re-running on every handler identity change would resend the prompt.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingPrompt?.token]);
 
   return (

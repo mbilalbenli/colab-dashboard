@@ -120,6 +120,9 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
   }, [currentStep]);
 
   // Place the card using its real height rather than a guess, so it never overlaps the target.
+  // Intentionally runs after every render: the card height can change with any content/layout update,
+  // and the >1px guard stops the setState from looping.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
     const h = cardRef.current?.offsetHeight;
     if (h && Math.abs(h - cardHeight) > 1) setCardHeight(h);
