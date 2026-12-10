@@ -1,67 +1,20 @@
-import { cacheLanguage, initialLanguage } from './lib/language';
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Code2,
-  FileText,
-  Image as ImageIcon,
-  Info,
-  LayoutDashboard,
-  Loader2,
-  MessageSquare,
-  Plug,
-  Route,
-  Server,
-  Settings,
-  Volume2,
-  X,
-} from 'lucide-react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Loader2, X } from 'lucide-react';
 import type {
   AppConfig,
-  ColabAccountSummary,
-  ColabSetupStatus,
-  DashboardState,
-  DriveConnectionState,
-  LanguageCode,
   ModelEntry,
-  OAuthPendingInfo,
-  ServiceConfig,
   ServiceId,
   TourSectionId,
-  UsageSnapshot,
+  UpdateCheckResult,
 } from './types/api';
-import { translations } from './i18n/translations';
-import { formatUserError } from './i18n/errorMessages';
 import { parseEligibleGpus } from './lib/gpu';
+import { formatUserError } from './i18n/errorMessages';
 import {
-  addCustomModel,
-  cancelAddAccount,
-  checkColabSetup,
-  completeAddAccount,
   completeTourSection,
-  confirmDriveAuth,
-  connectDrive,
   dismissOnboarding,
   getCachedUpdateStatus,
-  getDashboardState,
-  importCliAccount,
   isTauriEnv,
-  killAllVms,
-  refreshAllAccountsUsage,
-  refreshUsage,
-  removeAccount,
-  removeCustomModel,
   resetTutorials,
-  saveConfig,
-  setupPersistentDrive,
-  startAddAccount,
-  startService,
-  stopService,
-  stopServices,
-  switchAccount,
-  switchAccountWithStop,
-  syncTutorialSha,
 } from './api/tauri';
 import { TopBar } from './components/TopBar';
 import { QuickLaunchBar } from './components/QuickLaunchBar';
@@ -83,11 +36,22 @@ import {
   LiveLogsPage,
   LiveMcpPage,
   LiveSettingsPage,
-  McpAttentionBadge,
 } from './app/LiveFeedViews';
 import { appendLogEntry, upsertMcpRecord } from './app/liveFeeds';
-import { useLiveFeeds } from './app/useLiveFeeds';
+import {
+  applyDriveState,
+  applyUsageUpdate,
+  driveConnectionOf,
+  resolveAccountsUpdateState,
+} from './app/dashboardState';
+import { Sidebar, type ViewId } from './app/Sidebar';
+import { useAccountActions } from './app/useAccountActions';
 import { useBackendEvents } from './app/useBackendEvents';
+import { useConfigActions } from './app/useConfigActions';
+import { useDashboardData } from './app/useDashboardData';
+import { useLiveFeeds } from './app/useLiveFeeds';
+import { useServiceActions } from './app/useServiceActions';
+import { useToast } from './app/useToast';
 import { SpotlightTour } from './tour/SpotlightTour';
 import { TUTORIAL_SHA } from './tour/tutorialSha';
 import { TOUR_SECTION_ORDER } from './tour/tourSteps';
@@ -98,225 +62,68 @@ import {
   type TourExit,
 } from './tour/guidance';
 
-type ViewId = TourSectionId | 'router' | 'machines';
-
-type ToastTone = 'info' | 'error';
-
-/** Errors carry longer, actionable text, so they stay up longer than confirmations. */
-export const TOAST_DURATION_MS: Record<ToastTone, number> = { info: 3000, error: 7000 };
-
-function usageTimestampMs(u: UsageSnapshot | null | undefined): number {
-  if (!u) return 0;
-  return Date.parse(u.last_refreshed_at ?? u.last_updated_at ?? '') || 0;
-}
-
-function emptyUsageSnapshot(accountId: string | null = null): UsageSnapshot {
-  return {
-    balance_cu: null,
-    usage_rate_per_hour: null,
-    active_assignments: 0,
-    session_cu_spent: 0,
-    daily_cu_spent: 0,
-    daily_date: '',
-    last_updated_at: null,
-    last_refreshed_at: null,
-    account_id: accountId,
-    guardrail_triggered: false,
-    guardrail_reason: null,
-    raw_output: null,
-  };
-}
-
-function resolveAccountsUpdateState(
-  prev: DashboardState,
-  rawAccounts: ColabAccountSummary[]
-): Pick<DashboardState, 'accounts' | 'active_account_id' | 'usage'> {
-  const list = Array.isArray(rawAccounts) ? rawAccounts : [];
-  const active = list.find((a) => a.is_active) ?? null;
-
-  let nextUsage = prev.usage;
-  let preservePrevUsageOnActiveRow = false;
-
-  if (!active) {
-    nextUsage = prev.active_account_id != null ? emptyUsageSnapshot() : prev.usage;
-  } else if (active.id !== prev.active_account_id) {
-    nextUsage = active.usage ?? emptyUsageSnapshot(active.id);
-  } else if (
-    active.usage != null &&
-    (usageTimestampMs(active.usage) >= usageTimestampMs(prev.usage) ||
-      prev.usage.account_id !== active.id)
-  ) {
-    nextUsage = active.usage;
-  } else if (active.usage != null && prev.usage.account_id === active.id) {
-    preservePrevUsageOnActiveRow = true;
-  }
-
-  const nextAccounts = preservePrevUsageOnActiveRow
-    ? list.map((acc) => (acc.id === active?.id ? { ...acc, usage: prev.usage } : acc))
-    : list;
-
-  return {
-    accounts: nextAccounts,
-    active_account_id: active?.id ?? null,
-    usage: nextUsage,
-  };
-}
-
-function buildRouterUrls(port: number) {
-  return {
-    api_base_url: `http://127.0.0.1:${port}/v1`,
-    openai_base_url: `http://127.0.0.1:${port}/openai/v1`,
-    anthropic_base_url: `http://127.0.0.1:${port}/anthropic`,
-  };
-}
-
-function normalizeDashboardState(raw: DashboardState): DashboardState {
-  const port = raw.config?.api_port ?? 8765;
-  const fallback = buildRouterUrls(port);
-  return {
-    ...raw,
-    api_base_url: raw.api_base_url || fallback.api_base_url,
-    openai_base_url: raw.openai_base_url || fallback.openai_base_url,
-    anthropic_base_url: raw.anthropic_base_url || fallback.anthropic_base_url,
-    drive_status: raw.drive_status ?? 'disabled',
-    drive_auth_url: raw.drive_auth_url ?? null,
-    drive_error: raw.drive_error ?? null,
-    drive_cache_path: raw.drive_cache_path ?? raw.config.drive_cache_path,
-    accounts: Array.isArray(raw.accounts) ? raw.accounts : [],
-    active_account_id: raw.active_account_id ?? null,
-  };
-}
+export { TOAST_DURATION_MS } from './app/useToast';
 
 export const App: React.FC = () => {
   const [view, setView] = useState<ViewId>('dashboard');
-  const [state, setState] = useState<DashboardState | null>(null);
-  const [usageLoading, setUsageLoading] = useState(true);
+  const { toast, showToast, dismissToast } = useToast();
+  const dashboard = useDashboardData(showToast);
+  const {
+    state,
+    setState,
+    usageLoading,
+    setUsageLoading,
+    setupStatus,
+    setupChecking,
+    syncSetup,
+    syncState,
+    language,
+    t,
+    shaSyncedRef,
+    mutationEpochRef,
+  } = dashboard;
   // Live logs, MCP activity and update progress live in stores outside App state so their
   // high-frequency events only re-render the views that show them.
   const { feeds, syncLogs, syncMcp, clearLogs: handleClearLogs } = useLiveFeeds();
+  const {
+    busyService,
+    handleServiceConfigPatch,
+    handleStartService,
+    handleStopService,
+    handleStopSelectedVms,
+  } = useServiceActions(dashboard, showToast, syncLogs);
+  const {
+    handleRefreshUsage,
+    handleSwitchAccount,
+    handleSwitchAccountWithStop,
+    handleRemoveAccount,
+    handleCancelAddAccount,
+    handleStartAddAccount,
+    handleCompleteAddAccount,
+    handleImportCliAccount,
+    handleRefreshAllAccountsUsage,
+  } = useAccountActions(dashboard, showToast);
+  const {
+    handleSaveConfig,
+    handleConnectDrive,
+    handleConfirmDriveAuth,
+    handleToggleFastMode,
+    handleSetupPersistentDriveFromBar,
+    handleAddCustomModel,
+    handleRemoveCustomModel,
+  } = useConfigActions(dashboard, showToast);
+
   const [consoleFilter, setConsoleFilter] = useState<LogFilter>('all');
-  const [busyService, setBusyService] = useState<Record<ServiceId, boolean>>({
-    qwen_vl: false,
-    flux: false,
-    tts_tr: false,
-  });
   const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [activeTour, setActiveTour] = useState<TourSectionId | null>(null);
-  const [toast, setToast] = useState<{ text: string; tone: ToastTone } | null>(null);
   const [pendingPrompts, setPendingPrompts] = useState<
     Partial<Record<ServiceId, { text: string; token: number } | null>>
   >({});
   const quickLaunchTokenRef = useRef(0);
-  const [setupStatus, setSetupStatus] = useState<ColabSetupStatus | null>(null);
-  const [setupChecking, setSetupChecking] = useState(false);
   const [onboardingLocalDismissed, setOnboardingLocalDismissed] = useState(false);
   const [onboardingForcedOpen, setOnboardingForcedOpen] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<import('./types/api').UpdateCheckResult | null>(
-    null
-  );
-
-  const shaSyncedRef = useRef(false);
-  const setupCheckedRef = useRef(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const promptedSectionsRef = useRef<Set<TourSectionId>>(new Set());
-  const mutationEpochRef = useRef(0);
-  const oauthAttemptEpochRef = useRef(0);
-  // Service-card config edits are applied optimistically and saved serially; while any is in
-  // flight, `desiredConfigRef` holds the cumulative config so rapid edits never drop each other.
-  const desiredConfigRef = useRef<AppConfig | null>(null);
-  const configSaveChainRef = useRef<Promise<unknown>>(Promise.resolve());
-  const configSavesInFlightRef = useRef(0);
-
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dismissToast = useCallback(() => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = null;
-    setToast(null);
-  }, []);
-  const showToast = useCallback((msg: string, tone: ToastTone = 'info') => {
-    setToast({ text: msg, tone });
-    // One timer for the single toast slot: an older timer must not dismiss a newer toast that
-    // happens to carry the same text.
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => {
-      toastTimerRef.current = null;
-      setToast(null);
-    }, TOAST_DURATION_MS[tone]);
-  }, []);
-  useEffect(
-    () => () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    },
-    []
-  );
-
-  const syncSetup = useCallback(async () => {
-    setSetupChecking(true);
-    try {
-      const res = await checkColabSetup();
-      if (res && typeof res === 'object' && 'cli_found' in res) {
-        setSetupStatus(res);
-      }
-    } catch {
-      // ignore setup probe error on startup
-    } finally {
-      setSetupChecking(false);
-    }
-  }, []);
-
-  // Before settings load there is no config yet; fall back to the cached/browser language so the
-  // boot screen isn't always Turkish.
-  const [bootLanguage] = useState<LanguageCode>(() => initialLanguage());
-  const language: LanguageCode = state?.config.language ?? bootLanguage;
-  const t = translations[language];
-  const tRef = useRef(t);
-  tRef.current = t;
-
-  // Keep the document language in step with the UI so screen readers pick the right voice and
-  // CSS `text-transform: uppercase` follows Turkish casing rules (i → İ) only for Turkish.
-  useEffect(() => {
-    document.documentElement.lang = language;
-  }, [language]);
-
-  const loadedLanguage = state?.config.language;
-  useEffect(() => {
-    if (loadedLanguage) cacheLanguage(loadedLanguage);
-  }, [loadedLanguage]);
-
-  const syncState = useCallback(async () => {
-    const startEpoch = mutationEpochRef.current;
-    try {
-      const next = await getDashboardState();
-      if (startEpoch !== mutationEpochRef.current) return;
-      // A poll that starts and finishes during a pending config save would revert the edit.
-      if (configSavesInFlightRef.current > 0 && shaSyncedRef.current) return;
-      if (!shaSyncedRef.current) {
-        shaSyncedRef.current = true;
-        try {
-          const syncedCfg = await syncTutorialSha(TUTORIAL_SHA);
-          next.config = syncedCfg;
-        } catch {
-          // ignore if backend does not support sha sync yet
-        }
-        if (startEpoch !== mutationEpochRef.current) return;
-      }
-      setState(normalizeDashboardState(next));
-      if (!setupCheckedRef.current && !next.config.onboarding_dismissed) {
-        setupCheckedRef.current = true;
-        void syncSetup();
-      }
-      if (
-        next.usage.balance_cu != null ||
-        next.usage.last_updated_at != null ||
-        next.usage.last_refreshed_at != null
-      ) {
-        setUsageLoading(false);
-      }
-    } catch (e) {
-      if (startEpoch === mutationEpochRef.current) {
-        showToast(`${tRef.current.toasts.syncFailed} ${formatUserError(e, tRef.current)}`, 'error');
-      }
-    }
-  }, [showToast, syncSetup]);
 
   // Initial load
   useEffect(() => {
@@ -331,7 +138,7 @@ export const App: React.FC = () => {
 
     const loadingCap = setTimeout(() => setUsageLoading(false), 6000);
     return () => clearTimeout(loadingCap);
-  }, [syncState, syncLogs, syncMcp]);
+  }, [syncState, syncLogs, syncMcp, setUsageLoading]);
 
   // Tauri live event subscriptions
   useBackendEvents({
@@ -365,41 +172,10 @@ export const App: React.FC = () => {
     },
     onUsageUpdated: (usage) => {
       setUsageLoading(false);
-      setState((prev) => {
-        if (!prev) return prev;
-        const targetId = usage.account_id ?? prev.active_account_id ?? null;
-        const accounts = (prev.accounts ?? []).map((acc) =>
-          (targetId && acc.id === targetId) || (!targetId && acc.is_active)
-            ? { ...acc, usage }
-            : acc
-        );
-        const isForActiveAccount =
-          !usage.account_id || usage.account_id === prev.active_account_id;
-        return {
-          ...prev,
-          usage: isForActiveAccount ? usage : prev.usage,
-          accounts,
-        };
-      });
+      setState((prev) => (prev ? applyUsageUpdate(prev, usage) : prev));
     },
     onDriveStateChanged: (drive) => {
-      setState((prev) =>
-        prev
-          ? {
-              ...prev,
-              drive_status: drive.drive_status,
-              drive_auth_url: drive.drive_auth_url,
-              drive_error: drive.drive_error,
-              drive_cache_path: drive.drive_cache_path,
-              drive_account_email: drive.drive_account_email ?? prev.drive_account_email ?? null,
-              drive_used_gb: drive.drive_used_gb ?? prev.drive_used_gb ?? null,
-              drive_total_gb: drive.drive_total_gb ?? prev.drive_total_gb ?? null,
-              drive_cache_used_gb: drive.drive_cache_used_gb ?? prev.drive_cache_used_gb ?? null,
-              drive_persistent_configured:
-                drive.drive_persistent_configured ?? prev.drive_persistent_configured ?? false,
-            }
-          : prev
-      );
+      setState((prev) => (prev ? applyDriveState(prev, drive) : prev));
     },
     onAccountsUpdated: (accounts) => {
       setState((prev) => {
@@ -498,208 +274,6 @@ export const App: React.FC = () => {
     ).length;
   }, [state]);
 
-  const handleSaveConfig = async (nextConfig: AppConfig) => {
-    mutationEpochRef.current += 1;
-    try {
-      const saved = await saveConfig(nextConfig);
-      mutationEpochRef.current += 1;
-      const urls = buildRouterUrls(saved.api_port);
-      const portToken = `:${saved.api_port}/`;
-      try {
-        const fresh = await getDashboardState();
-        setState(
-          normalizeDashboardState({
-            ...fresh,
-            config: saved,
-            api_base_url:
-              fresh.api_base_url && fresh.api_base_url.includes(portToken)
-                ? fresh.api_base_url
-                : urls.api_base_url,
-            openai_base_url:
-              fresh.openai_base_url && fresh.openai_base_url.includes(portToken)
-                ? fresh.openai_base_url
-                : urls.openai_base_url,
-            anthropic_base_url:
-              fresh.anthropic_base_url && fresh.anthropic_base_url.includes(portToken)
-                ? fresh.anthropic_base_url
-                : urls.anthropic_base_url,
-          })
-        );
-      } catch {
-        setState((prev) =>
-          prev
-            ? {
-                ...prev,
-                config: saved,
-                ...urls,
-                drive_status: saved.use_drive_cache
-                  ? prev.drive_status === 'disabled' || prev.drive_status === 'error'
-                    ? 'configured'
-                    : prev.drive_status ?? 'configured'
-                  : 'disabled',
-                drive_auth_url: saved.use_drive_cache ? prev.drive_auth_url ?? null : null,
-                drive_error: saved.use_drive_cache ? prev.drive_error ?? null : null,
-                drive_cache_path: saved.drive_cache_path,
-              }
-            : prev
-        );
-      }
-      showToast(translations[saved.language].settings.saved);
-    } catch (err) {
-      showToast(formatUserError(err, t), 'error');
-      throw err;
-    }
-  };
-
-  const handleServiceConfigPatch = async (
-    serviceId: ServiceId,
-    patch: Partial<ServiceConfig>
-  ) => {
-    if (!state) return;
-    const base = desiredConfigRef.current ?? state.config;
-    const nextConfig: AppConfig = {
-      ...base,
-      services: {
-        ...base.services,
-        [serviceId]: {
-          ...base.services[serviceId],
-          ...patch,
-        },
-      },
-    };
-    desiredConfigRef.current = nextConfig;
-    configSavesInFlightRef.current += 1;
-    mutationEpochRef.current += 1;
-    setState((prev) => (prev ? { ...prev, config: nextConfig } : prev));
-
-    const run = configSaveChainRef.current.then(() => saveConfig(nextConfig));
-    configSaveChainRef.current = run.catch(() => undefined);
-    let failed = false;
-    try {
-      const saved = await run;
-      mutationEpochRef.current += 1;
-      if (configSavesInFlightRef.current === 1) {
-        setState((prev) => (prev ? { ...prev, config: saved } : prev));
-      }
-    } catch (e) {
-      failed = true;
-      showToast(formatUserError(e, t), 'error');
-    } finally {
-      configSavesInFlightRef.current -= 1;
-      if (configSavesInFlightRef.current === 0) {
-        desiredConfigRef.current = null;
-        // Roll the optimistic edit back to whatever the backend actually holds.
-        if (failed) void syncState();
-      }
-    }
-  };
-
-  const handleStartService = async (serviceId: ServiceId) => {
-    mutationEpochRef.current += 1;
-    setBusyService((b) => ({ ...b, [serviceId]: true }));
-    try {
-      const next = await startService(serviceId);
-      mutationEpochRef.current += 1;
-      setState(normalizeDashboardState(next));
-      void syncLogs();
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-    } finally {
-      setBusyService((b) => ({ ...b, [serviceId]: false }));
-    }
-  };
-
-  const handleStopService = async (serviceId: ServiceId) => {
-    mutationEpochRef.current += 1;
-    setBusyService((b) => ({ ...b, [serviceId]: true }));
-    try {
-      const next = await stopService(serviceId);
-      mutationEpochRef.current += 1;
-      setState(normalizeDashboardState(next));
-      void syncLogs();
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-    } finally {
-      setBusyService((b) => ({ ...b, [serviceId]: false }));
-    }
-  };
-
-  const handleStopSelectedVms = async (ids: ServiceId[], stopAll: boolean) => {
-    if (ids.length === 0 && !stopAll) return;
-    mutationEpochRef.current += 1;
-    try {
-      const next = stopAll
-        ? await killAllVms()
-        : ids.length === 1
-        ? await stopService(ids[0])
-        : await stopServices(ids);
-      mutationEpochRef.current += 1;
-      setState(normalizeDashboardState(next));
-      void syncLogs();
-      showToast(
-        stopAll
-          ? t.toasts.allVmsStopped
-          : t.toasts.vmsStoppedCount.replace('{count}', String(ids.length))
-      );
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-    }
-  };
-
-  const handleRefreshUsage = async () => {
-    setUsageLoading(true);
-    try {
-      const usage = await refreshUsage();
-      setState((prev) => {
-        if (!prev) return prev;
-        const targetId = usage.account_id ?? prev.active_account_id ?? null;
-        const accounts = (prev.accounts ?? []).map((acc) =>
-          (targetId && acc.id === targetId) || (!targetId && acc.is_active)
-            ? { ...acc, usage }
-            : acc
-        );
-        const isForActiveAccount =
-          !usage.account_id || usage.account_id === prev.active_account_id;
-        return {
-          ...prev,
-          usage: isForActiveAccount ? usage : prev.usage,
-          accounts,
-        };
-      });
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-    } finally {
-      setUsageLoading(false);
-    }
-  };
-
-  const handleConnectDrive = async (): Promise<DriveConnectionState> => {
-    mutationEpochRef.current += 1;
-    try {
-      const drive = await connectDrive();
-      mutationEpochRef.current += 1;
-      setState((prev) =>
-        prev
-          ? {
-              ...prev,
-              config:
-                drive.drive_status !== 'disabled' && !prev.config.use_drive_cache
-                  ? { ...prev.config, use_drive_cache: true }
-                  : prev.config,
-              drive_status: drive.drive_status,
-              drive_auth_url: drive.drive_auth_url,
-              drive_error: drive.drive_error,
-              drive_cache_path: drive.drive_cache_path,
-            }
-          : prev
-      );
-      return drive;
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-      throw e;
-    }
-  };
-
   const handleEnableDriveFromOnboarding = async (cachePath: string): Promise<void> => {
     if (!state) return;
     await handleSaveConfig({
@@ -745,70 +319,6 @@ export const App: React.FC = () => {
     void syncSetup();
   };
 
-  const handleConfirmDriveAuth = async (): Promise<DriveConnectionState> => {
-    mutationEpochRef.current += 1;
-    try {
-      const drive = await confirmDriveAuth();
-      mutationEpochRef.current += 1;
-      setState((prev) =>
-        prev
-          ? {
-              ...prev,
-              drive_status: drive.drive_status,
-              drive_auth_url: drive.drive_auth_url,
-              drive_error: drive.drive_error,
-              drive_cache_path: drive.drive_cache_path,
-              drive_account_email: drive.drive_account_email ?? prev.drive_account_email ?? null,
-              drive_used_gb: drive.drive_used_gb ?? prev.drive_used_gb ?? null,
-              drive_total_gb: drive.drive_total_gb ?? prev.drive_total_gb ?? null,
-              drive_cache_used_gb: drive.drive_cache_used_gb ?? prev.drive_cache_used_gb ?? null,
-              drive_persistent_configured:
-                drive.drive_persistent_configured ?? prev.drive_persistent_configured ?? false,
-            }
-          : prev
-      );
-      return drive;
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-      throw e;
-    }
-  };
-
-  const handleToggleFastMode = async (enabled: boolean): Promise<void> => {
-    if (!state) return;
-    await handleSaveConfig({
-      ...state.config,
-      fast_gpu_fallback: enabled,
-    });
-  };
-
-  const handleSetupPersistentDriveFromBar = async (): Promise<void> => {
-    mutationEpochRef.current += 1;
-    try {
-      const drive = await setupPersistentDrive();
-      mutationEpochRef.current += 1;
-      setState((prev) =>
-        prev
-          ? {
-              ...prev,
-              drive_status: drive.drive_status,
-              drive_auth_url: drive.drive_auth_url,
-              drive_error: drive.drive_error,
-              drive_cache_path: drive.drive_cache_path,
-              drive_account_email: drive.drive_account_email ?? prev.drive_account_email ?? null,
-              drive_used_gb: drive.drive_used_gb ?? prev.drive_used_gb ?? null,
-              drive_total_gb: drive.drive_total_gb ?? prev.drive_total_gb ?? null,
-              drive_cache_used_gb: drive.drive_cache_used_gb ?? prev.drive_cache_used_gb ?? null,
-              drive_persistent_configured:
-                drive.drive_persistent_configured ?? prev.drive_persistent_configured ?? false,
-            }
-          : prev
-      );
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-    }
-  };
-
   const handleQuickLaunchSubmit = (service: ServiceId, promptText: string): void => {
     const token = ++quickLaunchTokenRef.current;
     setPendingPrompts((prev) => ({
@@ -823,125 +333,6 @@ export const App: React.FC = () => {
       void handleStartService(service);
     }
     setView(service === 'qwen_vl' ? 'chat' : service === 'flux' ? 'flux' : 'tts');
-  };
-
-  const handleSwitchAccount = async (accountId: string): Promise<void> => {
-    mutationEpochRef.current += 1;
-    try {
-      await switchAccount(accountId);
-      mutationEpochRef.current += 1;
-      const fresh = await getDashboardState();
-      setState(normalizeDashboardState(fresh));
-      showToast(t.toasts.accountSwitched);
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-      throw e;
-    }
-  };
-
-  const handleSwitchAccountWithStop = async (accountId: string): Promise<void> => {
-    mutationEpochRef.current += 1;
-    try {
-      const fresh = await switchAccountWithStop(accountId);
-      mutationEpochRef.current += 1;
-      setState(normalizeDashboardState(fresh));
-      showToast(t.toasts.accountSwitched);
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-      throw e;
-    }
-  };
-
-  const handleRemoveAccount = async (accountId: string): Promise<void> => {
-    mutationEpochRef.current += 1;
-    try {
-      await removeAccount(accountId);
-      mutationEpochRef.current += 1;
-      const fresh = await getDashboardState();
-      setState(normalizeDashboardState(fresh));
-      showToast(t.toasts.accountRemoved);
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-      throw e;
-    }
-  };
-
-  const handleCancelAddAccount = useCallback(() => {
-    oauthAttemptEpochRef.current += 1;
-    void cancelAddAccount();
-  }, []);
-
-  const handleStartAddAccount = async (): Promise<OAuthPendingInfo> => {
-    const attemptEpoch = ++oauthAttemptEpochRef.current;
-    try {
-      return await startAddAccount();
-    } catch (e) {
-      if (attemptEpoch === oauthAttemptEpochRef.current) {
-        showToast(formatUserError(e, t), 'error');
-      }
-      throw e;
-    }
-  };
-
-  const handleCompleteAddAccount = async (
-    codeOrRedirect?: string | null
-  ): Promise<ColabAccountSummary> => {
-    const attemptEpoch = ++oauthAttemptEpochRef.current;
-    mutationEpochRef.current += 1;
-    try {
-      const created = await completeAddAccount(codeOrRedirect ?? null);
-      if (attemptEpoch !== oauthAttemptEpochRef.current) {
-        return created;
-      }
-      mutationEpochRef.current += 1;
-      const fresh = await getDashboardState();
-      if (attemptEpoch !== oauthAttemptEpochRef.current) {
-        return created;
-      }
-      setState(normalizeDashboardState(fresh));
-      showToast(t.toasts.accountAdded.replace('{email}', created.email));
-      return created;
-    } catch (e) {
-      if (attemptEpoch !== oauthAttemptEpochRef.current) {
-        return undefined as unknown as ColabAccountSummary;
-      }
-      showToast(formatUserError(e, t), 'error');
-      throw e;
-    }
-  };
-
-  const handleImportCliAccount = async (): Promise<ColabAccountSummary> => {
-    mutationEpochRef.current += 1;
-    try {
-      const imported = await importCliAccount();
-      mutationEpochRef.current += 1;
-      const fresh = await getDashboardState();
-      setState(normalizeDashboardState(fresh));
-      showToast(t.toasts.cliAccountImported.replace('{email}', imported.email));
-      return imported;
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-      throw e;
-    }
-  };
-
-  const handleRefreshAllAccountsUsage = async (): Promise<ColabAccountSummary[]> => {
-    mutationEpochRef.current += 1;
-    try {
-      const list = await refreshAllAccountsUsage();
-      mutationEpochRef.current += 1;
-      setState((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          ...resolveAccountsUpdateState(prev, list),
-        };
-      });
-      return list;
-    } catch (e) {
-      showToast(formatUserError(e, t), 'error');
-      throw e;
-    }
   };
 
   const handleStartTourSection = (section: TourSectionId) => {
@@ -1015,20 +406,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAddCustomModel = async (model: ModelEntry) => {
-    const catalog = await addCustomModel(model);
-    const fresh = await getDashboardState();
-    setState(normalizeDashboardState({ ...fresh, catalog }));
-    showToast(t.toasts.customModelAdded);
-  };
-
-  const handleRemoveCustomModel = async (modelId: string) => {
-    const catalog = await removeCustomModel(modelId);
-    const fresh = await getDashboardState();
-    setState(normalizeDashboardState({ ...fresh, catalog }));
-    showToast(t.toasts.customModelRemoved);
-  };
-
   if (!state) {
     return (
       <div className="app-boot" role="status" aria-live="polite">
@@ -1039,163 +416,21 @@ export const App: React.FC = () => {
     );
   }
 
-  const driveState: DriveConnectionState = {
-    drive_status: state.drive_status ?? 'disabled',
-    drive_auth_url: state.drive_auth_url ?? null,
-    drive_error: state.drive_error ?? null,
-    drive_cache_path: state.drive_cache_path ?? state.config.drive_cache_path,
-    drive_account_email: state.drive_account_email ?? null,
-    drive_used_gb: state.drive_used_gb ?? null,
-    drive_total_gb: state.drive_total_gb ?? null,
-    drive_cache_used_gb: state.drive_cache_used_gb ?? null,
-    drive_persistent_configured: state.drive_persistent_configured ?? false,
-  };
+  const driveState = driveConnectionOf(state);
   const accounts = state.accounts ?? [];
   const activeAccountId = state.active_account_id ?? null;
 
   return (
     <div className="app-shell">
-      <aside className="sidebar">
-        <div className="sidebar-brand">
-          <div className="brand-icon">
-            <img src="/app-icon.png" alt="" />
-          </div>
-          <h1>{t.appName}</h1>
-        </div>
-
-        <nav className="sidebar-nav" aria-label={t.appName}>
-          <button
-            type="button"
-            className={`nav-item ${view === 'dashboard' ? 'active' : ''}`}
-            aria-current={view === 'dashboard' ? 'page' : undefined}
-            onClick={() => setView('dashboard')}
-          >
-            <LayoutDashboard size={16} />
-            <span>{t.nav.dashboard}</span>
-          </button>
-
-          <div className="nav-group-label" aria-hidden="true">
-            {t.nav.groupStudios}
-          </div>
-          <button
-            type="button"
-            className={`nav-item ${view === 'chat' ? 'active' : ''}`}
-            aria-current={view === 'chat' ? 'page' : undefined}
-            onClick={() => setView('chat')}
-          >
-            <MessageSquare size={16} />
-            <span>{t.nav.chat}</span>
-            <span
-              className={`nav-dot ${state.services.qwen_vl.status}`}
-              title={t.status[state.services.qwen_vl.status]}
-            />
-            <span className="sr-only">{t.status[state.services.qwen_vl.status]}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-item ${view === 'flux' ? 'active' : ''}`}
-            aria-current={view === 'flux' ? 'page' : undefined}
-            onClick={() => setView('flux')}
-          >
-            <ImageIcon size={16} />
-            <span>{t.nav.flux}</span>
-            <span
-              className={`nav-dot ${state.services.flux.status}`}
-              title={t.status[state.services.flux.status]}
-            />
-            <span className="sr-only">{t.status[state.services.flux.status]}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-item ${view === 'tts' ? 'active' : ''}`}
-            aria-current={view === 'tts' ? 'page' : undefined}
-            onClick={() => setView('tts')}
-          >
-            <Volume2 size={16} />
-            <span>{t.nav.tts}</span>
-            <span
-              className={`nav-dot ${state.services.tts_tr.status}`}
-              title={t.status[state.services.tts_tr.status]}
-            />
-            <span className="sr-only">{t.status[state.services.tts_tr.status]}</span>
-          </button>
-
-          <div className="nav-group-label" aria-hidden="true">
-            {t.nav.groupSystem}
-          </div>
-
-          <button
-            type="button"
-            className={`nav-item ${view === 'machines' ? 'active' : ''}`}
-            aria-current={view === 'machines' ? 'page' : undefined}
-            data-testid="nav-machines"
-            onClick={() => setView('machines')}
-          >
-            <Server size={16} />
-            <span>{t.nav.machines}</span>
-            {state.usage.active_assignments > 0 && (
-              <span className="nav-count">{state.usage.active_assignments}</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className={`nav-item ${view === 'router' ? 'active' : ''}`}
-            aria-current={view === 'router' ? 'page' : undefined}
-            data-tour="topbar-api"
-            onClick={() => setView('router')}
-          >
-            <Route size={16} />
-            <span>{t.nav.router}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-item ${view === 'mcp' ? 'active' : ''}`}
-            aria-current={view === 'mcp' ? 'page' : undefined}
-            onClick={() => setView('mcp')}
-          >
-            <Plug size={16} />
-            <span>{t.nav.mcp}</span>
-            <McpAttentionBadge records={feeds.mcpRecords} />
-          </button>
-
-          <button
-            type="button"
-            className={`nav-item ${view === 'logs' ? 'active' : ''}`}
-            aria-current={view === 'logs' ? 'page' : undefined}
-            onClick={() => setView('logs')}
-          >
-            <FileText size={16} />
-            <span>{t.nav.logs}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`nav-item ${view === 'settings' ? 'active' : ''}`}
-            aria-current={view === 'settings' ? 'page' : undefined}
-            onClick={() => setView('settings')}
-          >
-            <Settings size={16} />
-            <span>{t.nav.settings}</span>
-          </button>
-        </nav>
-
-        <div className="sidebar-footer">
-          {!isTauriEnv() && (
-            <div className="mock-banner">
-              <Info size={13} />
-              <span>{t.topbar.mockMode}</span>
-            </div>
-          )}
-          <button type="button" className="btn" onClick={() => setSnippetsOpen(true)}>
-            <Code2 size={14} />
-            {t.dashboard.apiSnippets}
-          </button>
-        </div>
-      </aside>
+      <Sidebar
+        view={view}
+        services={state.services}
+        activeAssignments={state.usage.active_assignments}
+        mcpRecords={feeds.mcpRecords}
+        t={t}
+        onNavigate={setView}
+        onOpenSnippets={() => setSnippetsOpen(true)}
+      />
 
       <div className="main-column">
         <TopBar
