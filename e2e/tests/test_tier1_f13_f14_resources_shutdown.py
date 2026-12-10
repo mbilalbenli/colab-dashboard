@@ -152,7 +152,10 @@ def test_t1_f13_03_ui_service_card_renders_gpu_vram_ram_disk_cpu_for_active_vm(
     assert flux_card.locator("[data-testid='service-resources-flux'], .vm-resources-box").count() == 0, (
         f"Sleeping card should not render live resource box: {flux_txt}"
     )
-    assert not re.search(r"NVIDIA A100|VRAM|Disk|CPU|cores|çekirdek|80\.0\s*GB", flux_txt, re.I), (
+    # The static "GPU (24 GB) < ~34 GB VRAM" model-fit warning is advice about the selected GPU,
+    # not live VM telemetry, so it is excluded from the scan.
+    telemetry_txt = "\n".join(line for line in flux_txt.splitlines() if not re.search(r"<\s*~?\d+\s*GB\s+VRAM", line, re.I))
+    assert not re.search(r"NVIDIA A100|VRAM|Disk|CPU|cores|çekirdek|80\.0\s*GB", telemetry_txt, re.I), (
         f"Sleeping card should not show live VM telemetry: {flux_txt}"
     )
 
