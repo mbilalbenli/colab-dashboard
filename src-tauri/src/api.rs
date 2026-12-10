@@ -1288,9 +1288,8 @@ mod tests {
             .is_err());
     }
 
-    /// A streamed completion must count as in-flight (blocking the idle-timeout
-    /// watchdog) until its body has been fully delivered, for both the OpenAI
-    /// and the Anthropic prefixes.
+    /// A streamed OpenAI-compatible completion must count as in-flight (blocking the
+    /// idle-timeout watchdog) until its body has been fully delivered.
     #[tokio::test]
     async fn streaming_requests_are_tracked_in_flight_until_body_completes() {
         let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<String>(4);
@@ -1367,6 +1366,88 @@ mod tests {
         // The guard drops when the server finishes the body; allow the server task to run.
         for _ in 0..50 {
             if state.request_activity(ServiceId::QwenVl).in_flight == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let activity = state.request_activity(ServiceId::QwenVl);
+        assert_eq!(activity.in_flight, 0);
+        assert!(activity.last_finished_at.is_some());
+
+        gw_handle.abort();
+        mock_handle.abort();
+    }
+
+    /// Anthropic /messages: a request rejected by validation never reaches the VM and must
+    /// not count as activity; a valid one is tracked until its body is delivered.
+    #[tokio::test]
+    async fn anthropic_messages_tracked_in_flight_only_after_validation() {
+        let mock_worker = Router::new()
+            .route(
+                "/health",
+                get(|| async {
+                    Json(json!({"status": "ok", "service": "qwen_vl", "loaded": true, "stage": "ready"}))
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|| async {
+                    Json(json!({
+                        "id": "chatcmpl-a",
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+                    }))
+                }),
+            );
+        let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        let mock_handle = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_worker).await;
+        });
+        let state = AppState::new(AppConfig {
+            auto_wake: false,
+            ..Default::default()
+        });
+        {
+            let mut services = state.services.write().await;
+            let rt = services.get_mut(&ServiceId::QwenVl).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.tunnel_connected = true;
+            rt.local_port = mock_port;
+        }
+        let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gw_addr = gw_listener.local_addr().unwrap();
+        let gw = build_router(Arc::clone(&state));
+        let gw_handle = tokio::spawn(async move {
+            let _ = axum::serve(gw_listener, gw).await;
+        });
+        let client = reqwest::Client::new();
+
+        let bad = client
+            .post(format!("http://{gw_addr}/anthropic/v1/messages"))
+            .body("not json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), 400);
+        let _ = bad.bytes().await;
+        let activity = state.request_activity(ServiceId::QwenVl);
+        assert_eq!(activity.in_flight, 0);
+        assert!(
+            activity.last_finished_at.is_none(),
+            "rejected request must not reset the idle timer"
+        );
+
+        let ok = client
+            .post(format!("http://{gw_addr}/anthropic/v1/messages"))
+            .json(&json!({"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), 200);
+        let _ = ok.bytes().await.unwrap();
+        for _ in 0..50 {
+            if state.request_activity(ServiceId::QwenVl).last_finished_at.is_some() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;

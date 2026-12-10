@@ -63,12 +63,6 @@ pub async fn count_tokens(body: Bytes) -> Response {
 }
 
 pub async fn messages(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
-    let guard = state.begin_request(ServiceId::QwenVl);
-    let resp = messages_inner(state, body).await;
-    crate::api::hold_until_body_done(resp, guard)
-}
-
-async fn messages_inner(state: Arc<AppState>, body: Bytes) -> Response {
     let req: Value = match serde_json::from_slice::<Value>(&body) {
         Ok(v) if v.is_object() => v,
         Ok(_) => {
@@ -106,6 +100,21 @@ async fn messages_inner(state: Arc<AppState>, body: Bytes) -> Response {
         };
 
     let estimated_input_tokens = estimate_input_tokens(&req);
+
+    // Only requests that pass validation and actually reach the VM count as activity
+    // for the idle-timeout watchdog.
+    let guard = state.begin_request(ServiceId::QwenVl);
+    let resp = forward_messages(state, openai_req, req_model, is_stream, estimated_input_tokens).await;
+    crate::api::hold_until_body_done(resp, guard)
+}
+
+async fn forward_messages(
+    state: Arc<AppState>,
+    openai_req: Value,
+    req_model: String,
+    is_stream: bool,
+    estimated_input_tokens: u64,
+) -> Response {
 
     let (initial_status, auto_wake) = {
         let services = state.services.read().await;
