@@ -145,6 +145,15 @@ def find_lingering_pids(sandbox_marker: str) -> List[int]:
     return lingering
 
 
+def _is_running(pid: int) -> bool:
+    """True while `pid` exists and is not a zombie."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return ") Z " not in stat
+
+
 def cleanup_lingering_pids(sandbox_marker: str) -> List[int]:
     pids = find_lingering_pids(sandbox_marker)
     for pid in pids:
@@ -282,8 +291,42 @@ class DashboardProcess:
         text = res["result"]["contents"][0]["text"]
         return json.loads(text)
 
+    def app_pids(self) -> List[int]:
+        """PIDs of the colab-dashboard process itself (not xvfb-run, Xvfb or its children)."""
+        binary = str(self.binary_path)
+        out: List[int] = []
+        for pid in find_lingering_pids(self.env["COLAB_E2E_SANDBOX_MARKER"]):
+            try:
+                argv0 = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0", 1)[0]
+            except OSError:
+                continue
+            if argv0.decode("utf-8", errors="replace") == binary:
+                out.append(pid)
+        return out
+
+    def _terminate_app_first(self, timeout: float = 5.0) -> None:
+        """SIGTERM only the app and wait for its graceful shutdown before the display goes away.
+
+        Signalling the whole xvfb-run group kills Xvfb at the same moment, and GTK then `_exit`s
+        on the lost display connection before the app's own child cleanup runs. That is the
+        abnormal-death path (covered by its own test), not a normal shutdown.
+        """
+        pids = self.app_pids()
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        deadline = time.monotonic() + timeout
+        while pids and time.monotonic() < deadline:
+            pids = [p for p in pids if _is_running(p)]
+            if pids:
+                time.sleep(0.05)
+
     def stop(self) -> List[int]:
         if self.proc is not None:
+            if self.proc.poll() is None:
+                self._terminate_app_first()
             kill_process_group(self.proc)
             self.proc = None
         if self._stdout_file is not None:
@@ -293,9 +336,8 @@ class DashboardProcess:
                 pass
             self._stdout_file = None
         marker = self.env["COLAB_E2E_SANDBOX_MARKER"]
-        # xvfb-run exits immediately on SIGTERM without waiting for colab-dashboard
-        # to finish its graceful child-PGID teardown; allow brief drain window before
-        # flagging genuinely leaked processes.
+        # Children the app SIGTERMed during shutdown may still be exiting; allow a brief drain
+        # window before flagging genuinely leaked processes.
         deadline = time.monotonic() + 2.5
         leaked = find_lingering_pids(marker)
         while leaked and time.monotonic() < deadline:
