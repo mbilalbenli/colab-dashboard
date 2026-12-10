@@ -706,4 +706,49 @@ describe('TopBar', () => {
     await user.click(screen.getByTestId('topbar-add-account-btn'));
     expect(onAddAccountShortcut).toHaveBeenCalledTimes(1);
   });
+
+  it('shows the account-wide VM count with a breakdown tooltip, matching the Machines page', () => {
+    render(
+      <TopBar
+        usage={makeUsage({ active_assignments: 3 })}
+        usageLoading={false}
+        activeVms={1}
+        services={makeServices({ qwen_vl: { status: 'running' } })}
+        apiBaseUrl="http://127.0.0.1:8765/v1"
+        completedTourSections={[]}
+        t={t}
+        onStopServices={vi.fn().mockResolvedValue(undefined)}
+        onRefreshUsage={vi.fn().mockResolvedValue(undefined)}
+        onStartTourSection={vi.fn()}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    const bar = screen.getByTestId('topbar-vm-resources');
+    expect(bar.querySelector('.topbar-vm-count')).toHaveTextContent('3');
+    expect(bar).toHaveAttribute(
+      'title',
+      '3 active VMs on this account: 1 started by this app, 2 from outside it'
+    );
+  });
+
+  it('keeps the plain label when every VM was started by this app', () => {
+    render(
+      <TopBar
+        usage={makeUsage({ active_assignments: 1 })}
+        usageLoading={false}
+        activeVms={1}
+        services={makeServices({ qwen_vl: { status: 'running' } })}
+        apiBaseUrl="http://127.0.0.1:8765/v1"
+        completedTourSections={[]}
+        t={t}
+        onStopServices={vi.fn().mockResolvedValue(undefined)}
+        onRefreshUsage={vi.fn().mockResolvedValue(undefined)}
+        onStartTourSection={vi.fn()}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    const bar = screen.getByTestId('topbar-vm-resources');
+    expect(bar.querySelector('.topbar-vm-count')).toHaveTextContent('1');
+    expect(bar).toHaveAttribute('title', t.topbar.activeVms);
+  });
 });

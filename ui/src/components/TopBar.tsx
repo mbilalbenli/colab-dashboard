@@ -324,6 +324,18 @@ export const TopBar: React.FC<TopBarProps> = ({
       };
     });
 
+  // The account-wide count (same number as the Machines page and its sidebar badge) includes
+  // runtimes started by the CLI or a browser notebook; `activeVms` only covers this app's own
+  // services. Show the total and explain the split in the tooltip.
+  const totalVms = Math.max(activeVms, usage.active_assignments ?? 0);
+  const vmCountTitle =
+    totalVms > activeVms
+      ? t.topbar.activeVmsBreakdown
+          .replace('{total}', String(totalVms))
+          .replace('{own}', String(activeVms))
+          .replace('{other}', String(totalVms - activeVms))
+      : t.topbar.activeVms;
+
   return (
     <>
       <header className="topbar">
@@ -377,9 +389,14 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           )}
 
-          <div className="topbar-vm-bar" data-testid="topbar-vm-resources" title={t.topbar.activeVms}>
-            <Activity size={13} color={activeVms > 0 ? '#10b981' : '#64748b'} />
-            <strong className="topbar-vm-count">{activeVms}</strong>
+          <div
+            className="topbar-vm-bar"
+            data-testid="topbar-vm-resources"
+            title={vmCountTitle}
+            aria-label={vmCountTitle}
+          >
+            <Activity size={13} color={totalVms > 0 ? '#10b981' : '#64748b'} />
+            <strong className="topbar-vm-count">{totalVms}</strong>
             {activeVmResourceSummary.length === 0 ? (
               <span className="topbar-vm-empty">{t.topbar.activeVms}</span>
             ) : (

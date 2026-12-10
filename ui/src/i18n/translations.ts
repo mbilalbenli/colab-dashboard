@@ -112,6 +112,8 @@ export interface Translations {
     cuBalance: string;
     burnRate: string;
     activeVms: string;
+    /** Tooltip for the account-wide VM count; `{total}`, `{own}`, `{other}` are replaced. */
+    activeVmsBreakdown: string;
     apiUrl: string;
     routerEndpoints: string;
     openaiRouter: string;
@@ -712,6 +714,8 @@ export const translations: Record<Language, Translations> = {
       cuBalance: 'CU',
       burnRate: 'Hız',
       activeVms: 'VM',
+      activeVmsBreakdown:
+        'Hesapta {total} aktif makine: {own} tanesini bu uygulama başlattı, {other} tanesi uygulama dışından',
       apiUrl: 'API',
       routerEndpoints: 'Yönlendirici Adresleri',
       openaiRouter: 'OpenAI Uyumlu',
@@ -1355,6 +1359,8 @@ export const translations: Record<Language, Translations> = {
       cuBalance: 'CU',
       burnRate: 'Rate',
       activeVms: 'VMs',
+      activeVmsBreakdown:
+        '{total} active VMs on this account: {own} started by this app, {other} from outside it',
       apiUrl: 'API',
       routerEndpoints: 'Router Endpoints',
       openaiRouter: 'OpenAI Router',
