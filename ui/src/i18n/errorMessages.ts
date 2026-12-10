@@ -1,4 +1,40 @@
+import { errorCodeOf, errorText, type BackendErrorCode } from '../api/backendError';
 import type { Translations } from './translations';
+
+type ErrorKey = Exclude<keyof Translations['errors'], 'httpServer'>;
+
+/** Localized message for each backend error code; `UNKNOWN` falls back to the message text. */
+const CODE_MESSAGES: Record<Exclude<BackendErrorCode, 'UNKNOWN'>, ErrorKey> = {
+  VM_STOP_FAILED: 'stopMayRun',
+  KILL_ALL_PARTIAL: 'killAllPartial',
+  DUPLICATE_STOP_FAILED: 'duplicateGuard',
+  UPDATE_UNVERIFIED: 'updateUnverified',
+  UPDATE_VERIFICATION_FAILED: 'updateVerificationFailed',
+  UPDATE_CHECK_FAILED: 'updateCheckFailed',
+  UPDATE_DOWNLOAD_FAILED: 'updateDownloadFailed',
+  UPDATE_FILE_INVALID: 'updateFileInvalid',
+  UPDATE_NO_ASSET: 'updateNoAsset',
+  AUTH_REQUIRED: 'authExpired',
+  SERVICES_ACTIVE: 'activeVmsBlock',
+  OAUTH_CANCELLED: 'oauthCancelled',
+  OAUTH_TIMEOUT: 'oauthTimeout',
+  SERVICE_SLEEPING: 'serviceSleeping',
+  ACCOUNT_NOT_FOUND: 'accountNotFound',
+  ALREADY_STOPPED: 'alreadyStopped',
+  STOP_FAILED: 'stopFailed',
+  PORT_RANGE: 'invalidPort',
+  PORT_IN_USE: 'portInUse',
+  WORKER_ERROR: 'workerError',
+  STREAM_ERROR: 'streamError',
+  CONNECTION_REFUSED: 'connectionRefused',
+  TIMEOUT: 'timeout',
+};
+
+/** Localized message for a backend error code, or `null` for `UNKNOWN` / unrecognised codes. */
+export function messageForErrorCode(code: string | null | undefined, t: Translations): string | null {
+  if (!code || !Object.prototype.hasOwnProperty.call(CODE_MESSAGES, code)) return null;
+  return t.errors[CODE_MESSAGES[code as keyof typeof CODE_MESSAGES]];
+}
 
 function stripSensitiveDetails(raw: string): string {
   return raw
@@ -16,7 +52,12 @@ function stripSensitiveDetails(raw: string): string {
  * while stripping local filesystem paths and credentials from fallback details.
  */
 export function formatUserError(err: unknown, t: Translations): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '');
+  // Backend errors carry a stable code (see `api/backendError.ts`); map it first so wording
+  // changes in the English message cannot change the category. Messages without a known code
+  // (fetch/HTTP errors, Tauri's own errors, `UNKNOWN`) use the English matching below.
+  const byCode = messageForErrorCode(errorCodeOf(err), t);
+  if (byCode) return byCode;
+  const raw = errorText(err);
   const trimmed = raw.trim();
   if (!trimmed) return t.errors.generic;
 
@@ -135,7 +176,7 @@ export function formatUserError(err: unknown, t: Translations): string {
  * which would drop that warning; it is only stripped of local paths and credentials.
  */
 export function formatStatusMessage(raw: unknown, t: Translations): string {
-  const text = raw instanceof Error ? raw.message : String(raw ?? '');
+  const text = errorText(raw);
   const lower = text.toLowerCase();
   if (!text.trim() || lower.includes('stack backtrace') || lower.includes('traceback (most recent call last)')) {
     return t.errors.generic;
@@ -145,8 +186,14 @@ export function formatStatusMessage(raw: unknown, t: Translations): string {
   return sanitized.length > 600 ? `${sanitized.slice(0, 597)}...` : sanitized;
 }
 
-/** True when a backend status message warns that a Colab VM may still be running (and billing). */
-export function mentionsRunningVm(raw: string | null | undefined): boolean {
+const RUNNING_VM_CODES = new Set<string>(['VM_STOP_FAILED', 'KILL_ALL_PARTIAL', 'DUPLICATE_STOP_FAILED']);
+
+/**
+ * True when a backend status message warns that a Colab VM may still be running (and billing).
+ * `code` is the payload's `error_code` when the backend sent one.
+ */
+export function mentionsRunningVm(raw: string | null | undefined, code?: string | null): boolean {
+  if (code && RUNNING_VM_CODES.has(code)) return true;
   return /still running|burning cu|consuming (?:cu|compute)|retry stop|stop to terminate/i.test(raw ?? '');
 }
 

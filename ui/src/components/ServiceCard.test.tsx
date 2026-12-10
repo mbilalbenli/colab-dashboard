@@ -474,12 +474,12 @@ describe('ServiceCard accessibility', () => {
 
 describe('ServiceCard runtime error', () => {
   const t = translations.en;
-  const renderWithError = (error_message: string, eligibleGpus?: string[]) =>
+  const renderWithError = (error_message: string, eligibleGpus?: string[], error_code?: string) =>
     render(
       <ServiceCard
         serviceId="qwen_vl"
         config={baseConfig}
-        runtime={{ ...baseRuntime, status: 'error', error_message }}
+        runtime={{ ...baseRuntime, status: 'error', error_message, error_code }}
         models={models}
         eligibleGpus={eligibleGpus as never}
         t={t}
@@ -515,6 +515,12 @@ describe('ServiceCard runtime error', () => {
     const box = screen.getByTestId('service-runtime-error');
     expect(box).toHaveTextContent('Tunnel health check timed out after 30s');
     expect(box).toHaveTextContent('is still running and consuming CU');
+    expect(box).toHaveTextContent(t.services.errorHintRunning);
+    expect(box).not.toHaveTextContent(t.services.errorHint);
+  });
+  it('uses the backend error_code to point at Stop when the text lacks running-VM wording', () => {
+    renderWithError('Failed to stop Colab VM `colabdash-qwen_vl`: exit 1', undefined, 'VM_STOP_FAILED');
+    const box = screen.getByTestId('service-runtime-error');
     expect(box).toHaveTextContent(t.services.errorHintRunning);
     expect(box).not.toHaveTextContent(t.services.errorHint);
   });

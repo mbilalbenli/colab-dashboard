@@ -690,7 +690,8 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
   const tm = t.machines;
   const [snap, setSnap] = useState<MachinesSnapshot | null>(null);
   const [loadingList, setLoadingList] = useState(false);
-  const [listError, setListError] = useState<string | null>(null);
+  // Kept as the original Error so a backend error code survives until it is formatted.
+  const [listError, setListError] = useState<string | Error | null>(null);
   const [liveLoad, setLiveLoad] = useState(true);
   const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [confirm, setConfirm] = useState<MachineInfo | null>(null);
@@ -718,7 +719,7 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
       setListError(s.error);
     } catch (e) {
       if (epoch !== listEpochRef.current) return;
-      setListError(String(e));
+      setListError(e instanceof Error ? e : String(e));
     } finally {
       if (epoch === listEpochRef.current) {
         setLoadingList(false);
@@ -751,7 +752,7 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
         );
       }
     } catch (e) {
-      setListError(String(e));
+      setListError(e instanceof Error ? e : String(e));
     } finally {
       probingRef.current = false;
       setProbeStartedAt(null);

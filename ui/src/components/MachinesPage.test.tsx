@@ -410,4 +410,14 @@ describe('MachinesPage concurrency', () => {
     expect(box).toHaveTextContent('network unreachable');
     expect(box).toHaveTextContent(translations.en.machines.listErrorHint);
   });
+  it('localizes a coded backend error from the machine list by its code', async () => {
+    vi.spyOn(api, 'listMachines').mockRejectedValue(
+      new api.BackendError('AUTH_REQUIRED', 'colab sessions: credentials rejected')
+    );
+    vi.spyOn(api, 'probeMachineLoad').mockImplementation(() => new Promise(() => {}));
+    render(<MachinesPage t={translations.tr} language="tr" />);
+    const box = await screen.findByTestId('machines-list-error');
+    expect(box).toHaveTextContent(translations.tr.errors.authExpired);
+    expect(box).not.toHaveTextContent('credentials rejected');
+  });
 });

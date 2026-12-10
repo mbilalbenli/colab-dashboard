@@ -615,6 +615,7 @@ export interface Translations {
     alreadyStopped: string;
     stopFailed: string;
     invalidPort: string;
+    portInUse: string;
     workerError: string;
     streamError: string;
     rateLimited: string;
@@ -1287,6 +1288,7 @@ export const translations: Record<Language, Translations> = {
       alreadyStopped: 'Makine zaten durdurulmuş.',
       stopFailed: 'Makine durdurulamadı. Ayrıntılar için Günlükler sekmesine bakın.',
       invalidPort: 'Port 1 ile 65535 arasında olmalıdır.',
+      portInUse: 'Bu port başka bir uygulama tarafından kullanılıyor. Ayarlardan farklı bir port seçin.',
       workerError: 'Servis hata döndürdü. Ayrıntılar için Günlükler sekmesine bakın.',
       streamError: 'Model sunucusu hata döndürdü. Tekrar deneyin.',
       rateLimited: 'Çok fazla istek gönderildi. Biraz bekleyip tekrar deneyin.',
@@ -1957,6 +1959,7 @@ export const translations: Record<Language, Translations> = {
       alreadyStopped: 'This machine is already stopped.',
       stopFailed: 'Could not stop the machine. Check Logs for details.',
       invalidPort: 'Port must be between 1 and 65535.',
+      portInUse: 'This port is already used by another application. Choose a different port in Settings.',
       workerError: 'The service returned an error. Check Logs for details.',
       streamError: 'The model server returned an error. Try again.',
       rateLimited: 'Too many requests. Wait a moment and try again.',

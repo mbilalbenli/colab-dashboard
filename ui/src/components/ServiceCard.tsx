@@ -587,7 +587,7 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
         <div className="service-error-box" role="alert" data-testid="service-runtime-error">
           <div>{formatStatusMessage(runtime.error_message, t)}</div>
           <div className="service-error-hint">
-            {mentionsRunningVm(runtime.error_message)
+            {mentionsRunningVm(runtime.error_message, runtime.error_code)
               ? t.services.errorHintRunning
               : t.services.errorHint}
           </div>
