@@ -9,9 +9,9 @@ mod inner_tests {
     use super::super::worker::*;
     use crate::accounts::ColabAccountContext;
     use crate::config::{GpuType, ServiceId};
+    use crate::process::kill_child_group;
     use crate::state::{
-        kill_child_group, AppState, BootStage, DriveConnectionState, DriveStatus, ServiceStatus,
-        VmResources,
+        AppState, BootStage, DriveConnectionState, DriveStatus, ServiceStatus, VmResources,
     };
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -260,7 +260,7 @@ colabdash-qwen_vl A100 Running
     async fn process_group_cleanup_terminates_descendants() {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "sleep 30 & wait"]);
-        crate::state::configure_process_group(&mut cmd);
+        crate::process::configure_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let pid = child.id().expect("pid should exist");
 

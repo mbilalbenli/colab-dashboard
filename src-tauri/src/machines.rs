@@ -9,7 +9,8 @@
 use crate::accounts::ColabAccountContext;
 use crate::colab::{self, ColabInvoker, LiveSessionInfo};
 use crate::config::ServiceId;
-use crate::state::{configure_detached_session, AppState, LogLevel, UsageSnapshot};
+use crate::process::configure_detached_session;
+use crate::state::{AppState, LogLevel, UsageSnapshot};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -626,7 +627,7 @@ async fn run_helper(
         // kill_on_drop only reaches the direct child; take down its whole session so nothing
         // it spawned keeps running (e.g. a half-finished unassign) after we gave up on it.
         if let Some(p) = pid {
-            crate::state::kill_process_group_sync(p);
+            crate::process::kill_process_group_sync(p);
         }
     }
     state.unregister_child_pgid(pid);

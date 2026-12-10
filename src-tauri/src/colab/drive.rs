@@ -9,9 +9,9 @@ use super::progress::{
 };
 use crate::accounts::ColabAccountContext;
 use crate::config::ServiceId;
+use crate::process::{configure_detached_session, kill_child_group};
 use crate::state::{
-    configure_detached_session, kill_child_group, AppState, BootStage, DriveConnectionState,
-    DriveStatus, LogLevel, ServiceStatus,
+    AppState, BootStage, DriveConnectionState, DriveStatus, LogLevel, ServiceStatus,
 };
 use std::collections::HashSet;
 use std::process::Stdio;

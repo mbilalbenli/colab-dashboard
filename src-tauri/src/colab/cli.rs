@@ -2,10 +2,12 @@ use super::apply_non_interactive_ssh_env;
 use super::progress::{parse_progress_line, LiveSessionInfo};
 use crate::accounts::ColabAccountContext;
 use crate::config::ServiceId;
-use crate::state::{
+use crate::process::{
     configure_detached_session, kill_child_group, kill_process_group_sync,
-    register_pgid_in_registry, unregister_pgid_in_registry, AppState, ColabSetupStatus,
-    DriveStatus, LogLevel, ServiceStatus, UsageSnapshot,
+    register_pgid_in_registry, unregister_pgid_in_registry,
+};
+use crate::state::{
+    AppState, ColabSetupStatus, DriveStatus, LogLevel, ServiceStatus, UsageSnapshot,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;

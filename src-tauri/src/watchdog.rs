@@ -1,8 +1,9 @@
 use crate::colab::{self, LiveSessionInfo, WorkerHealthEval, WorkerHealthResponse};
 use crate::config::ServiceId;
+use crate::process::ManagedChild;
 use crate::state::{
-    parse_positive_u64_env, AppState, BootStage, DriveStatus, LogLevel, ManagedChild,
-    ServiceRuntimeState, ServiceStatus, UsageSnapshot, VmResources,
+    parse_positive_u64_env, AppState, BootStage, DriveStatus, LogLevel, ServiceRuntimeState,
+    ServiceStatus, UsageSnapshot, VmResources,
 };
 use chrono::Utc;
 use std::collections::HashMap;
@@ -1357,7 +1358,7 @@ mod tests {
         // 1. Exited ManagedChild immediately marks Running service as Error + reaps tunnel
         let mut cmd = tokio::process::Command::new("sh");
         cmd.args(["-c", "exit 1"]);
-        crate::state::configure_process_group(&mut cmd);
+        crate::process::configure_process_group(&mut cmd);
         let child = cmd.spawn().unwrap();
         {
             let mut tunnels = state.tunnels.lock().await;

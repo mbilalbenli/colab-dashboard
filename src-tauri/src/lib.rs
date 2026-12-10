@@ -10,6 +10,7 @@ pub mod images;
 pub mod machines;
 pub mod mcp;
 pub mod notifications;
+pub mod process;
 pub mod state;
 pub mod tray;
 pub mod env_check;
@@ -378,8 +379,8 @@ pub fn run() {
         const SIGINT: std::os::raw::c_int = 2;
         const SIGTERM: std::os::raw::c_int = 15;
         atexit(atexit_kill_child_groups);
-        signal(SIGTERM, state::signal_safe_term_child_groups);
-        signal(SIGINT, state::signal_safe_term_child_groups);
+        signal(SIGTERM, process::signal_safe_term_child_groups);
+        signal(SIGINT, process::signal_safe_term_child_groups);
     }
 
     let state_for_setup = Arc::clone(&app_state);

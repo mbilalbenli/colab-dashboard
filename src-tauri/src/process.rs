@@ -1,0 +1,352 @@
+//! OS process-group lifecycle for the child processes the app spawns (colab CLI, ssh tunnels,
+//! helpers): putting children in their own process group/session, tracking their pgids so
+//! shutdown and signal handlers can reap them, and killing a whole group when a child is dropped,
+//! times out or exits.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+use tokio::process::{Child, Command};
+
+/// Set of child process-group ids still owned by the app, reaped on shutdown.
+pub type PgidRegistry = Arc<std::sync::Mutex<HashSet<u32>>>;
+
+pub fn configure_process_group(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        cmd.process_group(0).kill_on_drop(true);
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP)
+            .kill_on_drop(true);
+    }
+}
+
+pub fn configure_detached_session(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        cmd.kill_on_drop(true);
+        // setsid() creates a new session (pgid == pid) AND detaches /dev/tty so
+        // open("/dev/tty") returns ENXIO and colab_cli falls back to piped stdin.
+        // Do NOT call cmd.process_group(0) here because setpgid(0, 0) makes the
+        // child a process-group leader and causes setsid() to fail with EPERM.
+        unsafe {
+            cmd.pre_exec(|| {
+                extern "C" {
+                    fn setsid() -> std::os::raw::c_int;
+                }
+                if setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        configure_process_group(cmd);
+    }
+}
+
+const MAX_SIGNAL_PGIDS: usize = 128;
+static SIGNAL_SAFE_PGIDS: [AtomicI32; MAX_SIGNAL_PGIDS] =
+    [const { AtomicI32::new(0) }; MAX_SIGNAL_PGIDS];
+
+pub fn register_signal_pgid(pid: u32) {
+    let Ok(pgid) = i32::try_from(pid) else {
+        return;
+    };
+    if pgid <= 1 {
+        return;
+    }
+    for slot in &SIGNAL_SAFE_PGIDS {
+        if slot.load(Ordering::Acquire) == pgid {
+            return;
+        }
+    }
+    for slot in &SIGNAL_SAFE_PGIDS {
+        if slot
+            .compare_exchange(0, pgid, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+pub fn unregister_signal_pgid(pid: u32) {
+    let Ok(pgid) = i32::try_from(pid) else {
+        return;
+    };
+    if pgid <= 1 {
+        return;
+    }
+    for slot in &SIGNAL_SAFE_PGIDS {
+        let _ = slot.compare_exchange(pgid, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+pub extern "C" fn signal_safe_term_child_groups(_sig: std::os::raw::c_int) {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
+        }
+        const SIGTERM: std::os::raw::c_int = 15;
+        for slot in &SIGNAL_SAFE_PGIDS {
+            let pgid = slot.load(Ordering::Acquire);
+            if pgid > 1 {
+                unsafe {
+                    kill(-pgid, SIGTERM);
+                }
+            }
+        }
+    }
+}
+
+pub fn register_pgid_in_registry(registry: &PgidRegistry, pid: u32) {
+    register_signal_pgid(pid);
+    match registry.lock() {
+        Ok(mut guard) => {
+            guard.insert(pid);
+        }
+        Err(poisoned) => {
+            poisoned.into_inner().insert(pid);
+        }
+    }
+}
+
+pub fn unregister_pgid_in_registry(registry: &PgidRegistry, pid: u32) {
+    unregister_signal_pgid(pid);
+    match registry.lock() {
+        Ok(mut guard) => {
+            guard.remove(&pid);
+        }
+        Err(poisoned) => {
+            poisoned.into_inner().remove(&pid);
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn kill_unix_pgid(pid: u32, sig: std::os::raw::c_int) -> Result<(), std::io::Error> {
+    let Ok(pgid) = i32::try_from(pid) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "pid out of i32 range",
+        ));
+    };
+    if pgid <= 1 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing to signal pgid <= 1",
+        ));
+    }
+    extern "C" {
+        fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
+    }
+    let rc = unsafe { kill(-pgid, sig) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn is_process_group_alive_unix(pid: u32) -> bool {
+    match kill_unix_pgid(pid, 0) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+    }
+}
+
+pub fn kill_process_group_sync(pid: u32) {
+    #[cfg(unix)]
+    {
+        const SIGKILL: std::os::raw::c_int = 9;
+        let _ = kill_unix_pgid(pid, SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+pub async fn kill_child_group(child: &mut Child, pid: Option<u32>) {
+    if let Some(p) = pid.or_else(|| child.id()) {
+        #[cfg(unix)]
+        {
+            const SIGTERM: std::os::raw::c_int = 15;
+            const SIGKILL: std::os::raw::c_int = 9;
+            let _ = kill_unix_pgid(p, SIGTERM);
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let _ = kill_unix_pgid(p, SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            kill_process_group_sync(p);
+        }
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+pub struct ManagedChild {
+    pub child: Child,
+    pid: Option<u32>,
+    pgid_registry: Option<PgidRegistry>,
+}
+
+impl ManagedChild {
+    pub fn new(child: Child) -> Self {
+        let pid = child.id();
+        Self {
+            child,
+            pid,
+            pgid_registry: None,
+        }
+    }
+
+    pub fn new_tracked(child: Child, registry: PgidRegistry) -> Self {
+        let pid = child.id();
+        if let Some(p) = pid {
+            register_pgid_in_registry(&registry, p);
+        }
+        Self {
+            child,
+            pid,
+            pgid_registry: Some(registry),
+        }
+    }
+
+    pub fn id(&self) -> Option<u32> {
+        self.pid.or_else(|| self.child.id())
+    }
+
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let res = self.child.try_wait()?;
+        if res.is_some() {
+            if let Some(p) = self.pid.take() {
+                kill_process_group_sync(p);
+                if let Some(reg) = &self.pgid_registry {
+                    unregister_pgid_in_registry(reg, p);
+                }
+            }
+        }
+        Ok(res)
+    }
+
+    /// Forgets the process group without signalling it or touching the registry, for callers
+    /// that have already killed and unregistered the group themselves (shutdown cleanup).
+    pub(crate) fn disarm(&mut self) {
+        self.pid = None;
+    }
+
+    pub async fn kill_group(&mut self) {
+        let pid = self.pid.take().or_else(|| self.child.id());
+        kill_child_group(&mut self.child, pid).await;
+        if let (Some(p), Some(reg)) = (pid, &self.pgid_registry) {
+            unregister_pgid_in_registry(reg, p);
+        }
+    }
+}
+
+impl Drop for ManagedChild {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            kill_process_group_sync(pid);
+            if let Some(reg) = &self.pgid_registry {
+                unregister_pgid_in_registry(reg, pid);
+            }
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_child_drop_kills_process_group() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & wait"]);
+        configure_process_group(&mut cmd);
+        let child = cmd.spawn().unwrap();
+        let pid = child.id().expect("child should have pid");
+        let managed = ManagedChild::new(child);
+        drop(managed);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(
+            !alive,
+            "dropped ManagedChild process group should not remain alive"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disarmed_managed_child_drop_leaves_process_group_alone() {
+        use tokio::io::AsyncBufReadExt;
+        let mut cmd = Command::new("sh");
+        // `ready` is printed only after the background sleep is forked, so the group is known to
+        // outlive the direct child once kill_on_drop reaps `sh`.
+        cmd.args(["-c", "sleep 30 & echo ready; wait"])
+            .stdout(std::process::Stdio::piped());
+        configure_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id().expect("child should have pid");
+        let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim(), "ready");
+        let registry: PgidRegistry = Arc::new(std::sync::Mutex::new(HashSet::new()));
+        let mut managed = ManagedChild::new_tracked(child, Arc::clone(&registry));
+        assert!(registry.lock().unwrap().contains(&pid));
+        managed.disarm();
+        assert_eq!(managed.id(), Some(pid), "id falls back to the live child pid");
+        drop(managed);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let alive = is_process_group_alive_unix(pid);
+        kill_process_group_sync(pid);
+        assert!(alive, "drop after disarm must not kill the process group");
+        assert!(
+            registry.lock().unwrap().contains(&pid),
+            "disarm leaves registry bookkeeping to the caller"
+        );
+        unregister_pgid_in_registry(&registry, pid);
+    }
+
+    #[test]
+    fn register_signal_pgid_ignores_zero_and_one() {
+        register_signal_pgid(0);
+        register_signal_pgid(1);
+        for slot in &SIGNAL_SAFE_PGIDS {
+            let v = slot.load(Ordering::Acquire);
+            assert_ne!(v, 1, "pgid 1 must never be registered in SIGNAL_SAFE_PGIDS");
+        }
+        unregister_signal_pgid(0);
+        unregister_signal_pgid(1);
+        #[cfg(unix)]
+        {
+            assert!(!is_process_group_alive_unix(0));
+            assert!(!is_process_group_alive_unix(1));
+        }
+    }
+}

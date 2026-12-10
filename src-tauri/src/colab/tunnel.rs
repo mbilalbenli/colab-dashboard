@@ -11,9 +11,8 @@ use super::provisioning::start_service_with_options;
 use super::{apply_non_interactive_ssh_env, resolve_ssh_identity, SSH_NULL_HOSTS};
 use crate::accounts::ColabAccountContext;
 use crate::config::ServiceId;
-use crate::state::{
-    configure_detached_session, AppState, BootStage, LogLevel, ManagedChild, ServiceStatus,
-};
+use crate::process::{configure_detached_session, ManagedChild};
+use crate::state::{AppState, BootStage, LogLevel, ServiceStatus};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::PathBuf;
