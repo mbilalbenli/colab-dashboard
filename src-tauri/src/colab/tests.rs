@@ -2424,4 +2424,54 @@ sys.exit(0)
             "must not log a stop that failed as successful"
         );
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn start_refuses_to_reprovision_when_mismatched_session_cannot_be_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let mock_guard = MockColabPathGuard::new(
+            r#"#!/usr/bin/env python3
+import os, sys
+log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "commands.log")
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+open(log, "a").write(" ".join(sys.argv[1:]) + "\n")
+if cmd == "sessions":
+    print("[colabdash-flux] gpu-xyz-s-abc | Hardware: XYZ9000 | Shape: Standard | Variant: GPU")
+elif cmd == "stop":
+    print("[colab] Error: HTTP 503 Service Unavailable", file=sys.stderr)
+    sys.exit(1)
+elif cmd == "new":
+    print("[colab] Backend rejected accelerator (mock): refusing", file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+"#,
+        );
+        // Never let the flow reach the real ssh binary.
+        let ssh_bin = mock_guard.dir.join("ssh");
+        std::fs::write(&ssh_bin, "#!/bin/sh\nexit 255\n").unwrap();
+        std::fs::set_permissions(&ssh_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let log_path = mock_guard.dir.join("commands.log");
+
+        let cfg = crate::config::AppConfig {
+            provision_retry_rounds: 1,
+            notifications_enabled: false,
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+        let res = timeout(
+            Duration::from_secs(60),
+            start_service_with_options(&state, ServiceId::Flux, None, None, None),
+        )
+        .await
+        .expect("start must not hang");
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        let err = res.expect_err("start must fail when the old VM could not be stopped");
+        assert!(
+            !log.lines().any(|l| l.starts_with("new")),
+            "`colab new -s colabdash-flux` would overwrite the CLI's record of the still-running VM, \
+             orphaning it while it bills; commands:\n{log}"
+        );
+        assert!(err.contains("503"), "cause must be preserved: {err}");
+    }
 }

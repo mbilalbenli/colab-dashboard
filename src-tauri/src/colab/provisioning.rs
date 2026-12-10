@@ -668,13 +668,35 @@ async fn start_service_inner(
                         ),
                     )
                     .await;
-                let _ = run_colab_capture_with_auth_and_pgids(
+                let stop_res = run_colab_capture_with_auth_and_pgids(
                     &["stop", "-s", session_name],
                     25,
                     auth.as_ref(),
                     Some(Arc::clone(&state.child_pgids)),
                 )
                 .await;
+                let stop_failure = match stop_res {
+                    Ok((true, _, _)) => None,
+                    Ok((false, stdout, stderr)) => {
+                        let detail = if stderr.trim().is_empty() {
+                            stdout.trim().to_string()
+                        } else {
+                            stderr.trim().to_string()
+                        };
+                        let lower = detail.to_ascii_lowercase();
+                        (!lower.contains("not found") && !lower.contains("404")).then_some(detail)
+                    }
+                    Err(e) => Some(e),
+                };
+                // `colab new -s <same name>` would overwrite the CLI's local record of the VM
+                // that is still assigned, orphaning it (untracked, still billing). Abort instead.
+                if let Some(detail) = stop_failure {
+                    return Err(format!(
+                        "Could not stop existing session `{session_name}` (hardware {}) before reprovisioning {gpu}: {detail}. \
+                         Refusing to create a duplicate VM; stop it and retry.",
+                        existing.hardware.as_deref().unwrap_or("unknown")
+                    ));
+                }
             }
         }
     }
