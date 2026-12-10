@@ -489,6 +489,10 @@ export const App: React.FC = () => {
       (!state.config.onboarding_dismissed &&
         !onboardingLocalDismissed &&
         (needsCli || needsAuth || needsDrive)));
+  // While the first-run CLI/auth probe runs we don't yet know whether the checklist will appear;
+  // hold the dashboard tour so it can't open first and end up covering the checklist.
+  const setupGateActive =
+    showOnboarding || (state != null && !state.config.onboarding_dismissed && setupChecking);
 
   // First-visit per-section spotlight tour trigger. Keyed on derived values only: depending on
   // the whole `state` made every poll/live event cancel the pending timer, losing the tour.
@@ -503,7 +507,7 @@ export const App: React.FC = () => {
         ready: stateLoaded && shaSyncedRef.current,
         completed,
         prompted: promptedSectionsRef.current,
-        setupCardVisible: showOnboarding,
+        setupCardVisible: setupGateActive,
         tourOpen,
       });
     if (!decide()) return;
@@ -513,7 +517,7 @@ export const App: React.FC = () => {
       setActiveTour(view as TourSectionId);
     }, 280);
     return () => clearTimeout(timer);
-  }, [view, stateLoaded, completedToursKey, showOnboarding, tourOpen]);
+  }, [view, stateLoaded, completedToursKey, setupGateActive, tourOpen]);
 
   const completedSections = state?.config.completed_tour_sections ?? [];
 

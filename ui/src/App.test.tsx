@@ -1590,6 +1590,31 @@ describe('App Tauri IPC & Live Events Integration', () => {
     expect(dialog).toHaveTextContent(translationsEn.tour.sections.dashboard);
   });
 
+  it('does not start the dashboard tour while the first-run setup probe is still running', async () => {
+    currentDashboard.config.use_drive_cache = true;
+    currentDashboard.config.onboarding_dismissed = false;
+    currentDashboard.config.completed_tour_sections = ['chat', 'flux', 'tts', 'mcp', 'logs', 'settings'];
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'check_colab_setup') {
+        // A slow `colab` CLI probe that ends up finding no CLI.
+        await new Promise((r) => setTimeout(r, 700));
+        return {
+          cli_found: false,
+          cli_path: null,
+          cli_version: null,
+          authenticated: false,
+          error: null,
+        } satisfies ColabSetupStatus;
+      }
+      return baseImpl(cmd, args);
+    });
+    render(<App />);
+    await screen.findByTestId('onboarding-setup-card', {}, { timeout: 3000 });
+    await new Promise((r) => setTimeout(r, 500));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('"Skip all tips" closes the tour, persists every page and no other page auto-opens', async () => {
     currentDashboard.config.completed_tour_sections = ['dashboard'];
     const baseImpl = invokeMock.getMockImplementation()!;
