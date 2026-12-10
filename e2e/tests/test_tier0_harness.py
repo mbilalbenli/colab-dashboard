@@ -222,3 +222,14 @@ def test_t0_06_colab_ssh_shims_and_pgid_cleanup(
     ssh_logs = [c for c in logs if c.get("tool") == "ssh"]
     assert len(ssh_logs) == 1
     assert ssh_logs[0]["proxy_command"] == "colab ssh --proxy-mode -s colabdash-qwen_vl"
+
+
+@pytest.mark.tier0
+def test_t0_bytecode_disabled_for_all_spawned_interpreters(
+    isolated_env: Dict[str, str],
+) -> None:
+    """The suite exports PYTHONDONTWRITEBYTECODE so no child can write colab-workers/__pycache__."""
+    import os
+
+    assert os.environ.get("PYTHONDONTWRITEBYTECODE") == "1"
+    assert isolated_env.get("PYTHONDONTWRITEBYTECODE") == "1"

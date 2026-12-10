@@ -7,6 +7,7 @@ import copy
 import io
 import os
 import re
+import shutil
 import sys
 import wave
 from pathlib import Path
@@ -17,6 +18,9 @@ import pytest
 from PIL import Image
 
 sys.dont_write_bytecode = True
+# Inherited by every subprocess the suite spawns (dashboard, workers, CLI shims, helper
+# interpreters) so none of them can leave colab-workers/__pycache__ behind.
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 E2E_ROOT = Path(__file__).resolve().parent
 if str(E2E_ROOT) not in sys.path:
@@ -34,6 +38,16 @@ from harness.oauth_mock import OAuthMockServer  # noqa: E402
 from harness.state_bus import ShimStateBus  # noqa: E402
 from harness.ui_bridge import UiBridgeSession, default_ui_dashboard_state  # noqa: E402
 from harness.worker_runner import WorkerProcess, pick_free_port  # noqa: E402
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_worker_bytecode_left_behind() -> Iterator[None]:
+    """Remove a colab-workers/__pycache__ created during the session (it breaks t1_r5_03 on re-runs)."""
+    pycache = REPO_ROOT / "colab-workers" / "__pycache__"
+    existed = pycache.exists()
+    yield
+    if not existed and pycache.exists():
+        shutil.rmtree(pycache, ignore_errors=True)
 
 
 def _read_current_tutorial_sha() -> Optional[str]:
