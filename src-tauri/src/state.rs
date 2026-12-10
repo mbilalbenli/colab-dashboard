@@ -769,11 +769,15 @@ impl AppState {
                 .iter_mut()
                 .find(|r| r.id == call_id)
                 .ok_or_else(|| format!("MCP call `{call_id}` not found."))?;
-            if !approve {
-                rec.status = McpCallStatus::Rejected;
-                rec.error = Some(reason.unwrap_or_else(|| "Rejected by user".to_string()));
-            } else if rec.status == McpCallStatus::PendingApproval {
-                rec.status = McpCallStatus::Running;
+            // Only a call still waiting for approval can change state; a late decision must not
+            // rewrite a call that already ran (or finished) as rejected.
+            if rec.status == McpCallStatus::PendingApproval {
+                if approve {
+                    rec.status = McpCallStatus::Running;
+                } else {
+                    rec.status = McpCallStatus::Rejected;
+                    rec.error = Some(reason.unwrap_or_else(|| "Rejected by user".to_string()));
+                }
             }
             rec.clone()
         };
@@ -1844,6 +1848,55 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mcp_record(id: &str, status: McpCallStatus) -> McpCallRecord {
+        McpCallRecord {
+            id: id.to_string(),
+            timestamp: "t".to_string(),
+            client_name: "c".to_string(),
+            tool_name: "colab_chat".to_string(),
+            target_service: None,
+            model_id: None,
+            gpu: None,
+            status,
+            arguments_preview: String::new(),
+            result_preview: None,
+            error: None,
+            duration_ms: None,
+            replay_recipe: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn late_reject_does_not_overwrite_a_running_or_completed_mcp_call() {
+        let state = AppState::new(AppConfig::default());
+        state
+            .upsert_mcp_record(mcp_record("run", McpCallStatus::Running))
+            .await;
+        state
+            .upsert_mcp_record(mcp_record("done", McpCallStatus::Completed))
+            .await;
+        state
+            .upsert_mcp_record(mcp_record("pend", McpCallStatus::PendingApproval))
+            .await;
+
+        let run = state.resolve_mcp_approval("run", false, None).await.unwrap();
+        assert_eq!(run.status, McpCallStatus::Running);
+        assert_eq!(run.error, None);
+        let done = state
+            .resolve_mcp_approval("done", false, Some("late".into()))
+            .await
+            .unwrap();
+        assert_eq!(done.status, McpCallStatus::Completed);
+        assert_eq!(done.error, None);
+
+        let pend = state
+            .resolve_mcp_approval("pend", false, Some("no".into()))
+            .await
+            .unwrap();
+        assert_eq!(pend.status, McpCallStatus::Rejected);
+        assert_eq!(pend.error.as_deref(), Some("no"));
+    }
 
     #[tokio::test]
     async fn log_ring_buffer_evicts_oldest() {
