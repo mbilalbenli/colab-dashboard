@@ -32,7 +32,7 @@ import {
 } from '../lib/gpu';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { computeBootPercent, getBootStageLabel } from './WakeStatusCard';
-import { formatUserError } from '../i18n/errorMessages';
+import { formatStatusMessage, formatUserError, mentionsRunningVm } from '../i18n/errorMessages';
 import { formatNumber } from '../lib/format';
 
 interface ServiceCardProps {
@@ -585,8 +585,12 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
 
       {runtime.error_message && (
         <div className="service-error-box" role="alert" data-testid="service-runtime-error">
-          <div>{formatUserError(runtime.error_message, t)}</div>
-          <div className="service-error-hint">{t.services.errorHint}</div>
+          <div>{formatStatusMessage(runtime.error_message, t)}</div>
+          <div className="service-error-hint">
+            {mentionsRunningVm(runtime.error_message)
+              ? t.services.errorHintRunning
+              : t.services.errorHint}
+          </div>
           {/503|service unavailable|capacity/i.test(runtime.error_message) &&
             !isActive &&
             fallbackGpuButtons.length > 0 && (

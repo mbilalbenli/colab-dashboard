@@ -3,7 +3,7 @@ import { Check, ExternalLink, Loader2, Play } from 'lucide-react';
 import { openExternalUrl } from '../api/tauri';
 import type { BootStage, DriveConnectionState, ServiceRuntimeState } from '../types/api';
 import type { Translations } from '../i18n/translations';
-import { formatUserError } from '../i18n/errorMessages';
+import { formatStatusMessage, formatUserError } from '../i18n/errorMessages';
 import { useCopyFeedback } from '../lib/useCopyFeedback';
 import { CopyIcon, copyLabel } from './CopyIcon';
 
@@ -181,7 +181,7 @@ export const WakeStatusCard: React.FC<WakeStatusCardProps> = ({
       {driveState?.drive_status === 'error' && driveState.drive_error && (
         <div className="service-error-box" role="alert" data-testid="wake-drive-error">
           <strong className="service-error-title">{t.drive.errorTitle}</strong>
-          <div>{formatUserError(driveState.drive_error, t)}</div>
+          <div>{formatStatusMessage(driveState.drive_error, t)}</div>
           <div className="service-error-hint">{t.drive.errorHint}</div>
         </div>
       )}

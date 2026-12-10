@@ -8,7 +8,7 @@ import type {
 } from '../../types/api';
 import type { Translations } from '../../i18n/translations';
 import { clearPersistentDrive, openExternalUrl } from '../../api/tauri';
-import { formatUserError } from '../../i18n/errorMessages';
+import { formatStatusMessage, formatUserError } from '../../i18n/errorMessages';
 import { formatNumber } from '../../lib/format';
 
 interface DriveCacheSectionProps {
@@ -280,7 +280,7 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
 
       {(driveActionError || driveState?.drive_error) && (
         <div className="service-error-box" data-testid="drive-error-box">
-          <div>{driveActionError ?? formatUserError(driveState?.drive_error, t)}</div>
+          <div>{driveActionError ?? formatStatusMessage(driveState?.drive_error, t)}</div>
           <div className="service-error-hint">{t.drive.settingsErrorHint}</div>
         </div>
       )}

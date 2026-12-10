@@ -15,7 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { Translations } from '../i18n/translations';
-import { formatUserError } from '../i18n/errorMessages';
+import { formatStatusMessage, formatUserError } from '../i18n/errorMessages';
 import { formatNumber } from '../lib/format';
 import type {
   LanguageCode,
@@ -368,7 +368,7 @@ const MachineCard: React.FC<{
             )}
             <span className="machine-foot-time">
               {load.error && !probing ? (
-                <span className="machine-load-warn" title={formatUserError(load.error, t)}>
+                <span className="machine-load-warn" title={formatStatusMessage(load.error, t)}>
                   <AlertTriangle size={11} /> {tm.loadError}
                 </span>
               ) : null}
@@ -395,8 +395,8 @@ const MachineCard: React.FC<{
             <AlertTriangle size={13} />
             <span>
               <strong>{tm.loadError}</strong>
-              <span className="machine-load-error-detail" title={formatUserError(load.error, t)}>
-                {formatUserError(load.error, t)}
+              <span className="machine-load-error-detail" title={formatStatusMessage(load.error, t)}>
+                {formatStatusMessage(load.error, t)}
               </span>
             </span>
           </div>

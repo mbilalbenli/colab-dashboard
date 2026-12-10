@@ -180,6 +180,8 @@ export interface Translations {
   services: {
     /** Next step under a service's runtime error. */
     errorHint: string;
+    /** Next step when the error says a VM may still be running (Start is not the fix). */
+    errorHintRunning: string;
     qwen_vl: { title: string };
     flux: { title: string };
     tts_tr: { title: string };
@@ -817,6 +819,7 @@ export const translations: Record<Language, Translations> = {
     },
     services: {
       errorHint: 'Ayrıntıların tamamı Loglar sayfasında. Yeniden denemek için Başlat\'a basın ya da yukarıdan başka bir GPU seçin.',
+      errorHintRunning: 'VM hâlâ çalışıyor ve CU harcıyor olabilir. Üst çubuktaki VM Durdur düğmesiyle ya da Makineler & Kredi sayfasından durdurun; ayrıntılar Loglar\'da.',
       qwen_vl: { title: 'Sohbet & Görüş' },
       flux: { title: 'Görsel Üretimi' },
       tts_tr: { title: 'Türkçe TTS' },
@@ -1484,6 +1487,7 @@ export const translations: Record<Language, Translations> = {
     },
     services: {
       errorHint: 'Full details are in Logs. Press Start to try again, or pick another GPU above.',
+      errorHintRunning: 'The VM may still be running and using CU. Stop it with Stop VMs in the top bar or from Machines & Credits; details are in Logs.',
       qwen_vl: { title: 'Chat & Vision' },
       flux: { title: 'Image Studio' },
       tts_tr: { title: 'Turkish TTS' },

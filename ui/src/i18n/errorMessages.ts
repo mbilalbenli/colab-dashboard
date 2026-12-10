@@ -107,6 +107,28 @@ export function formatUserError(err: unknown, t: Translations): string {
   return truncate(sanitized);
 }
 
+/**
+ * Backend *status* text (service `error_message`, `drive_error`, machine load-probe errors) is
+ * already a human description, often with an appended "still running and consuming CU" warning.
+ * Unlike {@link formatUserError} it is not collapsed into a generic category or cut at 180 chars,
+ * which would drop that warning; it is only stripped of local paths and credentials.
+ */
+export function formatStatusMessage(raw: unknown, t: Translations): string {
+  const text = raw instanceof Error ? raw.message : String(raw ?? '');
+  const lower = text.toLowerCase();
+  if (!text.trim() || lower.includes('stack backtrace') || lower.includes('traceback (most recent call last)')) {
+    return t.errors.generic;
+  }
+  const sanitized = stripSensitiveDetails(text);
+  if (!sanitized) return t.errors.generic;
+  return sanitized.length > 600 ? `${sanitized.slice(0, 597)}...` : sanitized;
+}
+
+/** True when a backend status message warns that a Colab VM may still be running (and billing). */
+export function mentionsRunningVm(raw: string | null | undefined): boolean {
+  return /still running|burning cu|consuming (?:cu|compute)|retry stop|stop to terminate/i.test(raw ?? '');
+}
+
 function truncate(text: string): string {
   return text.length > 180 ? `${text.slice(0, 177)}...` : text;
 }

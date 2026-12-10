@@ -508,4 +508,14 @@ describe('ServiceCard runtime error', () => {
     expect(box.textContent).not.toMatch(/\/home\/alice/);
     expect(box.querySelectorAll('button').length).toBeGreaterThan(0);
   });
+  it('keeps the still-running CU warning and points at Stop, not Start, when a VM may be running', () => {
+    renderWithError(
+      'Tunnel health check timed out after 30s (Remote VM `colabdash-qwen_vl` is still running and consuming CU — click Stop to terminate.)'
+    );
+    const box = screen.getByTestId('service-runtime-error');
+    expect(box).toHaveTextContent('Tunnel health check timed out after 30s');
+    expect(box).toHaveTextContent('is still running and consuming CU');
+    expect(box).toHaveTextContent(t.services.errorHintRunning);
+    expect(box).not.toHaveTextContent(t.services.errorHint);
+  });
 });

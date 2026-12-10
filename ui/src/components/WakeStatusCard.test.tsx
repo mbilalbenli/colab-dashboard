@@ -70,8 +70,7 @@ describe('WakeStatusCard Drive auth & error surfacing', () => {
       />
     );
 
-    // Backend status text goes through the sanitizing error formatter (timeouts map to guidance).
-    expect(screen.getByTestId('wake-drive-error')).toHaveTextContent(t.errors.timeout);
+    expect(screen.getByText('Drive mount timed out after 90s')).toBeInTheDocument();
   });
 
   it('never shows local paths or tokens from drive_error', () => {
