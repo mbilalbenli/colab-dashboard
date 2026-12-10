@@ -49,7 +49,7 @@ turning the flag off in `config.json` is the rollback.
 
 The desktop app is single-instance per user: the Unix socket name is derived from the config dir
 only (not the version). Starting a new build while an old one runs just focuses the old window and
-exits, so after an update the old process must be quit first (the updater does this on restart).
+exits, so after an update the old process must be quit first.
 Both versions share config, data, and the API/MCP ports; run them side by side only with separate
 `XDG_CONFIG_HOME`/`XDG_RUNTIME_DIR` and different `api_port`/`mcp_port`.
 
