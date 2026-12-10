@@ -216,7 +216,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       {saveError && (
         <div className="service-error-box" role="alert" data-testid="settings-save-error">
-          {saveError}
+          <div>{saveError}</div>
+          <div className="service-error-hint">{t.settings.saveErrorHint}</div>
         </div>
       )}
 

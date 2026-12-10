@@ -280,7 +280,8 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
 
       {(driveActionError || driveState?.drive_error) && (
         <div className="service-error-box" data-testid="drive-error-box">
-          {driveActionError ?? formatUserError(driveState?.drive_error, t)}
+          <div>{driveActionError ?? formatUserError(driveState?.drive_error, t)}</div>
+          <div className="service-error-hint">{t.drive.settingsErrorHint}</div>
         </div>
       )}
 

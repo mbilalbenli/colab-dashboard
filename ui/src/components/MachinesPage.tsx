@@ -925,16 +925,23 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
           </span>
         </div>
         {listError && (
-          <div className="machines-error">
-            <AlertTriangle size={13} /> {tm.listError}: {formatUserError(listError, t)}
+          <div className="machines-error" role="alert" data-testid="machines-list-error">
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span>
+              {tm.listError}: {formatUserError(listError, t)}
+              <span className="machines-error-hint">{tm.listErrorHint}</span>
+            </span>
           </div>
         )}
         {snap && machineCount === 0 && !listError && <div className="machines-empty">{tm.empty}</div>}
         {!snap && !listError && (
-          <div className="machines-grid" role="status" aria-label={tm.updating}>
-            <MachineCardSkeleton />
-            <MachineCardSkeleton />
-          </div>
+          <>
+            <p className="machines-loading-hint">{tm.loadingHint}</p>
+            <div className="machines-grid" role="status" aria-label={tm.updating}>
+              <MachineCardSkeleton />
+              <MachineCardSkeleton />
+            </div>
+          </>
         )}
         <div className="machines-grid">
           {snap?.machines.map((m) => (

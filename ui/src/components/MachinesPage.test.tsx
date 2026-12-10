@@ -395,4 +395,19 @@ describe('MachinesPage concurrency', () => {
     expect(container.querySelector('.machine-load-warn')).not.toBeNull();
     expect(container.innerHTML).not.toMatch(/\/home\/alice|tok\.en\.secret/);
   });
+
+  it('explains what is happening while the machine list loads', async () => {
+    vi.spyOn(api, 'listMachines').mockImplementation(() => new Promise(() => {}));
+    render(<MachinesPage t={translations.en} language="en" />);
+    expect(await screen.findByText(translations.en.machines.loadingHint)).toBeInTheDocument();
+  });
+
+  it('tells the user what to check when the machine list fails', async () => {
+    vi.spyOn(api, 'listMachines').mockRejectedValue(new Error('network unreachable'));
+    vi.spyOn(api, 'probeMachineLoad').mockImplementation(() => new Promise(() => {}));
+    render(<MachinesPage t={translations.en} language="en" />);
+    const box = await screen.findByTestId('machines-list-error');
+    expect(box).toHaveTextContent('network unreachable');
+    expect(box).toHaveTextContent(translations.en.machines.listErrorHint);
+  });
 });

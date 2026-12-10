@@ -180,7 +180,9 @@ export const WakeStatusCard: React.FC<WakeStatusCardProps> = ({
 
       {driveState?.drive_status === 'error' && driveState.drive_error && (
         <div className="service-error-box" role="alert" data-testid="wake-drive-error">
-          {formatUserError(driveState.drive_error, t)}
+          <strong className="service-error-title">{t.drive.errorTitle}</strong>
+          <div>{formatUserError(driveState.drive_error, t)}</div>
+          <div className="service-error-hint">{t.drive.errorHint}</div>
         </div>
       )}
     </div>

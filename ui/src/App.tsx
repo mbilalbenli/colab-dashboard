@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, RefreshCw, X } from 'lucide-react';
 import type {
   AppConfig,
   ModelEntry,
@@ -45,6 +45,7 @@ import {
   resolveAccountsUpdateState,
 } from './app/dashboardState';
 import { Sidebar, type ViewId } from './app/Sidebar';
+import { ViewErrorBoundary, ViewLoading } from './app/ViewStatus';
 import { useAccountActions } from './app/useAccountActions';
 import { useBackendEvents } from './app/useBackendEvents';
 import { useConfigActions } from './app/useConfigActions';
@@ -74,6 +75,7 @@ export const App: React.FC = () => {
   const {
     state,
     setState,
+    bootError,
     usageLoading,
     setUsageLoading,
     setupStatus,
@@ -142,6 +144,15 @@ export const App: React.FC = () => {
     const loadingCap = setTimeout(() => setUsageLoading(false), 6000);
     return () => clearTimeout(loadingCap);
   }, [syncState, syncLogs, syncMcp, setUsageLoading]);
+
+  // Boot screen: after a while without settings, say that it is slow rather than spin silently.
+  const [bootSlow, setBootSlow] = useState(false);
+  const booted = state != null;
+  useEffect(() => {
+    if (booted) return;
+    const id = setTimeout(() => setBootSlow(true), 8000);
+    return () => clearTimeout(id);
+  }, [booted]);
 
   // Tauri live event subscriptions
   useBackendEvents({
@@ -418,9 +429,27 @@ export const App: React.FC = () => {
 
   if (!state) {
     return (
-      <div className="app-boot" role="status" aria-live="polite">
+      <div className="app-boot">
         <img className="app-boot-logo" src="/app-icon.png" alt="" />
-        <span className="app-boot-label">{t.common.loading}</span>
+        {bootError != null ? (
+          <div className="app-boot-error" role="alert">
+            <strong className="app-boot-error-title">
+              <AlertTriangle size={15} aria-hidden="true" />
+              {t.boot.failedTitle}
+            </strong>
+            <span className="app-boot-error-detail">{formatUserError(bootError, t)}</span>
+            <span className="app-boot-hint">{t.boot.failedHint}</span>
+            <button type="button" className="btn btn-sm" onClick={() => void syncState()}>
+              <RefreshCw size={13} aria-hidden="true" />
+              {t.boot.retry}
+            </button>
+          </div>
+        ) : (
+          <div className="app-boot-status" role="status" aria-live="polite">
+            <span className="app-boot-label">{t.common.loading}</span>
+            <span className="app-boot-hint">{bootSlow ? t.boot.slow : t.boot.hint}</span>
+          </div>
+        )}
         <span className="app-boot-track" aria-hidden="true" />
       </div>
     );
@@ -570,14 +599,8 @@ export const App: React.FC = () => {
             </>
           )}
 
-          <Suspense
-            fallback={
-              <div className="view-loading" role="status" aria-live="polite">
-                <Loader2 size={16} className="spin" aria-hidden="true" />
-                <span>{t.common.loading}</span>
-              </div>
-            }
-          >
+          <ViewErrorBoundary key={view} t={t} onBack={() => setView('dashboard')}>
+          <Suspense fallback={<ViewLoading t={t} view={view} />}>
             {view === 'chat' && (
               <ChatPlayground
                 apiBaseUrl={state.openai_base_url ?? state.api_base_url}
@@ -705,6 +728,7 @@ export const App: React.FC = () => {
               />
             )}
           </Suspense>
+          </ViewErrorBoundary>
         </main>
       </div>
 

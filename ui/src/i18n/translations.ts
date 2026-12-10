@@ -8,8 +8,22 @@ export interface Translations {
   appName: string;
   common: {
     loading: string;
+    /** Lazy page fallback; `{page}` is the page name from `nav`. */
+    loadingView: string;
     copied: string;
     copyFailed: string;
+  };
+  /** Startup screen and page-level load failures. */
+  boot: {
+    hint: string;
+    slow: string;
+    failedTitle: string;
+    failedHint: string;
+    retry: string;
+    viewFailedTitle: string;
+    viewFailedBody: string;
+    reload: string;
+    backToDashboard: string;
   };
   nav: {
     dashboard: string;
@@ -34,6 +48,8 @@ export interface Translations {
     lastUpdated: string;
     empty: string;
     listError: string;
+    listErrorHint: string;
+    loadingHint: string;
     origin: { dashboard: string; cli: string; external: string };
     originHint: { dashboard: string; cli: string; external: string };
     unnamed: string;
@@ -162,6 +178,8 @@ export interface Translations {
     sleepingManual: string;
   };
   services: {
+    /** Next step under a service's runtime error. */
+    errorHint: string;
     qwen_vl: { title: string };
     flux: { title: string };
     tts_tr: { title: string };
@@ -380,6 +398,7 @@ export interface Translations {
     title: string;
     save: string;
     saved: string;
+    saveErrorHint: string;
     saving: string;
     idleSection: string;
     minutesUnit: string;
@@ -481,6 +500,9 @@ export interface Translations {
     confirming: string;
     noVmHint: string;
     saveFirstHint: string;
+    errorTitle: string;
+    errorHint: string;
+    settingsErrorHint: string;
   };
   onboarding: {
     title: string;
@@ -576,6 +598,7 @@ export interface Translations {
     customModelAdded: string;
     customModelRemoved: string;
     syncFailed: string;
+    syncFailedHint: string;
     dismiss: string;
   };
   errors: {
@@ -611,8 +634,20 @@ export const translations: Record<Language, Translations> = {
     appName: 'Colab GPU',
     common: {
       loading: 'Yükleniyor…',
+      loadingView: '{page} açılıyor…',
       copied: 'Kopyalandı',
       copyFailed: 'Kopyalanamadı',
+    },
+    boot: {
+      hint: 'Arka plan servisi başlatılıyor ve ayarlarınız okunuyor.',
+      slow: 'Bu normalden uzun sürüyor. Arka plan servisi hâlâ başlıyor olabilir; birkaç saniye daha bekleyin.',
+      failedTitle: 'Uygulamanın arka plan servisine ulaşılamadı',
+      failedHint: 'Birkaç saniyede bir otomatik olarak yeniden deneniyor. Düzelmezse Colab Dashboard\'u tepsi menüsünden kapatıp yeniden açın.',
+      retry: 'Tekrar Dene',
+      viewFailedTitle: 'Bu sayfa açılamadı',
+      viewFailedBody: 'Uygulamanın bir parçası yüklenemedi; bu genellikle uygulama yeni güncellendiğinde olur. Pencereyi yeniden yüklemek sorunu çözer.',
+      reload: 'Yeniden Yükle',
+      backToDashboard: 'Kontrol Paneline Dön',
     },
     nav: {
       dashboard: 'Kontrol Paneli',
@@ -636,6 +671,8 @@ export const translations: Record<Language, Translations> = {
       lastUpdated: 'Son güncelleme',
       empty: 'Şu anda açık makine yok.',
       listError: 'Makine listesi alınamadı',
+      listErrorHint: 'İnternet bağlantınızı ve Ayarlar → Hesaplar\'da bir Colab hesabının bağlı olduğunu kontrol edip Yenile\'ye basın.',
+      loadingHint: 'Bu hesaptaki tüm açık Colab makineleri soruluyor; genellikle birkaç saniye sürer.',
       origin: { dashboard: 'Uygulama', cli: 'CLI', external: 'Harici' },
       originHint: {
         dashboard: 'Bu uygulamanın başlattığı servis makinesi',
@@ -779,6 +816,7 @@ export const translations: Record<Language, Translations> = {
       sleepingManual: 'Servis uyuyor ve otomatik uyandırma kapalı.',
     },
     services: {
+      errorHint: 'Ayrıntıların tamamı Loglar sayfasında. Yeniden denemek için Başlat\'a basın ya da yukarıdan başka bir GPU seçin.',
       qwen_vl: { title: 'Sohbet & Görüş' },
       flux: { title: 'Görsel Üretimi' },
       tts_tr: { title: 'Türkçe TTS' },
@@ -1017,6 +1055,7 @@ export const translations: Record<Language, Translations> = {
       title: 'Ayarlar',
       save: 'Kaydet',
       saved: 'Kaydedildi',
+      saveErrorHint: 'Değişiklikleriniz kaybolmadı. Sorunu giderip tekrar Kaydet\'e basın.',
       saving: 'Kaydediliyor...',
       idleSection: 'Boşta Kapanma Süreleri',
       minutesUnit: 'dk',
@@ -1129,6 +1168,9 @@ export const translations: Record<Language, Translations> = {
       confirming: 'Onaylanıyor...',
       noVmHint: 'Aktif Colab VM yok. Drive, ilk servis başlatıldığında otomatik bağlanır.',
       saveFirstHint: 'Önce Ayarları kaydedin veya doğrudan Drive Bağla düğmesine basın.',
+      errorTitle: 'Google Drive önbelleği kullanılamıyor',
+      errorHint: 'Servisler önbellek olmadan da başlar; modeller yalnızca her seferinde yeniden indirilir. Düzeltmek için Ayarlar → Hugging Face ve Drive Önbelleği bölümünden Drive\'ı yeniden bağlayın.',
+      settingsErrorHint: 'Servisler önbellek olmadan da başlar. Düzeltmek için aşağıdan Drive\'ı yeniden bağlayın ya da önbelleği kapatın.',
     },
     onboarding: {
       title: 'İlk kurulum',
@@ -1225,6 +1267,7 @@ export const translations: Record<Language, Translations> = {
       customModelAdded: 'Özel model eklendi.',
       customModelRemoved: 'Özel model silindi.',
       syncFailed: 'Uygulama durumu yenilenemedi.',
+      syncFailedHint: 'Birkaç saniye içinde otomatik olarak yeniden denenecek.',
       dismiss: 'Bildirimi kapat',
     },
     errors: {
@@ -1258,8 +1301,20 @@ export const translations: Record<Language, Translations> = {
     appName: 'Colab GPU',
     common: {
       loading: 'Loading…',
+      loadingView: 'Opening {page}…',
       copied: 'Copied',
       copyFailed: 'Copy failed',
+    },
+    boot: {
+      hint: 'Starting the background service and reading your settings.',
+      slow: 'This is taking longer than usual. The background service may still be starting; give it a few more seconds.',
+      failedTitle: 'Could not reach the app\'s background service',
+      failedHint: 'It retries automatically every few seconds. If this does not clear up, quit Colab Dashboard from the tray menu and open it again.',
+      retry: 'Retry',
+      viewFailedTitle: 'This page could not be opened',
+      viewFailedBody: 'Part of the app failed to load, which usually happens right after an update. Reloading the window fixes it.',
+      reload: 'Reload',
+      backToDashboard: 'Back to Dashboard',
     },
     nav: {
       dashboard: 'Dashboard',
@@ -1283,6 +1338,8 @@ export const translations: Record<Language, Translations> = {
       lastUpdated: 'Last updated',
       empty: 'No machines are running right now.',
       listError: 'Could not list machines',
+      listErrorHint: 'Check your internet connection and that a Colab account is connected in Settings → Accounts, then press Refresh.',
+      loadingHint: 'Asking Colab for every open machine on this account. This usually takes a few seconds.',
       origin: { dashboard: 'This app', cli: 'CLI', external: 'External' },
       originHint: {
         dashboard: 'Service machine started by this app',
@@ -1426,6 +1483,7 @@ export const translations: Record<Language, Translations> = {
       sleepingManual: 'Service is sleeping and auto-wake is off.',
     },
     services: {
+      errorHint: 'Full details are in Logs. Press Start to try again, or pick another GPU above.',
       qwen_vl: { title: 'Chat & Vision' },
       flux: { title: 'Image Studio' },
       tts_tr: { title: 'Turkish TTS' },
@@ -1664,6 +1722,7 @@ export const translations: Record<Language, Translations> = {
       title: 'Settings',
       save: 'Save',
       saved: 'Saved',
+      saveErrorHint: 'Your changes are still here. Fix the problem and press Save again.',
       saving: 'Saving...',
       idleSection: 'Idle Timeouts',
       minutesUnit: 'min',
@@ -1776,6 +1835,9 @@ export const translations: Record<Language, Translations> = {
       confirming: 'Confirming...',
       noVmHint: 'No active Colab VM is running. Drive mounts automatically on next service start.',
       saveFirstHint: 'Save settings or click Connect Drive to turn on the Drive cache.',
+      errorTitle: 'Google Drive cache unavailable',
+      errorHint: 'Services still start without the cache; models just download fresh each time. To fix it, reconnect Drive in Settings → Hugging Face and Drive Cache.',
+      settingsErrorHint: 'Services still start without the cache. To fix it, reconnect Drive below or turn the cache off.',
     },
     onboarding: {
       title: 'Initial setup',
@@ -1872,6 +1934,7 @@ export const translations: Record<Language, Translations> = {
       customModelAdded: 'Custom model added.',
       customModelRemoved: 'Custom model removed.',
       syncFailed: 'Could not refresh app state.',
+      syncFailedHint: 'It retries automatically in a few seconds.',
       dismiss: 'Dismiss notification',
     },
     errors: {

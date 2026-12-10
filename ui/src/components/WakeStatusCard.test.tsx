@@ -91,6 +91,8 @@ describe('WakeStatusCard Drive auth & error surfacing', () => {
     );
     const box = screen.getByTestId('wake-drive-error');
     expect(box).toHaveTextContent('mount failed');
+    expect(box).toHaveTextContent(t.drive.errorTitle);
+    expect(box).toHaveTextContent(t.drive.errorHint);
     expect(box.textContent).not.toMatch(/\/home\/alice|ya29\.abc/);
   });
 });

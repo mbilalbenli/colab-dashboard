@@ -1450,6 +1450,29 @@ describe('App Tauri IPC & Live Events Integration', () => {
       expect(retryBox).toHaveTextContent(translationsEn.services.retryAuto)
     );
   });
+  it('explains a failed background refresh and that it retries on its own', async () => {
+    const baseImpl = invokeMock.getMockImplementation()!;
+    let loads = 0;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'get_dashboard_state' && ++loads > 1) {
+        throw new Error('state read failed: /home/alice/.local/share/colab-dashboard/state.json');
+      }
+      return baseImpl(cmd, args);
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<App />);
+    await screen.findByTestId('service-card-qwen_vl');
+    // The next 5 s background poll fails.
+    await act(async () => {
+      vi.advanceTimersByTime(5100);
+    });
+    const region = document.querySelector('.toast-region') as HTMLElement;
+    await waitFor(() => expect(region).toHaveTextContent(translationsEn.toasts.syncFailed));
+    expect(region).toHaveTextContent(translationsEn.toasts.syncFailedHint);
+    expect(region).toHaveTextContent('state read failed');
+    expect(region.textContent).not.toMatch(/\/home\/alice/);
+  });
+
   it('surfaces a sanitized toast (not an unhandled rejection) when adding a custom model fails', async () => {
     const baseImpl = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {

@@ -18,6 +18,10 @@ export function useDashboardData(showToast: ShowToast) {
   const [usageLoading, setUsageLoading] = useState(true);
   const [setupStatus, setSetupStatus] = useState<ColabSetupStatus | null>(null);
   const [setupChecking, setSetupChecking] = useState(false);
+  // Why the very first load failed. The toast region is not mounted before state exists, so the
+  // boot screen shows this instead of a toast.
+  const [bootError, setBootError] = useState<unknown>(null);
+  const hasStateRef = useRef(false);
 
   const shaSyncedRef = useRef(false);
   const setupCheckedRef = useRef(false);
@@ -78,6 +82,8 @@ export function useDashboardData(showToast: ShowToast) {
         }
         if (startEpoch !== mutationEpochRef.current) return;
       }
+      hasStateRef.current = true;
+      setBootError(null);
       setState(normalizeDashboardState(next));
       if (!setupCheckedRef.current && !next.config.onboarding_dismissed) {
         setupCheckedRef.current = true;
@@ -91,8 +97,12 @@ export function useDashboardData(showToast: ShowToast) {
         setUsageLoading(false);
       }
     } catch (e) {
-      if (startEpoch === mutationEpochRef.current) {
-        showToast(`${tRef.current.toasts.syncFailed} ${formatUserError(e, tRef.current)}`, 'error');
+      if (!hasStateRef.current) {
+        setBootError(e ?? new Error(''));
+      } else if (startEpoch === mutationEpochRef.current) {
+        const tt = tRef.current;
+        const detail = formatUserError(e, tt).replace(/([^.!?…])$/, '$1.');
+        showToast(`${tt.toasts.syncFailed} ${detail} ${tt.toasts.syncFailedHint}`, 'error');
       }
     }
   }, [showToast, syncSetup]);
@@ -100,6 +110,7 @@ export function useDashboardData(showToast: ShowToast) {
   return {
     state,
     setState,
+    bootError,
     usageLoading,
     setUsageLoading,
     setupStatus,

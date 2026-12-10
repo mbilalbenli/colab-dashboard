@@ -498,6 +498,7 @@ describe('ServiceCard runtime error', () => {
     );
     const box = screen.getByTestId('service-runtime-error');
     expect(box).toHaveTextContent('colab assign failed');
+    expect(box).toHaveTextContent(t.services.errorHint);
     expect(box.textContent).not.toMatch(/\/home\/alice|ya29\.SECRET/);
   });
 

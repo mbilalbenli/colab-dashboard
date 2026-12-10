@@ -1009,6 +1009,7 @@ describe('SettingsPage error sanitizing', () => {
     await user.click(screen.getByRole('button', { name: t.settings.save }));
     const box = await screen.findByTestId('settings-save-error');
     expect(box).toHaveTextContent('Permission denied');
+    expect(box).toHaveTextContent(t.settings.saveErrorHint);
     expect(box.textContent).not.toMatch(/\/home\/alice|abc\.def\.ghi|^Error:/);
   });
 
@@ -1031,6 +1032,7 @@ describe('SettingsPage error sanitizing', () => {
     );
     const box = screen.getByTestId('drive-error-box');
     expect(box).toHaveTextContent('mount failed');
+    expect(box).toHaveTextContent(t.drive.settingsErrorHint);
     expect(box.textContent).not.toMatch(/\/home\/alice|xyz\.secret/);
   });
 });
