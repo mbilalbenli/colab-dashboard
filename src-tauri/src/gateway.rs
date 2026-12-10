@@ -133,6 +133,24 @@ pub async fn ensure_service_ready(
 
     let auto_wake = state.config.read().await.auto_wake;
     if !auto_wake {
+        if status == ServiceStatus::Error {
+            // A worker that crashed or lost its tunnel is not "sleeping": tell the client the
+            // upstream failed (502) and why, instead of suggesting it was simply never started.
+            let detail = state
+                .services
+                .read()
+                .await
+                .get(&service)
+                .and_then(|r| r.error_message.clone())
+                .unwrap_or_else(|| "the worker is unreachable".to_string());
+            return Err(ApiReadyError {
+                status: StatusCode::BAD_GATEWAY,
+                code: "service_error",
+                message: format!(
+                    "Service `{service}` is in an error state ({detail}). Restart it from Colab Dashboard or enable auto_wake."
+                ),
+            });
+        }
         let (message, code) = if status == ServiceStatus::Starting {
             (
                 format!("Service `{service}` is currently starting. Wait for readiness and retry."),
@@ -278,3 +296,41 @@ pub(crate) fn hold_until_body_done(
     Response::from_parts(parts, Body::from_stream(stream))
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+
+    async fn ready_with(status: ServiceStatus, error: Option<&str>) -> ApiReadyError {
+        let state = AppState::new(AppConfig {
+            auto_wake: false,
+            ..Default::default()
+        });
+        {
+            let mut services = state.services.write().await;
+            let rt = services.get_mut(&ServiceId::QwenVl).unwrap();
+            rt.status = status;
+            rt.error_message = error.map(str::to_string);
+        }
+        ensure_service_ready(&state, ServiceId::QwenVl)
+            .await
+            .expect_err("service is not running and auto_wake is off")
+    }
+
+    #[tokio::test]
+    async fn errored_service_without_auto_wake_is_a_bad_gateway_not_sleeping() {
+        let err = ready_with(ServiceStatus::Error, Some("SSH tunnel exited")).await;
+        assert_eq!(err.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(err.code, "service_error");
+        assert!(err.message.contains("SSH tunnel exited"), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn sleeping_and_starting_services_without_auto_wake_stay_503() {
+        let err = ready_with(ServiceStatus::Sleeping, None).await;
+        assert_eq!((err.status, err.code), (StatusCode::SERVICE_UNAVAILABLE, "service_sleeping"));
+        let err = ready_with(ServiceStatus::Starting, None).await;
+        assert_eq!((err.status, err.code), (StatusCode::SERVICE_UNAVAILABLE, "service_starting"));
+    }
+}
