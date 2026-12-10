@@ -7,7 +7,11 @@ import type {
   ColabSetupStatus,
   DashboardState,
   DriveConnectionState,
+  LogEntry,
+  McpCallRecord,
   OAuthPendingInfo,
+  UpdateCheckResult,
+  UpdateProgressEvent,
   UsageSnapshot,
 } from './types/api';
 
@@ -1713,5 +1717,227 @@ describe('App Tauri IPC & Live Events Integration', () => {
     await user.keyboard('{Enter}');
     expect(document.activeElement).toBe(back);
     expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+  describe('live feeds (logs, MCP activity, updates, navigation)', () => {
+    function logEntry(id: number, service: LogEntry['service'] = 'qwen_vl'): LogEntry {
+      return {
+        id,
+        timestamp: new Date(Date.UTC(2026, 11, 10, 12, 0, id % 60)).toISOString(),
+        service,
+        level: 'info',
+        message: `feed line ${id}`,
+      };
+    }
+
+    function mcpRecord(id: string, status: McpCallRecord['status']): McpCallRecord {
+      return {
+        id,
+        timestamp: '2026-12-10T12:00:00Z',
+        client_name: 'claude',
+        tool_name: `tool_${id}`,
+        target_service: null,
+        model_id: null,
+        gpu: null,
+        status,
+        arguments_preview: '{}',
+        result_preview: null,
+        error: null,
+        duration_ms: null,
+        replay_recipe: null,
+      };
+    }
+
+    function emit(event: string, payload: unknown) {
+      const handler = listeners.get(event);
+      if (!handler) throw new Error(`no listener for ${event}`);
+      handler({ payload });
+    }
+
+    function overrideInvoke(extra: Record<string, (args?: Record<string, unknown>) => unknown>) {
+      const baseImpl = invokeMock.getMockImplementation()!;
+      invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) =>
+        cmd in extra ? extra[cmd](args) : baseImpl(cmd, args)
+      );
+    }
+
+    const consoleSection = () =>
+      screen.getByRole('region', { name: translationsEn.dashboard.logsTitle });
+    const consoleLines = () => consoleSection().querySelectorAll('.log-line');
+    const nav = () => screen.getByRole('navigation');
+    const navButton = (label: string) =>
+      within(nav()).getByRole('button', { name: new RegExp(`^${label}`) });
+
+    it('appends live logs once per id and shows the last 200 in the dashboard console', async () => {
+      overrideInvoke({ get_logs: () => [logEntry(1), logEntry(2)] });
+      render(<App />);
+      await waitFor(() => expect(consoleLines()).toHaveLength(2));
+      await waitFor(() => expect(listeners.has('log-appended')).toBe(true));
+
+      act(() => {
+        emit('log-appended', logEntry(2));
+        emit('log-appended', logEntry(3));
+      });
+      expect(consoleLines()).toHaveLength(3);
+      expect(within(consoleSection()).getByText('feed line 3')).toBeInTheDocument();
+
+      act(() => {
+        for (let i = 4; i < 300; i++) emit('log-appended', logEntry(i));
+      });
+      const lines = consoleLines();
+      expect(lines).toHaveLength(200);
+      expect(lines[0]).toHaveTextContent('feed line 100');
+      expect(lines[199]).toHaveTextContent('feed line 299');
+    });
+
+    it('caps the live log buffer at 500 entries and filters the console by service', async () => {
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findByTestId('service-card-qwen_vl');
+      await waitFor(() => expect(listeners.has('log-appended')).toBe(true));
+
+      // The first 100 entries are FLUX; once 600 arrive only the newest 500 (all Qwen) remain.
+      act(() => {
+        for (let i = 0; i < 600; i++) emit('log-appended', logEntry(i, i < 100 ? 'flux' : 'qwen_vl'));
+      });
+      await user.click(within(consoleSection()).getByRole('button', { name: 'FLUX' }));
+      expect(consoleLines()).toHaveLength(0);
+
+      act(() => emit('log-appended', logEntry(600, 'flux')));
+      expect(consoleLines()).toHaveLength(1);
+      expect(consoleLines()[0]).toHaveTextContent('feed line 600');
+
+      // The console filter survives navigating away from the dashboard and back.
+      await user.click(navButton(translationsEn.nav.logs));
+      await user.click(navButton(translationsEn.nav.dashboard));
+      expect(
+        within(consoleSection()).getByRole('button', { name: 'FLUX' })
+      ).toHaveAttribute('aria-pressed', 'true');
+      expect(consoleLines()).toHaveLength(1);
+    });
+
+    it('clears logs for the filtered service only, then all logs', async () => {
+      const user = userEvent.setup();
+      overrideInvoke({
+        get_logs: () => [logEntry(1, 'flux'), logEntry(2, 'qwen_vl'), logEntry(3, 'flux')],
+      });
+      render(<App />);
+      await waitFor(() => expect(consoleLines()).toHaveLength(3));
+
+      await user.click(within(consoleSection()).getByRole('button', { name: 'FLUX' }));
+      await user.click(
+        within(consoleSection()).getByRole('button', { name: translationsEn.dashboard.logsClear })
+      );
+      expect(invokeMock).toHaveBeenCalledWith('clear_logs', { service: 'flux' });
+      await waitFor(() => expect(consoleLines()).toHaveLength(0));
+
+      await user.click(
+        within(consoleSection()).getByRole('button', { name: translationsEn.dashboard.logsAll })
+      );
+      expect(consoleLines()).toHaveLength(1);
+      expect(consoleLines()[0]).toHaveTextContent('feed line 2');
+
+      await user.click(
+        within(consoleSection()).getByRole('button', { name: translationsEn.dashboard.logsClear })
+      );
+      expect(invokeMock).toHaveBeenCalledWith('clear_logs', { service: null });
+      await waitFor(() => expect(consoleLines()).toHaveLength(0));
+    });
+
+    it('shows live logs on the Logs page', async () => {
+      const user = userEvent.setup();
+      overrideInvoke({ get_logs: () => [logEntry(1)] });
+      render(<App />);
+      await screen.findByTestId('service-card-qwen_vl');
+      await user.click(navButton(translationsEn.nav.logs));
+      expect(await screen.findByText('feed line 1')).toBeInTheDocument();
+      act(() => emit('log-appended', logEntry(2, 'flux')));
+      expect(screen.getByText('feed line 2')).toBeInTheDocument();
+    });
+
+    it('updates MCP records in place, prepends new ones, caps at 200 and badges pending/running calls', async () => {
+      const user = userEvent.setup();
+      overrideInvoke({
+        get_mcp_activity: () => [mcpRecord('a', 'pending_approval'), mcpRecord('b', 'completed')],
+      });
+      render(<App />);
+      await screen.findByTestId('service-card-qwen_vl');
+      const mcpNav = () => navButton(translationsEn.nav.mcp);
+      await waitFor(() => expect(mcpNav().querySelector('.nav-badge')).toHaveTextContent('1'));
+
+      act(() => emit('mcp-activity-updated', mcpRecord('a', 'completed')));
+      expect(mcpNav().querySelector('.nav-badge')).toBeNull();
+
+      act(() => {
+        emit('mcp-activity-updated', mcpRecord('c', 'running'));
+        emit('mcp-activity-updated', mcpRecord('d', 'pending_approval'));
+      });
+      expect(mcpNav().querySelector('.nav-badge')).toHaveTextContent('2');
+
+      await user.click(mcpNav());
+      await waitFor(() => expect(document.querySelectorAll('.mcp-audit-item')).toHaveLength(4));
+      const tools = [...document.querySelectorAll('.mcp-audit-item strong')].map(
+        (el) => el.textContent
+      );
+      expect(tools).toEqual(['tool_d', 'tool_c', 'tool_a', 'tool_b']);
+
+      act(() => {
+        for (let i = 0; i < 210; i++) emit('mcp-activity-updated', mcpRecord(`n${i}`, 'completed'));
+      });
+      const items = document.querySelectorAll('.mcp-audit-item');
+      expect(items).toHaveLength(200);
+      expect(items[0].querySelector('strong')).toHaveTextContent('tool_n209');
+    });
+
+    it('switches view on valid navigate-tab events and ignores unknown tabs', async () => {
+      render(<App />);
+      await screen.findByTestId('service-card-qwen_vl');
+      await waitFor(() => expect(listeners.has('navigate-tab')).toBe(true));
+      act(() => emit('navigate-tab', 'logs'));
+      expect(navButton(translationsEn.nav.logs)).toHaveAttribute('aria-current', 'page');
+      act(() => emit('navigate-tab', 'not-a-tab'));
+      expect(navButton(translationsEn.nav.logs)).toHaveAttribute('aria-current', 'page');
+      act(() => emit('navigate-tab', 'machines'));
+      expect(screen.getByTestId('nav-machines')).toHaveAttribute('aria-current', 'page');
+    });
+
+    it('surfaces the cached and live update status and streams install progress to Settings', async () => {
+      const user = userEvent.setup();
+      const update = (latest: string): UpdateCheckResult => ({
+        current_version: '0.2.5',
+        latest_version: latest,
+        update_available: true,
+        no_releases_yet: false,
+        release_name: null,
+        release_notes: null,
+        release_url: null,
+        published_at: null,
+        asset_name: null,
+        asset_url: null,
+        asset_size_bytes: null,
+        install_mode: 'appimage',
+        checked_at: '2026-12-10T12:00:00Z',
+      });
+      overrideInvoke({
+        get_cached_update_status: () => update('0.3.0'),
+        install_update: () => new Promise(() => {}),
+      });
+      render(<App />);
+      expect(await screen.findByTestId('topbar-update-pill')).toHaveTextContent('v0.3.0');
+      await waitFor(() => expect(listeners.has('update-available')).toBe(true));
+      act(() => emit('update-available', update('0.4.0')));
+      expect(screen.getByTestId('topbar-update-pill')).toHaveTextContent('v0.4.0');
+
+      await user.click(screen.getByTestId('topbar-update-pill'));
+      await user.click(await screen.findByTestId('install-update-btn'));
+      const progress: UpdateProgressEvent = {
+        stage: 'downloading',
+        percent: 42,
+        downloaded_bytes: 42,
+        total_bytes: 100,
+        message: 'downloading',
+      };
+      act(() => emit('update-progress', progress));
+      expect(await screen.findByText('42%')).toBeInTheDocument();
+    });
   });
 });
