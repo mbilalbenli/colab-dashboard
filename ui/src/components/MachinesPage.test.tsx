@@ -1,11 +1,11 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MachinesPage } from './MachinesPage';
 import { translations } from '../i18n/translations';
 import * as api from '../api/tauri';
 import { resetMockMachines } from '../api/tauri';
-import type { UsageHistoryReport } from '../types/api';
+import type { MachineInfo, MachinesSnapshot, UsageHistoryReport, UsageSnapshot } from '../types/api';
 
 // Runs against the mock backend in api/tauri.ts (no Tauri runtime in jsdom).
 describe('MachinesPage', () => {
@@ -163,5 +163,157 @@ describe('MachinesPage', () => {
     resolve24h(baseReport('24h', 9.9));
     await waitFor(() => expect(screen.getByText(/42\.50 CU/)).toBeInTheDocument());
     expect(screen.queryByText(/9\.90 CU/)).not.toBeInTheDocument();
+  });
+});
+
+describe('MachinesPage concurrency', () => {
+  const machine = (id: string, name: string): MachineInfo => ({
+    id,
+    name,
+    endpoint: id,
+    hardware: 'T4',
+    shape: 'Standard',
+    variant: 'GPU',
+    origin: 'cli',
+    service: null,
+    first_seen_at: '2026-12-10T10:00:00Z',
+    can_stop: true,
+    load: null,
+  });
+  const usage = (accountId: string, balance: number): UsageSnapshot => ({
+    balance_cu: balance,
+    usage_rate_per_hour: 1.5,
+    active_assignments: 2,
+    session_cu_spent: 0,
+    daily_cu_spent: 0,
+    daily_date: '2026-12-10',
+    last_updated_at: '2026-12-10T12:00:00Z',
+    last_refreshed_at: '2026-12-10T12:00:00Z',
+    account_id: accountId,
+    guardrail_triggered: false,
+    guardrail_reason: null,
+    raw_output: null,
+  });
+  const snapshot = (machines: MachineInfo[], accountId = 'acc-a', balance = 77.77): MachinesSnapshot => ({
+    machines,
+    fetched_at: new Date().toISOString(),
+    error: null,
+    usage: usage(accountId, balance),
+    account_id: accountId,
+  });
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  const A = machine('vm-a', 'alpha');
+  const B = machine('vm-b', 'bravo');
+
+  beforeEach(() => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    vi.spyOn(api, 'listMachines').mockResolvedValue(snapshot([A, B]));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function confirmStop(user: ReturnType<typeof userEvent.setup>, id: string) {
+    const t = translations.en;
+    const card = await screen.findByTestId(`machine-${id}`);
+    await user.click(within(card).getByRole('button', { name: t.machines.stop }));
+    const dialog = screen.getByRole('dialog', { name: t.machines.confirmTitle });
+    await user.click(within(dialog).getByRole('button', { name: t.machines.confirmYes }));
+  }
+
+  it('keeps every in-flight stop marked busy so a second stop cannot be re-sent for the first machine', async () => {
+    vi.spyOn(api, 'probeMachineLoad').mockImplementation(() => new Promise(() => {}));
+    const stopA = deferred<MachinesSnapshot>();
+    const stopB = deferred<MachinesSnapshot>();
+    const stopSpy = vi
+      .spyOn(api, 'stopMachine')
+      .mockImplementation((id) => (id === 'vm-a' ? stopA.promise : stopB.promise));
+    const user = userEvent.setup();
+    render(<MachinesPage t={translations.en} language="en" />);
+
+    await confirmStop(user, 'vm-a');
+    await confirmStop(user, 'vm-b');
+
+    const stopButton = (id: string) =>
+      within(screen.getByTestId(`machine-${id}`)).getByRole('button', {
+        name: new RegExp(`${translations.en.machines.stop}|${translations.en.machines.stopping}`),
+      });
+    // Both machines are being stopped: neither stop button may be clickable again.
+    expect(stopButton('vm-a')).toBeDisabled();
+    expect(stopButton('vm-b')).toBeDisabled();
+
+    // First stop finishing must not clear the second machine's busy state.
+    await act(async () => {
+      stopA.resolve(snapshot([B]));
+    });
+    await waitFor(() => expect(screen.queryByTestId('machine-vm-a')).not.toBeInTheDocument());
+    expect(stopButton('vm-b')).toBeDisabled();
+    expect(stopSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not resurrect a stopped machine when an older load probe resolves afterwards', async () => {
+    const probe = deferred<MachinesSnapshot>();
+    vi.spyOn(api, 'probeMachineLoad').mockImplementation(() => probe.promise);
+    vi.spyOn(api, 'stopMachine').mockResolvedValue(snapshot([B]));
+    const user = userEvent.setup();
+    render(<MachinesPage t={translations.en} language="en" />);
+
+    await confirmStop(user, 'vm-a');
+    await waitFor(() => expect(screen.queryByTestId('machine-vm-a')).not.toBeInTheDocument());
+
+    // Probe was started before the stop and still reports the old machine list.
+    await act(async () => {
+      probe.resolve(snapshot([{ ...A, load: null }, { ...B, load: null }]));
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId('machine-vm-a')).not.toBeInTheDocument();
+    expect(screen.getByTestId('machine-vm-b')).toBeInTheDocument();
+  });
+
+  it('ignores usage-updated events for a different account than the snapshot', async () => {
+    vi.spyOn(api, 'probeMachineLoad').mockImplementation(() => new Promise(() => {}));
+    let handlers: Parameters<typeof api.subscribeToBackendEvents>[0] | null = null;
+    vi.spyOn(api, 'subscribeToBackendEvents').mockImplementation(async (h) => {
+      handlers = h;
+      return () => {};
+    });
+    vi.spyOn(api, 'getUsageHistory').mockResolvedValue({
+      account_key: 'acc-a',
+      range: '24h',
+      from: '2026-12-09T12:00:00Z',
+      to: '2026-12-10T12:00:00Z',
+      samples: [],
+      buckets: [],
+      total_spent_cu: 0,
+      total_topup_cu: 0,
+      current_balance_cu: 77.77,
+      current_rate_per_hour: 1.5,
+      peak_rate_per_hour: null,
+      avg_spent_per_hour: null,
+      hours_until_empty: null,
+      tracking_since: null,
+    });
+    render(<MachinesPage t={translations.en} language="en" />);
+    expect(await screen.findByText('77.77 CU')).toBeInTheDocument();
+    await waitFor(() => expect(handlers?.onUsageUpdated).toBeTypeOf('function'));
+
+    act(() => {
+      handlers!.onUsageUpdated!(usage('acc-b', 12.34));
+    });
+    expect(screen.queryByText('12.34 CU')).not.toBeInTheDocument();
+    expect(screen.getByText('77.77 CU')).toBeInTheDocument();
+
+    // Same-account updates still apply.
+    act(() => {
+      handlers!.onUsageUpdated!(usage('acc-a', 70.01));
+    });
+    expect(screen.getByText('70.01 CU')).toBeInTheDocument();
   });
 });

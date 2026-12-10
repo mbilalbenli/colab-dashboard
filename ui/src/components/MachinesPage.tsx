@@ -686,7 +686,7 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
   const [loadingList, setLoadingList] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [liveLoad, setLiveLoad] = useState(true);
-  const [stoppingId, setStoppingId] = useState<string | null>(null);
+  const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [confirm, setConfirm] = useState<MachineInfo | null>(null);
   const [range, setRange] = useState<UsageHistoryRange>('24h');
   const [history, setHistory] = useState<UsageHistoryReport | null>(null);
@@ -695,15 +695,19 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
   const lastProbeAtRef = useRef(0);
   const historyEpochRef = useRef(0);
   const listEpochRef = useRef(0);
+  // Bumped whenever an authoritative machine list lands (stop result, backend push), so
+  // list/probe responses that were requested before it cannot resurrect stopped machines.
+  const snapEpochRef = useRef(0);
   const [probeStartedAt, setProbeStartedAt] = useState<number | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
 
   const refreshList = useCallback(async () => {
     const epoch = ++listEpochRef.current;
+    const snapEpoch = snapEpochRef.current;
     setLoadingList(true);
     try {
       const s = await listMachines(true);
-      if (epoch !== listEpochRef.current) return;
+      if (epoch !== listEpochRef.current || snapEpoch !== snapEpochRef.current) return;
       setSnap(s);
       setListError(s.error);
     } catch (e) {
@@ -721,9 +725,25 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
     probingRef.current = true;
     lastProbeAtRef.current = Date.now();
     setProbeStartedAt(Date.now());
+    const snapEpoch = snapEpochRef.current;
     try {
       const s = await probeMachineLoad();
-      setSnap(s);
+      if (snapEpoch === snapEpochRef.current) {
+        setSnap(s);
+      } else {
+        // The machine list changed while probing: keep the newer list, only take the readings.
+        const loads = new Map(s.machines.map((m) => [m.id, m.load] as const));
+        setSnap((prev) =>
+          prev
+            ? {
+                ...prev,
+                machines: prev.machines.map((m) =>
+                  loads.has(m.id) ? { ...m, load: loads.get(m.id) ?? m.load } : m
+                ),
+              }
+            : prev
+        );
+      }
     } catch (e) {
       setListError(String(e));
     } finally {
@@ -784,9 +804,19 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
     let dispose: (() => void) | undefined;
     let cancelled = false;
     void subscribeToBackendEvents({
-      onMachinesUpdated: (machines) =>
-        setSnap((prev) => (prev ? { ...prev, machines, fetched_at: new Date().toISOString() } : prev)),
-      onUsageUpdated: (usage) => setSnap((prev) => (prev ? { ...prev, usage } : prev)),
+      onMachinesUpdated: (machines) => {
+        snapEpochRef.current += 1;
+        setSnap((prev) => (prev ? { ...prev, machines, fetched_at: new Date().toISOString() } : prev));
+      },
+      onUsageUpdated: (usage) =>
+        setSnap((prev) => {
+          if (!prev) return prev;
+          // Usage pushes cover every account (background refresh); only show the listed account's.
+          if (usage.account_id && prev.account_id && usage.account_id !== prev.account_id) {
+            return prev;
+          }
+          return { ...prev, usage };
+        }),
     }).then((fn) => {
       if (cancelled) fn();
       else dispose = fn;
@@ -799,16 +829,22 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
 
   const doStop = async (m: MachineInfo) => {
     setConfirm(null);
-    setStoppingId(m.id);
+    if (stoppingIds.has(m.id)) return;
+    setStoppingIds((prev) => new Set(prev).add(m.id));
     try {
       const s = await stopMachine(m.id);
+      snapEpochRef.current += 1;
       setSnap(s);
       onToast?.(`${m.name ?? m.endpoint ?? m.id}: ${tm.stop} ✓`);
       void refreshHistory();
     } catch (e) {
       onToast?.(String(e));
     } finally {
-      setStoppingId(null);
+      setStoppingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(m.id);
+        return next;
+      });
     }
   };
 
@@ -899,7 +935,7 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
               t={t}
               language={language}
               liveLoad={liveLoad}
-              stopping={stoppingId === m.id}
+              stopping={stoppingIds.has(m.id)}
               probeStartedAt={liveLoad ? probeStartedAt : null}
               onStop={setConfirm}
               onRetryLoad={() => void refreshLoad()}
