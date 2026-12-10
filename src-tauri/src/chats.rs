@@ -42,6 +42,10 @@ pub struct ChatStore {
 
 impl ChatStore {
     pub fn default_path() -> PathBuf {
+        // Unit tests build many AppStates; keep them away from the user's real chat history.
+        #[cfg(test)]
+        let base = std::env::temp_dir().join(format!("colab-dashboard-test-{}", std::process::id()));
+        #[cfg(not(test))]
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
         base.join("colab-dashboard").join("chats.json")
     }
@@ -165,6 +169,17 @@ fn persist_atomic(path: &Path, threads: &[ChatThread]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unit_tests_never_resolve_the_real_chats_file() {
+        // Every AppState::new() loads the default chat store; under test that must not read
+        // (or quarantine-rename, on a parse error) the user's real chats.json.
+        let path = ChatStore::default_path();
+        if let Some(real) = dirs::config_dir() {
+            assert!(!path.starts_with(&real), "{}", path.display());
+        }
+        assert!(path.starts_with(std::env::temp_dir()), "{}", path.display());
+    }
 
     #[test]
     fn chat_store_crud_and_persistence() {
