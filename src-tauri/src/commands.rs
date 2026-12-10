@@ -2,7 +2,7 @@ use crate::accounts;
 use crate::api;
 use crate::chats::ChatThread;
 use crate::colab;
-use crate::config::{AppConfig, GpuType, ModelEntry, ServiceId};
+use crate::config::{AppConfig, GpuType, ModelEntry, ServiceConfig, ServiceId};
 use crate::diagnostics::{self, DiagnosticExport, DiagnosticFormat, SavedDiagnosticFile};
 use crate::errors::CommandError;
 use crate::state::{
@@ -70,41 +70,43 @@ pub(crate) async fn apply_drive_config_transition(
     }
 }
 
-#[tauri::command]
-pub async fn save_config(
-    state: State<'_, Arc<AppState>>,
-    mut config: AppConfig,
-) -> Result<AppConfig, CommandError> {
-    config.normalize();
+/// A config change applied by [`apply_config_change`]: either a full replacement (legacy
+/// `save_config`) or a partial patch (`update_config`).
+type ConfigChange<'a> = dyn Fn(&mut AppConfig) -> Result<(), String> + Send + Sync + 'a;
 
-    let (prev_api_port, prev_mcp_port, prev_use_drive_cache, prev_drive_cache_path) = {
+/// Shared core of `save_config` and `update_config`. `change` is applied to the latest config
+/// inside [`AppState::mutate_config`], so fields it does not touch keep whatever value other
+/// writers (MCP tools, tour progress, ...) stored meanwhile. Port reconciliation, the Drive state
+/// transition and the runtime port sync are derived from the config the change was applied to.
+pub(crate) async fn apply_config_change(
+    state: &Arc<AppState>,
+    change: &ConfigChange<'_>,
+    save_path: Option<&std::path::Path>,
+) -> Result<AppConfig, String> {
+    // Dry run on a copy: validates the change and yields the target ports. Servers have to be
+    // rebound before the new ports are committed, so this cannot happen inside the closure.
+    let (prev_api_port, prev_mcp_port, preview) = {
         let cfg = state.config.read().await;
-        (
-            cfg.api_port,
-            cfg.mcp_port,
-            cfg.use_drive_cache,
-            cfg.drive_cache_path.clone(),
-        )
+        let mut preview = cfg.clone();
+        change(&mut preview)?;
+        preview.normalize();
+        (cfg.api_port, cfg.mcp_port, preview)
     };
-
-    if config.api_port != prev_api_port || config.mcp_port != prev_mcp_port {
-        api::reconcile_servers(Arc::clone(state.inner()), config.api_port, config.mcp_port).await?;
+    if preview.api_port != prev_api_port || preview.mcp_port != prev_mcp_port {
+        api::reconcile_servers(Arc::clone(state), preview.api_port, preview.mcp_port).await?;
     }
 
-    state
-        .mutate_config(None, |cfg| {
-            *cfg = config.clone();
-            Ok(())
+    let ((prev_use_drive_cache, prev_drive_cache_path), config) = state
+        .mutate_config(save_path, |cfg| {
+            let prev = (cfg.use_drive_cache, cfg.drive_cache_path.clone());
+            change(cfg)?;
+            cfg.normalize();
+            Ok(prev)
         })
         .await?;
 
-    apply_drive_config_transition(
-        state.inner(),
-        prev_use_drive_cache,
-        &prev_drive_cache_path,
-        &config,
-    )
-    .await;
+    apply_drive_config_transition(state, prev_use_drive_cache, &prev_drive_cache_path, &config)
+        .await;
 
     // Sync configured local ports into runtime state for sleeping services
     {
@@ -120,6 +122,116 @@ pub async fn save_config(
         .push_log(None, LogLevel::Info, "Configuration saved.")
         .await;
     Ok(config)
+}
+
+/// Replaces the whole config with the UI's copy. Kept for compatibility; the UI now saves through
+/// [`update_config`], which cannot overwrite fields it did not change.
+#[tauri::command]
+pub async fn save_config(
+    state: State<'_, Arc<AppState>>,
+    config: AppConfig,
+) -> Result<AppConfig, CommandError> {
+    apply_config_change(
+        state.inner(),
+        &|cfg| {
+            *cfg = config.clone();
+            Ok(())
+        },
+        None,
+    )
+    .await
+    .map_err(CommandError::from)
+}
+
+/// Applies a partial config patch: a JSON object holding only the top-level `AppConfig` fields
+/// to change. `services` is merged per service and per field, so `{"services": {"flux":
+/// {"gpu": "L4"}}}` changes only that one field. `null` clears an optional field (`api_key`,
+/// `hf_token`, CU limits). Unknown fields are rejected.
+#[tauri::command]
+pub async fn update_config(
+    state: State<'_, Arc<AppState>>,
+    patch: serde_json::Map<String, serde_json::Value>,
+) -> Result<AppConfig, CommandError> {
+    update_config_to_path(state.inner(), &patch, None)
+        .await
+        .map_err(CommandError::from)
+}
+
+pub(crate) async fn update_config_to_path(
+    state: &Arc<AppState>,
+    patch: &serde_json::Map<String, serde_json::Value>,
+    save_path: Option<&std::path::Path>,
+) -> Result<AppConfig, String> {
+    apply_config_change(state, &|cfg| apply_config_patch(cfg, patch), save_path).await
+}
+
+/// Merges `patch` into `cfg` (see [`update_config`] for the patch format).
+pub(crate) fn apply_config_patch(
+    cfg: &mut AppConfig,
+    patch: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    use serde_json::Value;
+
+    let mut current = match serde_json::to_value(&*cfg) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) => return Err("Config did not serialize to an object.".to_string()),
+        Err(e) => return Err(format!("Config serialization failed: {e}")),
+    };
+    // Field names this build knows; anything else would land in `unknown_fields`.
+    let known_fields = match serde_json::to_value(AppConfig::default()) {
+        Ok(Value::Object(map)) => map,
+        _ => return Err("Config serialization failed.".to_string()),
+    };
+    let known_service_fields = match serde_json::to_value(ServiceConfig::default_for(
+        ServiceId::QwenVl,
+    )) {
+        Ok(Value::Object(map)) => map,
+        _ => return Err("Config serialization failed.".to_string()),
+    };
+
+    for (key, value) in patch {
+        if !known_fields.contains_key(key) {
+            return Err(format!("Unknown config field `{key}`."));
+        }
+        if key != "services" {
+            current.insert(key.clone(), value.clone());
+            continue;
+        }
+        let Value::Object(service_patches) = value else {
+            return Err("Config field `services` must be an object.".to_string());
+        };
+        let services = current
+            .entry("services")
+            .or_insert_with(|| Value::Object(Default::default()));
+        let Value::Object(services) = services else {
+            return Err("Config field `services` must be an object.".to_string());
+        };
+        for (service_id, service_patch) in service_patches {
+            let id: ServiceId = serde_json::from_value(Value::String(service_id.clone()))
+                .map_err(|_| format!("Unknown service `{service_id}`."))?;
+            let Value::Object(fields) = service_patch else {
+                return Err(format!("Config for service `{service_id}` must be an object."));
+            };
+            let entry = services.entry(service_id.clone()).or_insert_with(|| {
+                serde_json::to_value(ServiceConfig::default_for(id)).unwrap_or(Value::Null)
+            });
+            let Value::Object(entry) = entry else {
+                return Err(format!("Config for service `{service_id}` must be an object."));
+            };
+            for (field, field_value) in fields {
+                if !known_service_fields.contains_key(field) {
+                    return Err(format!(
+                        "Unknown config field `services.{service_id}.{field}`."
+                    ));
+                }
+                entry.insert(field.clone(), field_value.clone());
+            }
+        }
+    }
+
+    *cfg = serde_json::from_value(Value::Object(current))
+        .map_err(|e| format!("Invalid config patch: {e}"))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -781,6 +893,172 @@ mod tests {
         assert!(!AppConfig::load_from_path(&tmp).onboarding_dismissed);
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    fn temp_config_path(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "colab-dashboard-{tag}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let path = dir.join("config.json");
+        (dir, path)
+    }
+
+    fn sample_custom_model() -> ModelEntry {
+        serde_json::from_value(serde_json::json!({
+            "id": "mcp-added", "service": "qwen_vl", "name": "MCP model",
+            "description_en": "added by the MCP add-model tool",
+            "hf_repo": "org/mcp-added", "recommended_gpu": "T4"
+        }))
+        .unwrap()
+    }
+
+    fn patch(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        match value {
+            serde_json::Value::Object(map) => map,
+            _ => panic!("patch must be an object"),
+        }
+    }
+
+    /// The UI holds a copy of the config, then the MCP add-model tool and tour progress change
+    /// the backend's config, then the user saves an unrelated setting from the stale copy. The
+    /// save must not drop what was added meanwhile.
+    #[tokio::test]
+    async fn settings_save_from_stale_ui_copy_keeps_fields_changed_meanwhile() {
+        let (dir, path) = temp_config_path("cfg-stale-ui");
+        let state = AppState::new(AppConfig::default());
+        let ui_copy = state.config.read().await.clone();
+
+        state
+            .mutate_config(Some(&path), |cfg| {
+                cfg.custom_models.push(sample_custom_model());
+                cfg.completed_tour_sections.push("dashboard".to_string());
+                cfg.tutorial_completed = true;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // The settings page changes only the language, starting from its stale copy.
+        let mut edited = ui_copy.clone();
+        edited.language = "en".to_string();
+        let ui_patch = patch(serde_json::json!({ "language": edited.language }));
+        let saved = update_config_to_path(&state, &ui_patch, Some(&path))
+            .await
+            .unwrap();
+
+        let on_disk = AppConfig::load_from_path(&path);
+        for (label, cfg) in [
+            ("returned", &saved),
+            ("memory", &state.config.read().await.clone()),
+            ("disk", &on_disk),
+        ] {
+            assert_eq!(cfg.language, "en", "{label}: patched field not applied");
+            assert_eq!(
+                cfg.custom_models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+                vec!["mcp-added"],
+                "{label}: custom model added meanwhile was lost"
+            );
+            assert_eq!(cfg.completed_tour_sections, vec!["dashboard".to_string()], "{label}");
+            assert!(cfg.tutorial_completed, "{label}: tour progress was lost");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_config_merges_services_per_field_and_clears_nulls() {
+        let (dir, path) = temp_config_path("cfg-patch-fields");
+        let mut initial = AppConfig {
+            api_key: Some("sk-colab-old".to_string()),
+            daily_cu_limit: Some(10.0),
+            hf_token: Some("hf_keep".to_string()),
+            ..Default::default()
+        };
+        initial
+            .unknown_fields
+            .insert("future_setting".to_string(), serde_json::json!(42));
+        let state = AppState::new(initial.clone());
+        // Another writer changes Flux's idle timeout after the UI loaded.
+        state
+            .mutate_config(Some(&path), |cfg| {
+                cfg.services.get_mut(&ServiceId::Flux).unwrap().idle_timeout_minutes = 99;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let saved = update_config_to_path(
+            &state,
+            &patch(serde_json::json!({
+                "api_key": null,
+                "daily_cu_limit": null,
+                "services": { "flux": { "gpu": "L4" } }
+            })),
+            Some(&path),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(saved.api_key, None);
+        assert_eq!(saved.daily_cu_limit, None);
+        assert_eq!(saved.hf_token.as_deref(), Some("hf_keep"));
+        let flux = &saved.services[&ServiceId::Flux];
+        assert_eq!(flux.gpu, GpuType::L4);
+        assert_eq!(flux.idle_timeout_minutes, 99, "unpatched service field was reset");
+        assert_eq!(
+            flux.selected_model_id,
+            initial.services[&ServiceId::Flux].selected_model_id
+        );
+        assert_eq!(
+            serde_json::to_value(&saved.services[&ServiceId::QwenVl]).unwrap(),
+            serde_json::to_value(&initial.services[&ServiceId::QwenVl]).unwrap()
+        );
+        assert_eq!(saved.unknown_fields.get("future_setting"), Some(&serde_json::json!(42)));
+        let on_disk = AppConfig::load_from_path(&path);
+        assert_eq!(on_disk.api_key, None);
+        assert_eq!(on_disk.services[&ServiceId::Flux].gpu, GpuType::L4);
+        assert_eq!(on_disk.services[&ServiceId::Flux].idle_timeout_minutes, 99);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_config_rejects_invalid_patches_without_changing_anything() {
+        let (dir, path) = temp_config_path("cfg-patch-invalid");
+        let state = AppState::new(AppConfig::default());
+        let before = state.config.read().await.clone();
+        for bad in [
+            serde_json::json!({ "language": "en", "not_a_setting": true }),
+            serde_json::json!({ "services": { "nope": { "gpu": "L4" } } }),
+            serde_json::json!({ "services": { "flux": { "gpu": "L4", "typo": 1 } } }),
+            serde_json::json!({ "services": { "flux": { "gpu": "NOT_A_GPU" } } }),
+            serde_json::json!({ "services": [] }),
+            serde_json::json!({ "api_port": "not a number" }),
+        ] {
+            let err = update_config_to_path(&state, &patch(bad.clone()), Some(&path)).await;
+            assert!(err.is_err(), "patch {bad} should be rejected");
+        }
+        assert_eq!(
+            serde_json::to_value(&*state.config.read().await).unwrap(),
+            serde_json::to_value(&before).unwrap()
+        );
+        assert!(!path.exists(), "a rejected patch must not write the config file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_config_normalizes_the_merged_config() {
+        let (dir, path) = temp_config_path("cfg-patch-normalize");
+        let state = AppState::new(AppConfig::default());
+        let saved = update_config_to_path(
+            &state,
+            &patch(serde_json::json!({ "api_key": "   ", "language": "xx" })),
+            Some(&path),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.api_key, None);
+        assert_eq!(saved.language, "tr");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

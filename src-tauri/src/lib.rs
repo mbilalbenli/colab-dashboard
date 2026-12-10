@@ -603,6 +603,7 @@ pub fn run() {
             commands::get_dashboard_state,
             commands::get_config,
             commands::save_config,
+            commands::update_config,
             commands::check_colab_setup,
             commands::refresh_usage,
             commands::start_service,
