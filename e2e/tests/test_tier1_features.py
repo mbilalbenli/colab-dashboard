@@ -583,12 +583,10 @@ def test_t1_r2_05_ui_topbar_live_cu_burn_rate_and_active_vms(
     topbar = ui.page.locator("header.topbar")
     topbar.locator("[data-tour='topbar-cu']").get_by_text("142.3").wait_for(timeout=3000)
     topbar.get_by_text("3.57 CU/hr").wait_for(timeout=3000)
-    vms_pill = (
-        topbar.locator(".metric-pill[title='VMs'], .metric-pill[title='Active VMs']")
-        .or_(topbar.locator(".metric-pill").filter(has_text=re.compile(r"VMs", re.I)))
-        .first
+    # The VM count lives in the resource bar (it replaced the old "VMs" metric pill).
+    topbar.locator("[data-testid='topbar-vm-resources'] .topbar-vm-count").get_by_text("2", exact=True).wait_for(
+        timeout=3000
     )
-    vms_pill.get_by_text("2").wait_for(timeout=3000)
 
 
 # ===========================================================================

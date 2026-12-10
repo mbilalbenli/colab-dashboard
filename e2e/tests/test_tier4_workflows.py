@@ -235,8 +235,10 @@ def test_t4_02_multi_account_guardrail_failover_and_topbar_selectable_shutdown(
     assert ui.page is not None
     ui.page.locator("header.topbar").get_by_text("acca@example.com").click()
     ui.page.get_by_text("accb@example.com").click()
+    # A VM is running, so the switch needs an explicit "stop VMs and switch" confirmation.
+    ui.page.locator("[data-testid='topbar-stop-and-switch-btn']").click()
     time.sleep(0.2)
-    assert any(c["cmd"] == "switch_account" for c in ui.ipc_calls)
+    assert any(c["cmd"] in ("switch_account", "switch_account_with_stop") for c in ui.ipc_calls)
 
     assert ui.page.locator("[data-tour='topbar-kill-all']").count() == 0
     dlg = open_shutdown_confirmation(ui.page, ["flux"])
@@ -383,7 +385,7 @@ def test_t4_04_tunnel_drop_worker_oom_recovery_and_watchdog_cu_continuity(
         json={"messages": [{"role": "user", "content": "dead tunnel"}]},
         timeout=5.0,
     )
-    assert r_dead.status_code == 502
+    assert r_dead.status_code == 502, r_dead.text
     assert dash.mcp_status(refresh_usage=False)["services"]["qwen_vl"]["tunnel_connected"] is False
 
     # 3. Watchdog keeps polling CU even while service is not running

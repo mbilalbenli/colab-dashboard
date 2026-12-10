@@ -260,7 +260,7 @@ class MockHealthServer:
 
 
 SERVICE_LABEL_PATTERNS: Dict[str, re.Pattern[str]] = {
-    "qwen_vl": re.compile(r"qwen|chat|vision|colabdash-qwen_vl", re.I),
+    "qwen_vl": re.compile(r"qwen|chat|vision|sohbet|görüş|gorus|colabdash-qwen_vl", re.I),
     "flux": re.compile(r"flux|image|görsel|gorsel|colabdash-flux", re.I),
     "tts_tr": re.compile(r"tts|türkçe|turkce|ses|colabdash-tts_tr", re.I),
 }
