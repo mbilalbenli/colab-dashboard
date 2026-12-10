@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Terminal, Trash2 } from 'lucide-react';
 import type { LogEntry, ServiceId } from '../types/api';
 import type { Translations } from '../i18n/translations';
-import { formatClockTime } from '../lib/datetime';
+import { LogRow } from './LogRow';
 
 export type LogFilter = 'all' | ServiceId;
 
@@ -116,13 +116,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
               {t.dashboard.logsEmpty}
             </div>
           ) : (
-            logs.map((entry) => (
-              <div key={entry.id} className={`log-line ${entry.level}`}>
-                <span className="log-ts">{formatClockTime(entry.timestamp, t.locale)}</span>
-                <span className="log-src">[{entry.service ?? 'system'}]</span>
-                <span className="log-msg">{entry.message}</span>
-              </div>
-            ))
+            logs.map((entry) => <LogRow key={entry.id} entry={entry} locale={t.locale} />)
           )}
         </div>
       )}

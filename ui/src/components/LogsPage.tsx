@@ -16,9 +16,9 @@ import type {
   ServiceId,
 } from '../types/api';
 import type { Translations } from '../i18n/translations';
-import { formatClockTime } from '../lib/datetime';
 import { exportDiagnostics, saveDiagnosticsFile } from '../api/tauri';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
+import { LogRow } from './LogRow';
 
 interface LogsPageProps {
   logs: LogEntry[];
@@ -28,14 +28,6 @@ interface LogsPageProps {
 
 const LOG_WINDOW_STEP = 150;
 
-const LogRow = React.memo(({ entry, locale }: { entry: LogEntry; locale: string }) => (
-  <div className={`log-line ${entry.level}`}>
-    <span className="log-ts">{formatClockTime(entry.timestamp, locale)}</span>
-    <span className="log-src">[{entry.service ?? 'system'}]</span>
-    <span className="log-msg">{entry.message}</span>
-  </div>
-));
-LogRow.displayName = 'LogRow';
 
 export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
   const [serviceFilter, setServiceFilter] = useState<'all' | ServiceId | 'system'>('all');
