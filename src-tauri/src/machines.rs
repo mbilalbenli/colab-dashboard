@@ -9,7 +9,7 @@
 use crate::accounts::ColabAccountContext;
 use crate::colab::{self, ColabInvoker, LiveSessionInfo};
 use crate::config::ServiceId;
-use crate::process::configure_detached_session;
+use crate::process::{configure_detached_session, ProcessGroupDropGuard};
 use crate::state::{AppState, LogLevel, UsageSnapshot};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -610,8 +610,11 @@ async fn run_helper(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start colab helper: {e}"))?;
-    let pid = child.id();
-    state.register_child_pgid(pid);
+    // Tracked so app shutdown reaps the helper's session; dropped armed only on timeout, where
+    // kill_on_drop would reach just the direct child and leave anything it spawned (e.g. a
+    // half-finished unassign) running after we gave up on it.
+    let mut pgid_guard =
+        ProcessGroupDropGuard::new_tracked(child.id(), Arc::clone(&state.child_pgids));
     // Feeding stdin and collecting output both sit under the timeout: a helper that never reads
     // stdin or a descendant holding its pipes must not block past it.
     let stdin = child.stdin.take();
@@ -623,14 +626,10 @@ async fn run_helper(
         child.wait_with_output().await
     };
     let out = tokio::time::timeout(Duration::from_secs(timeout_secs), io).await;
-    if out.is_err() {
-        // kill_on_drop only reaches the direct child; take down its whole session so nothing
-        // it spawned keeps running (e.g. a half-finished unassign) after we gave up on it.
-        if let Some(p) = pid {
-            crate::process::kill_process_group_sync(p);
-        }
+    if out.is_ok() {
+        pgid_guard.disarm();
     }
-    state.unregister_child_pgid(pid);
+    drop(pgid_guard);
     match out {
         Ok(Ok(o)) => Ok((
             o.status.success(),
@@ -1397,6 +1396,10 @@ srv.shutdown()
         .await
         .expect("helper call must be bounded by its timeout");
         assert!(res.unwrap_err().contains("timed out"));
+        assert!(
+            state.child_pgids.lock().unwrap().is_empty(),
+            "timed-out helper must be removed from the shutdown pgid registry"
+        );
 
         let descendant: u32 = std::fs::read_to_string(&pid_file)
             .expect("fake interpreter should have started")

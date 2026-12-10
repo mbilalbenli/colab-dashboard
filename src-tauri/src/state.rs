@@ -3,10 +3,7 @@ use crate::accounts::{
 };
 use crate::chats::ChatStore;
 use crate::config::{load_merged_catalog, AppConfig, ModelEntry, ServiceId};
-use crate::process::{
-    kill_process_group_sync, register_pgid_in_registry, unregister_pgid_in_registry,
-    unregister_signal_pgid, ManagedChild, PgidRegistry,
-};
+use crate::process::{kill_process_group_sync, unregister_signal_pgid, ManagedChild, PgidRegistry};
 #[cfg(unix)]
 use crate::process::{is_process_group_alive_unix, kill_unix_pgid};
 use chrono::{DateTime, Utc};
@@ -644,18 +641,6 @@ impl AppState {
             guardrail_kill_pending: std::sync::atomic::AtomicBool::new(false),
             request_activity: std::sync::Mutex::new(HashMap::new()),
         })
-    }
-
-    pub fn register_child_pgid(&self, pid: Option<u32>) {
-        if let Some(p) = pid {
-            register_pgid_in_registry(&self.child_pgids, p);
-        }
-    }
-
-    pub fn unregister_child_pgid(&self, pid: Option<u32>) {
-        if let Some(p) = pid {
-            unregister_pgid_in_registry(&self.child_pgids, p);
-        }
     }
 
     pub fn kill_all_child_groups_sync(&self) {
@@ -2297,7 +2282,7 @@ mod tests {
         }
         let mut detached_child = detached_cmd.spawn().unwrap();
         let detached_pid = detached_child.id();
-        state.register_child_pgid(Some(detached_pid));
+        crate::process::register_pgid_in_registry(&state.child_pgids, detached_pid);
 
         assert!(is_process_group_alive_unix(tunnel_pid));
         assert!(is_process_group_alive_unix(detached_pid));
