@@ -526,45 +526,7 @@ sys.exit(0)
         let _ = std::fs::remove_dir_all(&tmp_cfg_root);
     }
 
-    static COLAB_PATH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    #[cfg(unix)]
-    struct MockColabPathGuard {
-        dir: PathBuf,
-        prev_path: Option<std::ffi::OsString>,
-    }
-
-    #[cfg(unix)]
-    impl MockColabPathGuard {
-        fn new(python_script: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt;
-            let dir = std::env::temp_dir()
-                .join(format!("colab-mock-path-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let bin = dir.join("colab");
-            std::fs::write(&bin, python_script).unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-            let prev_path = std::env::var_os("PATH");
-            let new_path = match &prev_path {
-                Some(p) => format!("{}:{}", dir.display(), p.to_string_lossy()),
-                None => dir.display().to_string(),
-            };
-            std::env::set_var("PATH", new_path);
-            Self { dir, prev_path }
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for MockColabPathGuard {
-        fn drop(&mut self) {
-            match self.prev_path.take() {
-                Some(v) => std::env::set_var("PATH", v),
-                None => std::env::remove_var("PATH"),
-            }
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
+    use crate::test_support::{MockColabPathGuard, COLAB_PATH_LOCK};
 
     #[test]
     fn drive_auth_url_parser_strips_ansi_and_survives_extra_colab_lines() {
@@ -2356,5 +2318,110 @@ sys.exit(0)
         let err = res.expect_err("a child that never consumes stdin must time out");
         assert!(err.contains("timed out"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(8));
+    }
+
+    /// Mock `colab` whose `stop` fails with a transient backend error (not a 404/not-found),
+    /// whose `sessions` lists `colabdash-flux` as still alive, and which is otherwise inert.
+    #[cfg(unix)]
+    const STOP_FAILS_MOCK: &str = r#"#!/usr/bin/env python3
+import sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "stop":
+    print("[colab] Error: HTTP 503 Service Unavailable while unassigning", file=sys.stderr)
+    sys.exit(1)
+if cmd == "sessions":
+    print("[colabdash-flux] gpu-l4-s-abc | Hardware: L4 | Shape: Standard | Variant: GPU")
+sys.exit(0)
+"#;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_service_reports_failed_colab_stop_instead_of_claiming_sleeping() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let _mock_guard = MockColabPathGuard::new(STOP_FAILS_MOCK);
+        let state = AppState::new(crate::config::AppConfig::default());
+        {
+            let mut svcs = state.services.write().await;
+            let rt = svcs.get_mut(&ServiceId::Flux).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.tunnel_connected = true;
+        }
+
+        let err = timeout(Duration::from_secs(20), stop_service(&state, ServiceId::Flux))
+            .await
+            .expect("stop must not hang")
+            .expect_err("a failed `colab stop` must not be reported as success");
+        assert!(err.contains("503"), "cause must be preserved: {err}");
+
+        let svcs = state.services.read().await;
+        let rt = &svcs[&ServiceId::Flux];
+        assert_eq!(
+            rt.status,
+            ServiceStatus::Error,
+            "VM may still be running; it must not be shown as Sleeping"
+        );
+        assert!(!rt.tunnel_connected);
+        let msg = rt.error_message.as_deref().unwrap_or_default();
+        assert!(msg.starts_with(STOP_FAILED_PREFIX), "{msg}");
+        assert!(msg.contains("503"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_services_aggregates_failed_colab_stop() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let _mock_guard = MockColabPathGuard::new(STOP_FAILS_MOCK);
+        let state = AppState::new(crate::config::AppConfig::default());
+        {
+            let mut svcs = state.services.write().await;
+            svcs.get_mut(&ServiceId::Flux).unwrap().status = ServiceStatus::Running;
+        }
+        let err = timeout(
+            Duration::from_secs(20),
+            stop_services(&state, vec![ServiceId::Flux]),
+        )
+        .await
+        .expect("stop must not hang")
+        .expect_err("partial batch failure must be surfaced");
+        assert!(err.contains("flux") && err.contains("503"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_failure_on_never_started_service_stays_sleeping_and_ok() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let _mock_guard = MockColabPathGuard::new(STOP_FAILS_MOCK);
+        let state = AppState::new(crate::config::AppConfig::default());
+        timeout(Duration::from_secs(20), stop_service(&state, ServiceId::Flux))
+            .await
+            .unwrap()
+            .expect("no VM was tracked, so a failing stop is only a warning");
+        assert_eq!(
+            state.services.read().await[&ServiceId::Flux].status,
+            ServiceStatus::Sleeping
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_all_vms_reports_stray_session_it_could_not_stop() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let _mock_guard = MockColabPathGuard::new(STOP_FAILS_MOCK);
+        let state = AppState::new(crate::config::AppConfig::default());
+
+        let err = timeout(Duration::from_secs(40), kill_all_vms(&state))
+            .await
+            .expect("kill_all_vms must not hang")
+            .expect_err("a surviving stray VM must be reported");
+        assert!(err.contains("colabdash-flux"), "{err}");
+        assert!(err.contains("503"), "{err}");
+
+        let logs = state.logs.read().await;
+        assert!(
+            !logs
+                .iter()
+                .any(|l| l.message.contains("Stopped stray managed session `colabdash-flux`")),
+            "must not log a stop that failed as successful"
+        );
     }
 }

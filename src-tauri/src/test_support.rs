@@ -50,6 +50,49 @@ pub fn unique_free_ports<const N: usize>() -> [u16; N] {
     std::array::from_fn(|_| unique_free_port())
 }
 
+/// Serialises tests that put a mock `colab` on `PATH` (process-global env), across modules.
+pub static COLAB_PATH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Prepends a temp dir holding `python_script` as an executable `colab` to `PATH` for the
+/// guard's lifetime, so code under test never reaches the user's real google-colab-cli.
+/// Hold [`COLAB_PATH_LOCK`] while it is alive.
+#[cfg(unix)]
+pub struct MockColabPathGuard {
+    pub dir: std::path::PathBuf,
+    prev_path: Option<std::ffi::OsString>,
+}
+
+#[cfg(unix)]
+impl MockColabPathGuard {
+    pub fn new(python_script: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("colab-mock-path-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("colab");
+        std::fs::write(&bin, python_script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let prev_path = std::env::var_os("PATH");
+        let new_path = match &prev_path {
+            Some(p) => format!("{}:{}", dir.display(), p.to_string_lossy()),
+            None => dir.display().to_string(),
+        };
+        std::env::set_var("PATH", new_path);
+        Self { dir, prev_path }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for MockColabPathGuard {
+    fn drop(&mut self) {
+        match self.prev_path.take() {
+            Some(v) => std::env::set_var("PATH", v),
+            None => std::env::remove_var("PATH"),
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -589,6 +589,9 @@ pub async fn ensure_tunnel_healthy(
     Err(err_msg)
 }
 
+/// Prefix of the service error set when `colab stop` failed and the VM may still be running.
+pub(crate) const STOP_FAILED_PREFIX: &str = "Failed to stop Colab VM";
+
 pub async fn stop_service(state: &Arc<AppState>, service: ServiceId) -> Result<(), String> {
     stop_service_inner(state, service, true).await
 }
@@ -646,12 +649,17 @@ pub(super) async fn stop_service_inner(
     service: ServiceId,
     refresh_usage: bool,
 ) -> Result<(), String> {
-    {
+    // Whether a VM may exist for this service; decides if a failed `colab stop` is an error.
+    let had_vm = {
         let mut services = state.services.write().await;
         if let Some(rt) = services.get_mut(&service) {
+            let prev = rt.status;
             rt.status = ServiceStatus::Stopping;
+            prev != ServiceStatus::Sleeping
+        } else {
+            false
         }
-    }
+    };
     state.notify_service_cancel(service);
     state.emit_service_state(service).await;
 
@@ -688,21 +696,53 @@ pub(super) async fn stop_service_inner(
     let session_name = service.session_name();
     let stop_args = vec!["stop".to_string(), "-s".to_string(), session_name];
     let stop_res = run_colab_streaming_inner(state, service, &stop_args, 30, false).await;
+    // A "not found"/404 means the session is already gone, which is what we wanted.
+    let session_gone = stop_res
+        .as_ref()
+        .err()
+        .map(|e| {
+            let lower = e.to_ascii_lowercase();
+            lower.contains("404") || lower.contains("not found")
+        })
+        .unwrap_or(false);
+    // Any other failure (network/backend outage, timeout, auth) leaves the VM possibly running
+    // and billing. Don't report that as Sleeping/success: surface it so the user (or the
+    // watchdog's reconciliation and CU guardrail) can retry.
+    let stop_failure = match &stop_res {
+        Err(e) if had_vm && !session_gone => Some(format!(
+            "{STOP_FAILED_PREFIX} `{}`: {e}. It may still be running and consuming compute units; retry Stop.",
+            service.session_name()
+        )),
+        _ => None,
+    };
 
     {
         let mut services = state.services.write().await;
         if let Some(rt) = services.get_mut(&service) {
-            rt.status = ServiceStatus::Sleeping;
+            rt.status = if stop_failure.is_some() {
+                ServiceStatus::Error
+            } else {
+                ServiceStatus::Sleeping
+            };
             rt.fallback_from_model_id = None;
             rt.started_at = None;
             rt.tunnel_connected = false;
-            rt.error_message = None;
+            rt.error_message = stop_failure.clone();
             rt.resources = None;
         }
     }
-    state
-        .set_boot_stage(service, BootStage::Idle, None, None, None)
-        .await;
+    match &stop_failure {
+        Some(msg) => {
+            state
+                .set_boot_stage(service, BootStage::Error, None, Some(msg.clone()), None)
+                .await
+        }
+        None => {
+            state
+                .set_boot_stage(service, BootStage::Idle, None, None, None)
+                .await
+        }
+    }
 
     let any_active_left = {
         let services = state.services.read().await;
@@ -714,9 +754,19 @@ pub(super) async fn stop_service_inner(
         state.reset_drive_to_idle().await;
     }
 
+    if let Some(msg) = stop_failure {
+        state
+            .push_log(Some(service), LogLevel::Error, msg.clone())
+            .await;
+        state.emit_service_state(service).await;
+        if refresh_usage {
+            refresh_usage_best_effort(state, &format!("stop_service:{service}")).await;
+        }
+        return Err(msg);
+    }
+
     if let Err(e) = stop_res {
-        let lower = e.to_ascii_lowercase();
-        if lower.contains("404") || lower.contains("not found") {
+        if session_gone {
             let _ = list_sessions_for_state(state).await;
             state
                 .push_log(
@@ -764,40 +814,97 @@ pub async fn kill_all_vms(state: &Arc<AppState>) -> Result<(), String> {
     let mut handles = Vec::new();
     for svc in ServiceId::all() {
         let st = Arc::clone(state);
-        handles.push(tokio::spawn(async move {
-            let _ = stop_service_inner(&st, svc, false).await;
-        }));
+        handles.push((
+            svc,
+            tokio::spawn(async move { stop_service_inner(&st, svc, false).await }),
+        ));
     }
-    for h in handles {
-        let _ = h.await;
+    let mut failures: Vec<String> = Vec::new();
+    for (svc, h) in handles {
+        match h.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => failures.push(format!("{svc}: {e}")),
+            Err(e) => failures.push(format!("{svc}: task failed ({e})")),
+        }
     }
 
     // Also sweep any stray colabdash-* sessions reported by `colab sessions`
     let auth = state.active_account_context().await;
-    if let Ok(active) = list_sessions_for_state(state).await {
-        for sess in active {
-            if sess.name.starts_with("colabdash-") {
-                let _ = run_colab_capture_with_auth_and_pgids(
+    match list_sessions_for_state(state).await {
+        Ok(active) => {
+            for sess in active {
+                if !sess.name.starts_with("colabdash-") {
+                    continue;
+                }
+                let res = run_colab_capture_with_auth_and_pgids(
                     &["stop", "-s", &sess.name],
                     20,
                     auth.as_ref(),
                     Some(Arc::clone(&state.child_pgids)),
                 )
                 .await;
-                state
-                    .push_log(
-                        None,
-                        LogLevel::Info,
-                        format!("Stopped stray managed session `{}`", sess.name),
-                    )
-                    .await;
+                let failure = match res {
+                    Ok((true, stdout, _)) if !stdout.contains("not found") => None,
+                    Ok((_, stdout, stderr)) => {
+                        let detail = if stderr.trim().is_empty() {
+                            stdout.trim().to_string()
+                        } else {
+                            stderr.trim().to_string()
+                        };
+                        let lower = detail.to_ascii_lowercase();
+                        if lower.contains("not found") || lower.contains("404") {
+                            None
+                        } else {
+                            Some(detail)
+                        }
+                    }
+                    Err(e) => Some(e),
+                };
+                match failure {
+                    None => {
+                        state
+                            .push_log(
+                                None,
+                                LogLevel::Info,
+                                format!("Stopped stray managed session `{}`", sess.name),
+                            )
+                            .await
+                    }
+                    Some(detail) => {
+                        let msg = format!("stray session `{}`: {detail}", sess.name);
+                        state
+                            .push_log(
+                                None,
+                                LogLevel::Error,
+                                format!("Failed to stop {msg}"),
+                            )
+                            .await;
+                        failures.push(msg);
+                    }
+                }
             }
+        }
+        Err(e) => {
+            state
+                .push_log(
+                    None,
+                    LogLevel::Warn,
+                    format!("Kill All VMs could not list sessions to sweep stray VMs: {e}"),
+                )
+                .await;
         }
     }
 
     state.reset_drive_to_idle().await;
     refresh_usage_best_effort(state, "kill_all_vms").await;
 
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Kill All VMs could not stop every VM: {}",
+            failures.join("; ")
+        ))
+    }
 }
 

@@ -715,6 +715,9 @@ pub struct AppState {
     pub last_update_check: RwLock<Option<crate::updater::UpdateCheckResult>>,
     pub metrics: RuntimeMetrics,
     alert_cooldowns: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    /// Set when the CU guardrail failed to stop every VM, so the next poll retries the kill
+    /// even though the guardrail is already marked triggered.
+    pub guardrail_kill_pending: std::sync::atomic::AtomicBool,
     request_activity: std::sync::Mutex<HashMap<ServiceId, RequestActivity>>,
 }
 
@@ -854,6 +857,7 @@ impl AppState {
             last_update_check: RwLock::new(None),
             metrics: RuntimeMetrics::default(),
             alert_cooldowns: std::sync::Mutex::new(HashMap::new()),
+            guardrail_kill_pending: std::sync::atomic::AtomicBool::new(false),
             request_activity: std::sync::Mutex::new(HashMap::new()),
         })
     }

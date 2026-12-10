@@ -201,6 +201,7 @@ pub(crate) fn plan_session_reconciliation(
                         m.contains("is still running and consuming CU")
                             || m.contains("is still running and burning CU")
                             || m.starts_with("Orphaned Colab VM")
+                            || m.starts_with(colab::tunnel::STOP_FAILED_PREFIX)
                     })
                     .unwrap_or(false);
                 if has_stale_vm_note {
@@ -765,6 +766,7 @@ async fn reconcile_sessions(
                             if let Some(existing) = rt.error_message.clone() {
                                 if existing.starts_with("Orphaned Colab VM")
                                     || existing.contains("is still running and burning CU")
+                                    || existing.starts_with(colab::tunnel::STOP_FAILED_PREFIX)
                                 {
                                     rt.status = ServiceStatus::Sleeping;
                                     rt.error_message = None;
@@ -879,8 +881,44 @@ async fn check_idle_timeouts(state: &Arc<AppState>) {
             .await;
         let st = Arc::clone(state);
         tokio::spawn(async move {
-            let _ = colab::stop_service(&st, svc).await;
+            if let Err(e) = colab::stop_service(&st, svc).await {
+                st.push_log(
+                    Some(svc),
+                    LogLevel::Error,
+                    format!("Idle auto-stop of {svc} failed: {e}"),
+                )
+                .await;
+            }
         });
+    }
+}
+
+fn guardrail_kill_retry_due(state: &AppState) -> bool {
+    state
+        .guardrail_kill_pending
+        .load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Runs the guardrail's Kill All and records whether it fully succeeded. A failure (backend
+/// outage, CLI timeout) is reported and the kill is retried on the next usage poll, because a
+/// VM that survived keeps billing even though the guardrail already counts as triggered.
+async fn guardrail_kill_all(state: &Arc<AppState>) {
+    match colab::kill_all_vms(state).await {
+        Ok(()) => state
+            .guardrail_kill_pending
+            .store(false, std::sync::atomic::Ordering::SeqCst),
+        Err(e) => {
+            state
+                .guardrail_kill_pending
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            state
+                .push_log(
+                    None,
+                    LogLevel::Error,
+                    format!("CU guardrail could not stop all VMs (will retry next poll): {e}"),
+                )
+                .await;
+        }
     }
 }
 
@@ -932,7 +970,7 @@ async fn check_cu_guardrails(state: &Arc<AppState>) -> Option<UsageSnapshot> {
                     .unwrap_or(snap);
                 if is_active {
                     active_snapshot = Some(updated);
-                    if !was_triggered || has_managed_vm {
+                    if !was_triggered || has_managed_vm || guardrail_kill_retry_due(state) {
                         kill_reason = Some(reason);
                     }
                 }
@@ -959,7 +997,7 @@ async fn check_cu_guardrails(state: &Arc<AppState>) -> Option<UsageSnapshot> {
                     )
                     .await;
             }
-            let _ = colab::kill_all_vms(state).await;
+            guardrail_kill_all(state).await;
         }
 
         return active_snapshot;
@@ -1005,7 +1043,7 @@ async fn check_cu_guardrails(state: &Arc<AppState>) -> Option<UsageSnapshot> {
         if !was_triggered || prev_reason.as_deref() != Some(reason.as_str()) {
             state.emit_usage(&updated_usage).await;
         }
-        if !was_triggered || has_managed_vm {
+        if !was_triggered || has_managed_vm || guardrail_kill_retry_due(state) {
             if state.should_emit_critical_alert("cu_guardrail", Duration::from_secs(60)) {
                 state
                     .push_log(
@@ -1022,10 +1060,13 @@ async fn check_cu_guardrails(state: &Arc<AppState>) -> Option<UsageSnapshot> {
                 )
                 .await;
             }
-            let _ = colab::kill_all_vms(state).await;
+            guardrail_kill_all(state).await;
         }
         return Some(updated_usage);
     } else if snapshot.guardrail_triggered {
+        state
+            .guardrail_kill_pending
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         let cleared = {
             let mut usage = state.usage.write().await;
             usage.guardrail_triggered = false;
@@ -1803,5 +1844,121 @@ mod tests {
                 service: ServiceId::Flux
             }]
         );
+    }
+
+    #[test]
+    fn reconciliation_clears_stop_failure_once_session_is_gone_but_keeps_it_while_alive() {
+        let mut services = AppState::new(AppConfig::default())
+            .services
+            .try_read()
+            .unwrap()
+            .clone();
+        {
+            let rt = services.get_mut(&ServiceId::Flux).unwrap();
+            rt.status = ServiceStatus::Error;
+            rt.error_message = Some(format!(
+                "{} `colabdash-flux`: HTTP 503. It may still be running and consuming compute units; retry Stop.",
+                colab::tunnel::STOP_FAILED_PREFIX
+            ));
+        }
+        let gone = plan_session_reconciliation(&services, &[], &[]);
+        assert!(
+            gone.actions.contains(&SessionReconcileAction::ClearStaleErrorVmWarning {
+                service: ServiceId::Flux
+            }),
+            "{:?}",
+            gone.actions
+        );
+        let alive = plan_session_reconciliation(
+            &services,
+            &[LiveSessionInfo {
+                name: "colabdash-flux".into(),
+                endpoint: None,
+                hardware: None,
+                shape: None,
+                variant: None,
+            }],
+            &[],
+        );
+        assert!(!alive
+            .actions
+            .contains(&SessionReconcileAction::ClearStaleErrorVmWarning {
+                service: ServiceId::Flux
+            }));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reconcile_resets_stop_failure_to_sleeping_when_session_disappeared() {
+        let state = AppState::new(AppConfig::default());
+        {
+            let mut svcs = state.services.write().await;
+            let rt = svcs.get_mut(&ServiceId::Flux).unwrap();
+            rt.status = ServiceStatus::Error;
+            rt.error_message = Some(format!(
+                "{} `colabdash-flux`: HTTP 503.",
+                colab::tunnel::STOP_FAILED_PREFIX
+            ));
+        }
+        let mut warnings = HashMap::new();
+        let mut external = Vec::new();
+        reconcile_sessions(&state, Ok(vec![]), &mut warnings, &mut external).await;
+        let svcs = state.services.read().await;
+        assert_eq!(svcs[&ServiceId::Flux].status, ServiceStatus::Sleeping);
+        assert_eq!(svcs[&ServiceId::Flux].error_message, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guardrail_kill_failure_is_logged_and_retried_on_next_poll() {
+        use crate::test_support::{MockColabPathGuard, COLAB_PATH_LOCK};
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let counter = std::env::temp_dir().join(format!("colab-stops-{}", uuid::Uuid::new_v4()));
+        let _mock = MockColabPathGuard::new(&format!(
+            r#"#!/usr/bin/env python3
+import sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "usage":
+    print("Current balance: 100.0 compute units\nUsage rate: 1.0/hr\nActive assignments: 1")
+elif cmd == "sessions":
+    print("[colabdash-flux] gpu-l4-s-abc | Hardware: L4 | Shape: Standard | Variant: GPU")
+elif cmd == "stop":
+    open({counter}, "a").write("x")
+    print("[colab] Error: HTTP 503 Service Unavailable", file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+"#,
+            counter = serde_json::to_string(&counter.display().to_string()).unwrap()
+        ));
+        let cfg = AppConfig {
+            daily_cu_limit: Some(10.0),
+            notifications_enabled: false,
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+        {
+            let mut usage = state.usage.write().await;
+            usage.daily_date = Utc::now().format("%Y-%m-%d").to_string();
+            usage.daily_cu_spent = 50.0;
+        }
+        let stops = || std::fs::read_to_string(&counter).map(|s| s.len()).unwrap_or(0);
+
+        let snap = check_cu_guardrails(&state).await.expect("usage poll succeeds");
+        assert!(snap.guardrail_triggered);
+        let first = stops();
+        assert!(first > 0, "guardrail must try to stop VMs");
+        assert!(
+            state.logs.read().await.iter().any(|l| l.level == LogLevel::Error
+                && l.message.contains("CU guardrail could not stop")
+                && l.message.contains("503")),
+            "failed guardrail kill must be reported with its cause"
+        );
+
+        // Next poll: guardrail already triggered and no managed service is Running/Error, but
+        // the VM it failed to stop is still billing, so the kill must be retried.
+        check_cu_guardrails(&state).await.expect("usage poll succeeds");
+        let second = stops();
+        let _ = std::fs::remove_file(&counter);
+        assert!(second > first, "failed guardrail kill must be retried (stops: {first} -> {second})");
     }
 }
