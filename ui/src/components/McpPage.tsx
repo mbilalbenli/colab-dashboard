@@ -23,6 +23,7 @@ import {
   rejectMcpCall,
 } from '../api/tauri';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
+import { formatUserError } from '../i18n/errorMessages';
 
 interface McpPageProps {
   config: AppConfig;
@@ -30,6 +31,23 @@ interface McpPageProps {
   t: Translations;
   onSaveConfig: (next: AppConfig) => Promise<void>;
   onRecordsChange: (updater: (prev: McpCallRecord[]) => McpCallRecord[]) => void;
+}
+
+const MCP_STATUS_RANK: Record<McpCallStatus, number> = {
+  pending_approval: 0,
+  running: 1,
+  completed: 2,
+  rejected: 2,
+  error: 2,
+};
+
+/**
+ * Applies an approve/reject IPC reply without regressing state: the backend emits
+ * `mcp-activity-updated` (running -> completed) independently, and for fast tools those events
+ * can land before the reply, which still carries `running`.
+ */
+export function mergeMcpDecision(current: McpCallRecord, reply: McpCallRecord): McpCallRecord {
+  return MCP_STATUS_RANK[current.status] > MCP_STATUS_RANK[reply.status] ? current : reply;
 }
 
 function formatTime(ts: string): string {
@@ -51,7 +69,8 @@ export const McpPage: React.FC<McpPageProps> = ({
   const [toolFilter, setToolFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | McpCallStatus>('all');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [busyCallId, setBusyCallId] = useState<string | null>(null);
+  const [busyCallIds, setBusyCallIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [callError, setCallError] = useState<string | null>(null);
   const [portDraft, setPortDraft] = useState<string>(String(config.mcp_port ?? 8766));
   const [savingPort, setSavingPort] = useState(false);
   const [portError, setPortError] = useState<string | null>(null);
@@ -141,25 +160,33 @@ export const McpPage: React.FC<McpPageProps> = ({
     }
   };
 
-  const handleApprove = async (callId: string) => {
-    setBusyCallId(callId);
+  const decideCall = async (
+    callId: string,
+    decide: (id: string) => Promise<McpCallRecord>
+  ) => {
+    if (busyCallIds.has(callId)) return;
+    setBusyCallIds((prev) => new Set(prev).add(callId));
+    setCallError(null);
     try {
-      const updated = await approveMcpCall(callId);
-      onRecordsChange((prev) => prev.map((r) => (r.id === callId ? updated : r)));
+      const updated = await decide(callId);
+      onRecordsChange((prev) =>
+        prev.map((r) => (r.id === callId ? mergeMcpDecision(r, updated) : r))
+      );
+    } catch (err) {
+      setCallError(formatUserError(err, t));
     } finally {
-      setBusyCallId(null);
+      setBusyCallIds((prev) => {
+        const next = new Set(prev);
+        next.delete(callId);
+        return next;
+      });
     }
   };
 
-  const handleReject = async (callId: string) => {
-    setBusyCallId(callId);
-    try {
-      const updated = await rejectMcpCall(callId, 'Rejected from UI');
-      onRecordsChange((prev) => prev.map((r) => (r.id === callId ? updated : r)));
-    } finally {
-      setBusyCallId(null);
-    }
-  };
+  const handleApprove = (callId: string) => decideCall(callId, approveMcpCall);
+
+  const handleReject = (callId: string) =>
+    decideCall(callId, (id) => rejectMcpCall(id, 'Rejected from UI'));
 
   const handleClear = async () => {
     await clearMcpActivity();
@@ -302,6 +329,12 @@ export const McpPage: React.FC<McpPageProps> = ({
         )}
       </div>
 
+      {callError && (
+        <div className="service-error-box" role="alert">
+          {callError}
+        </div>
+      )}
+
       {/* Pending Approval Gate */}
       {pendingCalls.length > 0 && (
         <div className="card mcp-pending-card">
@@ -333,7 +366,7 @@ export const McpPage: React.FC<McpPageProps> = ({
                   <button
                     type="button"
                     className="btn btn-success btn-sm"
-                    disabled={busyCallId === call.id}
+                    disabled={busyCallIds.has(call.id)}
                     onClick={() => void handleApprove(call.id)}
                   >
                     <Check size={13} />
@@ -342,7 +375,7 @@ export const McpPage: React.FC<McpPageProps> = ({
                   <button
                     type="button"
                     className="btn btn-danger-soft btn-sm"
-                    disabled={busyCallId === call.id}
+                    disabled={busyCallIds.has(call.id)}
                     onClick={() => void handleReject(call.id)}
                   >
                     <X size={13} />
