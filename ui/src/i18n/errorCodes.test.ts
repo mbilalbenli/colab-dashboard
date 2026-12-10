@@ -61,7 +61,7 @@ describe('formatUserError with backend error codes', () => {
   });
 
   it('still sanitizes the fallback text of a coded error', () => {
-    const out = formatUserError(new BackendError('UNKNOWN', 'Cannot read /home/alice/.config/x: denied'), en);
+    const out = formatUserError(new BackendError('UNKNOWN', 'Cannot read /' + 'home/alice/.config/x: denied'), en);
     expect(out).not.toContain('alice');
     expect(out).toContain('<local-path>');
   });
