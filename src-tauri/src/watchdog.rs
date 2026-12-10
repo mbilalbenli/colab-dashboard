@@ -349,29 +349,70 @@ where
 }
 
 pub fn spawn_watchdog(state: Arc<AppState>) {
-    tokio::spawn(async move {
-        let cadence_cfg = watchdog_cadence_config_from_env();
-        let mut tick_count: u64 = 0;
-        let mut interval = tokio::time::interval(Duration::from_secs(cadence_cfg.tick_secs));
-        let mut loop_state = WatchdogLoopState::default();
+    let cadence_cfg = watchdog_cadence_config_from_env();
+    tokio::spawn(run_watchdog_loop(
+        Arc::clone(&state),
+        Duration::from_secs(cadence_cfg.tick_secs),
+        move |tick_count, mut loop_state| {
+            let state = Arc::clone(&state);
+            async move {
+                let has_invoker = colab::resolve_colab_invoker().is_some();
+                let state_for_sessions = Arc::clone(&state);
+                run_watchdog_tick_with(
+                    &state,
+                    tick_count,
+                    cadence_cfg,
+                    has_invoker,
+                    &mut loop_state,
+                    || async move { colab::list_sessions_for_state(&state_for_sessions).await },
+                )
+                .await;
+                loop_state
+            }
+        },
+    ));
+}
 
-        loop {
-            interval.tick().await;
-            tick_count = tick_count.wrapping_add(1);
-
-            let has_invoker = colab::resolve_colab_invoker().is_some();
-            let state_for_sessions = Arc::clone(&state);
-            run_watchdog_tick_with(
-                &state,
-                tick_count,
-                cadence_cfg,
-                has_invoker,
-                &mut loop_state,
-                || async move { colab::list_sessions_for_state(&state_for_sessions).await },
-            )
-            .await;
-        }
-    });
+/// Drives watchdog ticks forever. Each tick runs on its own task so a panic in one tick (a
+/// poison input such as an unexpected CLI/worker response) is reported and the next tick still
+/// runs; otherwise idle auto-stop and the CU guardrail would silently stop for the rest of the
+/// session. A tick that overran the period delays the schedule instead of firing a burst.
+async fn run_watchdog_loop<F, Fut>(state: Arc<AppState>, period: Duration, mut tick: F)
+where
+    F: FnMut(u64, WatchdogLoopState) -> Fut,
+    Fut: std::future::Future<Output = WatchdogLoopState> + Send + 'static,
+{
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut tick_count: u64 = 0;
+    let mut loop_state = WatchdogLoopState::default();
+    loop {
+        interval.tick().await;
+        tick_count = tick_count.wrapping_add(1);
+        loop_state = match tokio::spawn(tick(tick_count, loop_state)).await {
+            Ok(next) => next,
+            Err(e) => {
+                let detail = if e.is_panic() {
+                    let payload = e.into_panic();
+                    payload
+                        .downcast_ref::<&str>()
+                        .map(|s| s.to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "non-string panic payload".to_string())
+                } else {
+                    e.to_string()
+                };
+                state
+                    .push_log(
+                        None,
+                        LogLevel::Error,
+                        format!("Watchdog tick #{tick_count} failed ({detail}); continuing with fresh loop state."),
+                    )
+                    .await;
+                WatchdogLoopState::default()
+            }
+        };
+    }
 }
 
 async fn check_running_tunnels(
@@ -1960,5 +2001,41 @@ sys.exit(0)
         let second = stops();
         let _ = std::fs::remove_file(&counter);
         assert!(second > first, "failed guardrail kill must be retried (stops: {first} -> {second})");
+    }
+
+    #[tokio::test]
+    async fn watchdog_loop_survives_a_panicking_tick() {
+        let state = AppState::new(AppConfig::default());
+        let ran = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let ran_in_tick = Arc::clone(&ran);
+        let handle = tokio::spawn(run_watchdog_loop(
+            Arc::clone(&state),
+            Duration::from_millis(10),
+            move |tick_count, loop_state| {
+                let ran = Arc::clone(&ran_in_tick);
+                async move {
+                    if tick_count == 1 {
+                        panic!("injected watchdog tick fault");
+                    }
+                    ran.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    loop_state
+                }
+            },
+        ));
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while ran.load(std::sync::atomic::Ordering::SeqCst) < 3
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let alive = !handle.is_finished();
+        handle.abort();
+        assert!(alive, "one panicking tick must not end the watchdog (CU guardrail, idle stop)");
+        assert!(ran.load(std::sync::atomic::Ordering::SeqCst) >= 3);
+        assert!(
+            state.logs.read().await.iter().any(|l| l.level == LogLevel::Error
+                && l.message.contains("injected watchdog tick fault")),
+            "the panic must be reported, not silently swallowed"
+        );
     }
 }
