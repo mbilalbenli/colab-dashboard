@@ -1837,6 +1837,11 @@ body,
   max-width: 460px;
 }
 
+/* Guidance copy is prose, not log output: don't inherit the console's monospace font. */
+.console-body .empty-state {
+  font-family: var(--font-sans);
+}
+
 /* Boot + lazy view loading */
 .app-boot {
   height: 100vh;
