@@ -1254,6 +1254,9 @@ describe('App Tauri IPC & Live Events Integration', () => {
       recommended_gpu: 'T4',
     } as unknown as AppConfig['custom_models'][number];
     currentDashboard.config.custom_models = [mcpModel];
+    // Tour progress recorded meanwhile (e.g. a newer section id) must survive the save too.
+    const tourSections = [...(currentDashboard.config.completed_tour_sections ?? []), 'machines'];
+    currentDashboard.config.completed_tour_sections = tourSections;
 
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     const apiCard = (await screen.findByTestId('settings-openai-url-row')).closest('div.card')!;
@@ -1264,9 +1267,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
 
     await waitFor(() => expect(currentDashboard.config.api_port).toBe(9123));
     expect(currentDashboard.config.custom_models).toEqual([mcpModel]);
-    expect(currentDashboard.config.completed_tour_sections).toEqual(
-      buildDashboard().config.completed_tour_sections
-    );
+    expect(currentDashboard.config.completed_tour_sections).toEqual(tourSections);
     const updateCalls = invokeMock.mock.calls.filter((c) => c[0] === 'update_config');
     expect(updateCalls).toHaveLength(1);
     expect((updateCalls[0][1] as { patch: Record<string, unknown> }).patch).toEqual({

@@ -1022,6 +1022,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_full_replace_still_replaces_and_normalizes() {
+        let (dir, path) = temp_config_path("cfg-legacy-replace");
+        let state = AppState::new(AppConfig::default());
+        let replacement = AppConfig {
+            language: "en".to_string(),
+            api_key: Some("  ".to_string()),
+            custom_models: vec![sample_custom_model()],
+            ..Default::default()
+        };
+        let saved = apply_config_change(
+            &state,
+            &|cfg| {
+                *cfg = replacement.clone();
+                Ok(())
+            },
+            Some(&path),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.language, "en");
+        assert_eq!(saved.api_key, None, "replacement was not normalized");
+        assert_eq!(saved.custom_models.len(), 1);
+        assert_eq!(AppConfig::load_from_path(&path).language, "en");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_config_applies_drive_and_runtime_port_side_effects() {
+        let (dir, path) = temp_config_path("cfg-patch-side-effects");
+        let state = AppState::new(AppConfig {
+            use_drive_cache: true,
+            ..Default::default()
+        });
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        state.register_pending_drive_auth(None, tx).await;
+        state
+            .set_drive_state(DriveStatus::AuthRequired, Some("https://x".into()), None, None)
+            .await;
+
+        update_config_to_path(
+            &state,
+            &patch(serde_json::json!({
+                "use_drive_cache": false,
+                "services": { "flux": { "local_port": 17862 } }
+            })),
+            Some(&path),
+        )
+        .await
+        .unwrap();
+
+        assert!(!rx.await.unwrap(), "pending Drive auth was not cancelled");
+        assert_eq!(state.get_drive_state().await.drive_status, DriveStatus::Disabled);
+        assert_eq!(
+            state.services.read().await[&ServiceId::Flux].local_port,
+            17862
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn update_config_rejects_invalid_patches_without_changing_anything() {
         let (dir, path) = temp_config_path("cfg-patch-invalid");
         let state = AppState::new(AppConfig::default());
