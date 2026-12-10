@@ -448,3 +448,26 @@ describe('ServiceCard idle countdown', () => {
     }
   });
 });
+
+describe('ServiceCard accessibility', () => {
+  it('exposes the high-RAM toggle as a switch with its on/off state', () => {
+    render(
+      <ServiceCard
+        serviceId="qwen_vl"
+        config={baseConfig}
+        runtime={baseRuntime}
+        models={models}
+        t={translations.en}
+        busy={false}
+        useDriveCache={false}
+        onConfigChange={vi.fn()}
+        onStart={vi.fn()}
+        onStop={vi.fn()}
+        onOpenPlayground={vi.fn()}
+      />
+    );
+    expect(
+      screen.getByRole('switch', { name: translations.en.services.highRam })
+    ).toHaveAttribute('aria-checked', 'false');
+  });
+});

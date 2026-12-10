@@ -145,4 +145,12 @@ describe('McpPage approvals', () => {
       expect(within(pendingRow('tool_a')).getByRole('button', { name: new RegExp(t.mcp.approve) })).toBeEnabled()
     );
   });
+
+  it('exposes the MCP server toggle as a switch with its on/off state', () => {
+    render(<Harness initial={[]} onReady={() => {}} />);
+    expect(screen.getByRole('switch', { name: t.mcp.enabledLabel })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+  });
 });

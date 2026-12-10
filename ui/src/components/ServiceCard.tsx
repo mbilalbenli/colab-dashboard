@@ -325,6 +325,8 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
             </span>
             <button
               type="button"
+              role="switch"
+              aria-checked={currentGpuSpec.supportsHighMem && config.high_mem}
               className={`switch ${currentGpuSpec.supportsHighMem && config.high_mem ? 'on' : ''}`}
               disabled={isActive || !currentGpuSpec.supportsHighMem}
               onClick={() => onConfigChange({ high_mem: !config.high_mem })}

@@ -219,6 +219,8 @@ export const McpPage: React.FC<McpPageProps> = ({
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>{t.mcp.enabledLabel}</span>
               <button
                 type="button"
+                role="switch"
+                aria-checked={mcpEnabled}
                 className={`switch ${mcpEnabled ? 'on' : ''}`}
                 onClick={() => void handleToggleEnabled()}
                 aria-label={t.mcp.enabledLabel}
