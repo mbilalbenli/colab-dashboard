@@ -225,12 +225,23 @@ export const App: React.FC = () => {
   const configSaveChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const configSavesInFlightRef = useRef(0);
 
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
+    // One timer for the single toast slot: an older timer must not dismiss a newer toast that
+    // happens to carry the same text.
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
     }, 3000);
   }, []);
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    },
+    []
+  );
 
   const syncSetup = useCallback(async () => {
     setSetupChecking(true);

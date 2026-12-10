@@ -1456,4 +1456,36 @@ describe('App Tauri IPC & Live Events Integration', () => {
 
     expect(document.querySelector('.tour-overlay')).not.toBeNull();
   });
+  it('keeps a repeated identical toast visible for its full duration', async () => {
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'save_config') throw new Error('config write failed: disk full');
+      return baseImpl(cmd, args);
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<App />);
+    const card = await screen.findByTestId('service-card-qwen_vl');
+    const retryBox = within(card).getByTestId('service-retry-gpus-qwen_vl');
+
+    await user.click(within(retryBox).getByRole('button', { name: 'L4' }));
+    expect(await screen.findByText(/config write failed/)).toBeInTheDocument();
+    await waitFor(() => expect(retryBox).toHaveTextContent(translationsEn.services.retryAuto));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    // Same failure again: a fresh toast with the same text.
+    await user.click(within(retryBox).getByRole('button', { name: 'L4' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    // ~3.5s after the first toast but only ~1.5s after the second one: still visible.
+    expect(document.querySelector('.toast')).toHaveTextContent(/config write failed/);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(document.querySelector('.toast')).toBeNull();
+  });
 });
