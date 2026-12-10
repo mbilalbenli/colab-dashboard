@@ -92,9 +92,9 @@ pub fn format_notification(event: &NotificationEvent, language: &str) -> Notific
                 format!("{svc} Ready")
             };
             let body = if is_tr {
-                format!("{model_id} başarıyla yüklendi ve istek almaya hazır.")
+                format!("{model_id} yüklendi, istek almaya hazır.")
             } else {
-                format!("{model_id} loaded and ready for requests.")
+                format!("{model_id} is loaded and ready.")
             };
             NotificationPayload {
                 title,
