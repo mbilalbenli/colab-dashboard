@@ -101,5 +101,8 @@ describe('translations parity & user error sanitization', () => {
     expect(formatUserError(new Error('operation timed out'), translations.en)).toBe(
       translations.en.errors.timeout
     );
+    for (const msg of ['TimeoutError: signal timed', 'reqwest ReadTimeout', 'ConnectTimeout to 127.0.0.1']) {
+      expect(formatUserError(new Error(msg), translations.en), msg).toBe(translations.en.errors.timeout);
+    }
   });
 });

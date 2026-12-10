@@ -20,7 +20,7 @@ export function formatUserError(err: unknown, t: Translations): string {
   if (!trimmed) return t.errors.generic;
 
   const lower = trimmed.toLowerCase();
-  // Word-bounded so ports like `:18401` or fields like `idle_timeout_minutes` don't match.
+  // Bounded so ports like `:18401` or fields like `idle_timeout_minutes` do not match.
   if (lower.includes('invalid_grant') || lower.includes('token expired') || /\b401\b/.test(lower)) {
     return t.errors.authExpired;
   }
@@ -42,7 +42,7 @@ export function formatUserError(err: unknown, t: Translations): string {
   if (lower.includes('econnrefused') || lower.includes('connection refused') || lower.includes('failed to fetch')) {
     return t.errors.connectionRefused;
   }
-  if (lower.includes('timed out') || /\btimeout\b/.test(lower)) {
+  if (lower.includes('timed out') || /(?<!_)timeout(?!_)/.test(lower)) {
     return t.errors.timeout;
   }
 
