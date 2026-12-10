@@ -1201,3 +1201,98 @@ def test_apply_chat_template_valueerror_and_template_error_fallback_injects_tool
 
 
 
+
+
+# ---- Fault injection: remote image fetch must be bounded (size and total time) ----
+
+import http.server
+import threading
+import time as _time
+
+import pytest
+
+
+def _serve(handler_cls):
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    srv.daemon_threads = True
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}/img.png"
+
+
+def _run_bounded(fn, limit_secs):
+    """Runs fn in a daemon thread so a hang fails the test instead of the whole suite."""
+    box = {}
+
+    def target():
+        try:
+            box["result"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised below
+            box["error"] = exc
+
+    th = threading.Thread(target=target, daemon=True)
+    th.start()
+    th.join(limit_secs)
+    assert not th.is_alive(), f"image fetch still running after {limit_secs}s (unbounded)"
+    return box
+
+
+def test_remote_image_fetch_rejects_oversized_body_without_buffering_it(monkeypatch):
+    monkeypatch.setattr(qvl, "MAX_REMOTE_IMAGE_BYTES", 256 * 1024, raising=False)
+
+    class Huge(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.end_headers()
+            chunk = b"\0" * 65536
+            try:
+                # 32 MiB: far beyond the limit, but finite so an unbounded reader can't OOM CI.
+                for _ in range(512):
+                    self.wfile.write(chunk)
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    srv, url = _serve(Huge)
+    try:
+        box = _run_bounded(lambda: qvl.ModelRuntime._load_pil_image(url), 10)
+    finally:
+        srv.shutdown()
+    err = box.get("error")
+    assert isinstance(err, ValueError), box
+    assert "too large" in str(err)
+
+
+def test_remote_image_fetch_enforces_total_deadline_against_slow_drip(monkeypatch):
+    monkeypatch.setattr(qvl, "REMOTE_IMAGE_FETCH_DEADLINE_SECS", 1.0, raising=False)
+
+    class Drip(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.end_headers()
+            try:
+                for _ in range(600):
+                    self.wfile.write(b"\0" * 16)
+                    self.wfile.flush()
+                    _time.sleep(0.05)
+            except OSError:
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    srv, url = _serve(Drip)
+    try:
+        started = _time.monotonic()
+        box = _run_bounded(lambda: qvl.ModelRuntime._load_pil_image(url), 10)
+        elapsed = _time.monotonic() - started
+    finally:
+        srv.shutdown()
+    err = box.get("error")
+    assert isinstance(err, ValueError), box
+    assert "timed out" in str(err)
+    assert elapsed < 5

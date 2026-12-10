@@ -149,6 +149,12 @@ DEFAULT_UNCENSORED_SYSTEM_PROMPT = (
 
 _ALLOWED_ROLES = {"system", "developer", "user", "assistant", "tool"}
 
+# Remote `image_url` fetches are bounded so one hostile or broken URL (huge body, endless
+# stream, slow drip that never trips the per-read socket timeout) cannot exhaust worker memory
+# or pin a request thread indefinitely.
+MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024
+REMOTE_IMAGE_FETCH_DEADLINE_SECS = 30.0
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [qwen_vl_server] %(levelname)s %(message)s",
@@ -1100,6 +1106,32 @@ class ModelRuntime:
                 raise
 
     @staticmethod
+    def _fetch_remote_image_bytes(url: str) -> bytes:
+        limit = int(MAX_REMOTE_IMAGE_BYTES)
+        deadline = time.monotonic() + float(REMOTE_IMAGE_FETCH_DEADLINE_SECS)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "colab-dashboard-worker/1.0"})
+            with urllib.request.urlopen(req, timeout=min(20.0, float(REMOTE_IMAGE_FETCH_DEADLINE_SECS))) as resp:
+                declared = resp.headers.get("Content-Length")
+                if declared and declared.isdigit() and int(declared) > limit:
+                    raise ValueError(f"image too large ({int(declared)} bytes > {limit} byte limit)")
+                buf = bytearray()
+                while True:
+                    if time.monotonic() > deadline:
+                        raise ValueError(
+                            f"image download timed out after {REMOTE_IMAGE_FETCH_DEADLINE_SECS}s"
+                        )
+                    chunk = resp.read1(65536) if hasattr(resp, "read1") else resp.read(65536)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) > limit:
+                        raise ValueError(f"image too large (> {limit} byte limit)")
+                return bytes(buf)
+        except Exception as exc:
+            raise ValueError(f"Invalid image URL: {exc}") from exc
+
+    @staticmethod
     def _load_pil_image(url: str) -> Image.Image:
         if url.startswith("data:"):
             header, _, b64_data = url.partition(",")
@@ -1114,10 +1146,8 @@ class ModelRuntime:
             except Exception as exc:
                 raise ValueError(f"Invalid image data: {exc}") from exc
         if url.startswith("http://") or url.startswith("https://"):
+            raw = ModelRuntime._fetch_remote_image_bytes(url)
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": "colab-dashboard-worker/1.0"})
-                with urllib.request.urlopen(req, timeout=20) as resp:
-                    raw = resp.read()
                 return Image.open(io.BytesIO(raw)).convert("RGB")
             except Exception as exc:
                 raise ValueError(f"Invalid image URL: {exc}") from exc
