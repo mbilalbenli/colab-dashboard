@@ -896,7 +896,10 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
             <Server size={15} />
             {snap ? (
               <span>
-                {machineCount} {machineCount === 1 ? 'VM' : 'VMs'}
+                {(machineCount === 1 ? tm.countOne : tm.countMany).replace(
+                  '{count}',
+                  String(machineCount)
+                )}
               </span>
             ) : (
               <span className="skeleton skeleton-text" style={{ width: 46, height: 11 }} />

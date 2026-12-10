@@ -41,6 +41,15 @@ describe('TrayDetailView copy', () => {
     expect(screen.getByText(tr.burnRate)).toBeInTheDocument();
     expect(screen.getByText(tr.openApp)).toBeInTheDocument();
   });
+
+  it('exposes the title as a heading and keeps <html lang> in sync with the tray language', async () => {
+    document.documentElement.lang = 'en';
+    render(<TrayDetailView />);
+    expect(
+      await screen.findByRole('heading', { level: 1, name: translations.tr.tray.title })
+    ).toBeInTheDocument();
+    await waitFor(() => expect(document.documentElement.lang).toBe('tr'));
+  });
 });
 
 describe('TrayDetailView stop actions', () => {

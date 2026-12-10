@@ -33,6 +33,14 @@ describe('MachinesPage', () => {
     }
   });
 
+  it('localizes the machine count heading', async () => {
+    const t = translations.tr;
+    render(<MachinesPage t={t} language="tr" />);
+    await screen.findByTestId('machine-gpu-t4-s-mock-browser');
+    expect(screen.getByText(t.machines.countMany.replace('{count}', '3'))).toBeInTheDocument();
+    expect(screen.queryByText('3 VMs')).toBeNull();
+  });
+
   it('renders credit tiles and both charts, and switches range', async () => {
     const t = translations.en;
     const user = userEvent.setup();

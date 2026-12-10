@@ -3533,16 +3533,23 @@ select:focus-visible,
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1;
 }
 .tray-detail-logo {
   border-radius: 6px;
   flex-shrink: 0;
 }
+.tray-detail-heading {
+  min-width: 0;
+}
 .tray-detail-title {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--text-primary);
-  line-height: 1.2;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tray-detail-sub {
   font-size: 11px;

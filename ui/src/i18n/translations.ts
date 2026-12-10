@@ -25,6 +25,9 @@ export interface Translations {
   machines: {
     title: string;
     subtitle: string;
+    /** Machine count heading; `{count}` is replaced. */
+    countOne: string;
+    countMany: string;
     refresh: string;
     lastUpdated: string;
     empty: string;
@@ -564,6 +567,8 @@ export const translations: Record<Language, Translations> = {
     machines: {
       title: 'Makineler & Kredi',
       subtitle: 'Hesaptaki tüm açık Colab makineleri — bu uygulama dışında açılanlar dahil.',
+      countOne: '{count} makine',
+      countMany: '{count} makine',
       refresh: 'Yenile',
       lastUpdated: 'Son güncelleme',
       empty: 'Şu anda açık makine yok.',
@@ -1150,6 +1155,8 @@ export const translations: Record<Language, Translations> = {
     machines: {
       title: 'Machines & Credits',
       subtitle: 'Every open Colab machine on the account — including ones opened outside this app.',
+      countOne: '{count} machine',
+      countMany: '{count} machines',
       refresh: 'Refresh',
       lastUpdated: 'Last updated',
       empty: 'No machines are running right now.',

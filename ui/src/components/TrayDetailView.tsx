@@ -124,6 +124,10 @@ export const TrayDetailView: React.FC = () => {
   const lang: LanguageCode = dashboard?.config?.language === 'tr' ? 'tr' : 'en';
   const t = translations[lang];
 
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
   const loadAll = useCallback(async (forceRefresh = false) => {
     if (forceRefresh) setRefreshing(true);
     try {
@@ -330,15 +334,15 @@ export const TrayDetailView: React.FC = () => {
         <div className="tray-detail-brand">
           <img
             src="./app-icon.png"
-            alt="Colab Dashboard"
+            alt=""
             className="tray-detail-logo"
             width={24}
             height={24}
           />
-          <div>
-            <div className="tray-detail-title">
+          <div className="tray-detail-heading">
+            <h1 className="tray-detail-title" title={t.tray.title}>
               {t.tray.title}
-            </div>
+            </h1>
             {activeAccount?.email && (
               <div className="tray-detail-sub">{activeAccount.email}</div>
             )}
