@@ -2242,12 +2242,40 @@ sys.exit(0)
 
     #[cfg(unix)]
     fn pid_is_alive(pid: u32) -> bool {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        // A killed descendant is reparented to init/a subreaper and stays a zombie until that
+        // process reaps it, which can take a while on a loaded machine; `kill -0` alone would
+        // still count it as alive.
+        #[cfg(target_os = "linux")]
+        {
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Ok(stat) => !stat.contains(") Z "),
+                Err(_) => false,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }
+    }
+
+    /// Polls until `pid` is gone (or a zombie), for at most `limit`.
+    #[cfg(unix)]
+    async fn pid_dies_within(pid: u32, limit: Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if !pid_is_alive(pid) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Mock `colab` whose subcommands exit immediately but leave a descendant (`sleep 30`)
@@ -2292,8 +2320,10 @@ sys.exit(0)
         assert!(stdout.contains("Current balance: 42.0"), "stdout: {stdout}");
         assert!(started.elapsed() < Duration::from_secs(10));
         let gc = grandchild.expect("mock should record descendant pid");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!pid_is_alive(gc), "lingering descendant {gc} must be reaped, not leaked");
+        assert!(
+            pid_dies_within(gc, Duration::from_secs(2)).await,
+            "lingering descendant {gc} must be killed, not leaked"
+        );
     }
 
     #[cfg(unix)]
@@ -2317,8 +2347,10 @@ sys.exit(0)
         res.expect("streaming run must not hang draining pipes held by a lingering descendant")
             .expect("child exited 0");
         let gc = grandchild.expect("mock should record descendant pid");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!pid_is_alive(gc), "lingering descendant {gc} must be reaped, not leaked");
+        assert!(
+            pid_dies_within(gc, Duration::from_secs(2)).await,
+            "lingering descendant {gc} must be killed, not leaked"
+        );
     }
 
     #[cfg(unix)]
