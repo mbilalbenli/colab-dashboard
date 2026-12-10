@@ -274,6 +274,55 @@ impl Drop for ManagedChild {
 }
 
 
+/// Kills a spawned child's process group when dropped unless [`disarm`](Self::disarm)ed, for
+/// children that are awaited directly instead of being held in a [`ManagedChild`].
+pub(crate) struct ProcessGroupDropGuard {
+    pid: Option<u32>,
+    registry: Option<PgidRegistry>,
+}
+
+impl ProcessGroupDropGuard {
+    pub(crate) fn new(pid: Option<u32>) -> Self {
+        Self {
+            pid,
+            registry: None,
+        }
+    }
+
+    pub(crate) fn new_tracked(
+        pid: Option<u32>,
+        registry: PgidRegistry,
+    ) -> Self {
+        if let Some(p) = pid {
+            register_pgid_in_registry(&registry, p);
+        }
+        Self {
+            pid,
+            registry: Some(registry),
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        if let (Some(p), Some(reg)) = (self.pid.take(), self.registry.take()) {
+            unregister_pgid_in_registry(&reg, p);
+        } else {
+            self.pid = None;
+            self.registry = None;
+        }
+    }
+}
+
+impl Drop for ProcessGroupDropGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            kill_process_group_sync(pid);
+            if let Some(reg) = self.registry.take() {
+                unregister_pgid_in_registry(&reg, pid);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,19 +352,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn disarmed_managed_child_drop_leaves_process_group_alone() {
-        use tokio::io::AsyncBufReadExt;
-        let mut cmd = Command::new("sh");
-        // `ready` is printed only after the background sleep is forked, so the group is known to
-        // outlive the direct child once kill_on_drop reaps `sh`.
-        cmd.args(["-c", "sleep 30 & echo ready; wait"])
-            .stdout(std::process::Stdio::piped());
-        configure_process_group(&mut cmd);
-        let mut child = cmd.spawn().unwrap();
-        let pid = child.id().expect("child should have pid");
-        let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
-        let mut line = String::new();
-        stdout.read_line(&mut line).await.unwrap();
-        assert_eq!(line.trim(), "ready");
+        let (child, pid) = spawn_group_with_grandchild().await;
         let registry: PgidRegistry = Arc::new(std::sync::Mutex::new(HashSet::new()));
         let mut managed = ManagedChild::new_tracked(child, Arc::clone(&registry));
         assert!(registry.lock().unwrap().contains(&pid));
@@ -331,6 +368,55 @@ mod tests {
             "disarm leaves registry bookkeeping to the caller"
         );
         unregister_pgid_in_registry(&registry, pid);
+    }
+
+    /// Spawns `sh` in its own process group with a background `sleep` that outlives it, and
+    /// returns once the sleep is forked.
+    #[cfg(unix)]
+    async fn spawn_group_with_grandchild() -> (Child, u32) {
+        use tokio::io::AsyncBufReadExt;
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo ready; wait"])
+            .stdout(std::process::Stdio::piped());
+        configure_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id().expect("child should have pid");
+        let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim(), "ready");
+        (child, pid)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn process_group_drop_guard_kills_and_unregisters_on_drop() {
+        let (child, pid) = spawn_group_with_grandchild().await;
+        let registry: PgidRegistry = Arc::new(std::sync::Mutex::new(HashSet::new()));
+        let guard = ProcessGroupDropGuard::new_tracked(Some(pid), Arc::clone(&registry));
+        assert!(registry.lock().unwrap().contains(&pid));
+        drop(guard);
+        // kill_on_drop only reaches `sh`; the background sleep survives unless the guard
+        // killed the whole group.
+        drop(child);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!is_process_group_alive_unix(pid), "dropped guard must kill the group");
+        assert!(!registry.lock().unwrap().contains(&pid));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn process_group_drop_guard_disarm_unregisters_without_killing() {
+        let (_child, pid) = spawn_group_with_grandchild().await;
+        let registry: PgidRegistry = Arc::new(std::sync::Mutex::new(HashSet::new()));
+        let mut guard = ProcessGroupDropGuard::new_tracked(Some(pid), Arc::clone(&registry));
+        guard.disarm();
+        assert!(!registry.lock().unwrap().contains(&pid));
+        drop(guard);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let alive = is_process_group_alive_unix(pid);
+        kill_process_group_sync(pid);
+        assert!(alive, "disarmed guard must not kill the group");
     }
 
     #[test]

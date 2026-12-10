@@ -2,18 +2,18 @@ use super::cli::{
     is_drive_service_cancelled, is_service_cancelled, list_sessions_for_state,
     resolve_colab_invoker, run_colab_capture_inner_with_auth_and_pgids,
     run_colab_capture_with_auth_and_pgids, wait_for_optional_drive_service_cancel, ColabInvoker,
-    ProcessGroupDropGuard,
 };
 use super::progress::{
     format_drive_mount_error, parse_drive_check_details, strip_ipython_ansi, DriveAuthLineParser,
 };
 use crate::accounts::ColabAccountContext;
 use crate::config::ServiceId;
-use crate::process::{configure_detached_session, kill_child_group};
+use crate::process::{
+    configure_detached_session, kill_child_group, PgidRegistry, ProcessGroupDropGuard,
+};
 use crate::state::{
     AppState, BootStage, DriveConnectionState, DriveStatus, LogLevel, ServiceStatus,
 };
-use std::collections::HashSet;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,7 +60,7 @@ async fn verify_drive_mounted_with_cancel(
     session_name: &str,
     cancel_ctx: Option<(&Arc<AppState>, ServiceId, watch::Receiver<u64>, bool)>,
     auth: Option<&ColabAccountContext>,
-    pgid_registry: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+    pgid_registry: Option<PgidRegistry>,
 ) -> Result<bool, String> {
     let state_ref = cancel_ctx.as_ref().map(|(st, _, _, _)| Arc::clone(*st));
     let cache_path = if let Some(st) = &state_ref {

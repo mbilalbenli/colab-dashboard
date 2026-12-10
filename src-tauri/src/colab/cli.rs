@@ -3,13 +3,12 @@ use super::progress::{parse_progress_line, LiveSessionInfo};
 use crate::accounts::ColabAccountContext;
 use crate::config::ServiceId;
 use crate::process::{
-    configure_detached_session, kill_child_group, kill_process_group_sync,
-    register_pgid_in_registry, unregister_pgid_in_registry,
+    configure_detached_session, kill_child_group, kill_process_group_sync, PgidRegistry,
+    ProcessGroupDropGuard,
 };
 use crate::state::{
     AppState, ColabSetupStatus, DriveStatus, LogLevel, ServiceStatus, UsageSnapshot,
 };
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -236,54 +235,6 @@ pub fn resolve_colab_invoker() -> Option<ColabInvoker> {
     None
 }
 
-pub(super) struct ProcessGroupDropGuard {
-    pid: Option<u32>,
-    registry: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
-}
-
-impl ProcessGroupDropGuard {
-    #[allow(dead_code)]
-    pub(super) fn new(pid: Option<u32>) -> Self {
-        Self {
-            pid,
-            registry: None,
-        }
-    }
-
-    pub(super) fn new_tracked(
-        pid: Option<u32>,
-        registry: Arc<std::sync::Mutex<HashSet<u32>>>,
-    ) -> Self {
-        if let Some(p) = pid {
-            register_pgid_in_registry(&registry, p);
-        }
-        Self {
-            pid,
-            registry: Some(registry),
-        }
-    }
-
-    pub(super) fn disarm(&mut self) {
-        if let (Some(p), Some(reg)) = (self.pid.take(), self.registry.take()) {
-            unregister_pgid_in_registry(&reg, p);
-        } else {
-            self.pid = None;
-            self.registry = None;
-        }
-    }
-}
-
-impl Drop for ProcessGroupDropGuard {
-    fn drop(&mut self) {
-        if let Some(pid) = self.pid.take() {
-            kill_process_group_sync(pid);
-            if let Some(reg) = self.registry.take() {
-                unregister_pgid_in_registry(&reg, pid);
-            }
-        }
-    }
-}
-
 pub(crate) async fn is_service_cancelled(state: &Arc<AppState>, service: ServiceId) -> bool {
     let services = state.services.read().await;
     matches!(
@@ -355,7 +306,7 @@ pub(super) async fn run_colab_capture_inner_with_auth_and_pgids(
     timeout_secs: u64,
     mut cancel_ctx: Option<(&Arc<AppState>, ServiceId, watch::Receiver<u64>, bool)>,
     auth: Option<&ColabAccountContext>,
-    pgid_registry: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+    pgid_registry: Option<PgidRegistry>,
 ) -> Result<(bool, String, String), String> {
     if let Some((st, svc, ref rx, started_active)) = cancel_ctx {
         if is_drive_service_cancelled(st, Some(svc), Some(rx), started_active).await {
@@ -544,7 +495,7 @@ pub(super) async fn run_colab_capture_with_auth_and_pgids(
     args: &[&str],
     timeout_secs: u64,
     auth: Option<&ColabAccountContext>,
-    pgids: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+    pgids: Option<PgidRegistry>,
 ) -> Result<(bool, String, String), String> {
     run_colab_capture_inner_with_auth_and_pgids(args, None, timeout_secs, None, auth, pgids).await
 }
@@ -554,7 +505,7 @@ pub(super) async fn run_colab_capture_with_stdin_auth_and_pgids(
     stdin_data: &[u8],
     timeout_secs: u64,
     auth: Option<&ColabAccountContext>,
-    pgids: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+    pgids: Option<PgidRegistry>,
 ) -> Result<(bool, String, String), String> {
     run_colab_capture_inner_with_auth_and_pgids(
         args,
@@ -939,7 +890,7 @@ pub async fn check_setup_for_state(state: &AppState) -> ColabSetupStatus {
 
 async fn check_setup_with_auth(
     auth: Option<&ColabAccountContext>,
-    pgids: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+    pgids: Option<PgidRegistry>,
     accounts_count: usize,
     use_drive_cache: bool,
     drive_status: DriveStatus,
@@ -1118,7 +1069,7 @@ async fn list_sessions_with_auth(
 
 pub(super) async fn list_sessions_with_auth_and_pgids(
     auth: Option<&ColabAccountContext>,
-    pgids: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+    pgids: Option<PgidRegistry>,
 ) -> Result<Vec<LiveSessionInfo>, String> {
     let (ok, stdout, stderr) =
         run_colab_capture_with_auth_and_pgids(&["sessions"], 15, auth, pgids).await?;
