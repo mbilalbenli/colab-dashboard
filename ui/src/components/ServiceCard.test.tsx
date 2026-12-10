@@ -411,3 +411,40 @@ describe('ServiceCard live VM resources (F13)', () => {
     }
   });
 });
+
+describe('ServiceCard idle countdown', () => {
+  it('never shows more than the idle timeout when a long-mounted card switches to running', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-10T10:00:00Z'));
+      const props = {
+        serviceId: 'qwen_vl' as const,
+        config: baseConfig,
+        models,
+        t: translations.en,
+        busy: false,
+        onConfigChange: vi.fn(),
+        onStart: vi.fn(),
+        onStop: vi.fn(),
+        onOpenPlayground: vi.fn(),
+      };
+      const { container, rerender } = render(<ServiceCard {...props} runtime={baseRuntime} />);
+
+      // The dashboard stays open for 30 minutes, then the service comes up.
+      vi.setSystemTime(new Date('2026-12-10T10:30:00Z'));
+      const now = new Date().toISOString();
+      rerender(
+        <ServiceCard
+          {...props}
+          runtime={{ ...baseRuntime, status: 'running', started_at: now, last_activity_at: now }}
+        />
+      );
+
+      const countdown = container.querySelector('.service-meta strong')!.textContent;
+      // 15 minute idle timeout: must read 15:00, not 45:00 from a stale clock.
+      expect(countdown).toBe('15:00');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

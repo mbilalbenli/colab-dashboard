@@ -61,7 +61,9 @@ function computeRemainingSecs(
   const parsed = Date.parse(lastActivityIso);
   if (Number.isNaN(parsed)) return null;
   const elapsedSecs = Math.floor((nowMs - parsed) / 1000);
-  return Math.max(0, idleTimeoutMinutes * 60 - elapsedSecs);
+  const totalSecs = idleTimeoutMinutes * 60;
+  // Clamp: a stale clock or a VM clock ahead of ours must not show more than the full timeout.
+  return Math.max(0, Math.min(totalSecs, totalSecs - elapsedSecs));
 }
 
 function formatCountdown(secs: number | null): string {
@@ -159,6 +161,8 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
 
   useEffect(() => {
     if (!isRunning) return;
+    // nowMs is otherwise frozen since mount / the last running period.
+    setNowMs(Date.now());
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [isRunning]);
