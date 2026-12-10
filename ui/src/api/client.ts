@@ -1,5 +1,10 @@
-import { invoke } from '@tauri-apps/api/core';
+import {
+  invoke as tauriInvoke,
+  type InvokeArgs,
+  type InvokeOptions,
+} from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { toBackendError } from './backendError';
 import type {
   ColabAccountSummary,
   DriveConnectionState,
@@ -18,7 +23,21 @@ declare global {
   }
 }
 
-export { invoke };
+/**
+ * Tauri `invoke` whose rejections carrying a backend error code (`{ code, message }`) are
+ * rethrown as {@link BackendError}s, so callers keep reading `err.message` / `String(err)`.
+ */
+export async function invoke<T>(
+  cmd: string,
+  // Forward exactly the arguments given, like a direct `invoke` call.
+  ...rest: [args?: InvokeArgs, options?: InvokeOptions]
+): Promise<T> {
+  try {
+    return await tauriInvoke<T>(cmd, ...rest);
+  } catch (err) {
+    throw toBackendError(err);
+  }
+}
 
 export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__);

@@ -141,6 +141,8 @@ export interface ServiceRuntimeState {
   started_at: string | null;
   last_activity_at: string | null;
   error_message: string | null;
+  /** Stable code for `error_message` (see `api/backendError.ts`); absent on older backends. */
+  error_code?: string | null;
   tunnel_connected: boolean;
   progress?: ServiceBootProgress;
   resources?: VmResources | null;

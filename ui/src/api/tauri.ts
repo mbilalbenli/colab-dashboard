@@ -6,6 +6,7 @@ export {
   subscribeToBackendEvents,
   type BackendEventHandlers,
 } from './client';
+export { BackendError, errorCodeOf, type BackendErrorCode } from './backendError';
 export {
   cancelAddAccount,
   completeAddAccount,

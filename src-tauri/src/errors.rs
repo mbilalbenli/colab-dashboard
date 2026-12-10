@@ -357,6 +357,26 @@ mod tests {
                 c
             );
         }
+
+        // The UI's code list (`ui/src/api/backendError.ts`) must know every backend code.
+        let ui_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/src/api/backendError.ts");
+        let ui_src = std::fs::read_to_string(&ui_path).expect("read ui backendError.ts");
+        let ui_list = ui_src
+            .split("BACKEND_ERROR_CODES = [")
+            .nth(1)
+            .and_then(|rest| rest.split("] as const").next())
+            .expect("BACKEND_ERROR_CODES list");
+        let ui_codes: Vec<&str> = ui_list
+            .split(',')
+            .map(|s| s.trim().trim_matches('\''))
+            .filter(|s| !s.is_empty())
+            .collect();
+        let rust_codes: Vec<&str> = all.iter().map(|c| c.as_str()).collect();
+        assert_eq!(
+            ui_codes, rust_codes,
+            "keep BACKEND_ERROR_CODES in sync with ErrorCode"
+        );
     }
 
     #[test]
