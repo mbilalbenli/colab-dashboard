@@ -238,6 +238,17 @@ export function formatStatusMessage(raw: unknown, t: Translations): string {
   return sanitized.length > 600 ? `${sanitized.slice(0, 597)}...` : sanitized;
 }
 
+/**
+ * Error text stored on an MCP activity record: the default rejection and approval-timeout texts
+ * are localized; anything else (a reason the user typed, a tool failure) is shown sanitized.
+ */
+export function formatMcpRecordError(raw: string, t: Translations): string {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'rejected by user') return t.mcp.rejectedByUser;
+  if (lower.startsWith('approval timed out after')) return t.mcp.approvalTimedOut;
+  return formatStatusMessage(raw, t);
+}
+
 const RUNNING_VM_CODES = new Set<string>(['VM_STOP_FAILED', 'KILL_ALL_PARTIAL', 'DUPLICATE_STOP_FAILED']);
 
 /**

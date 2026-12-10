@@ -22,7 +22,7 @@ import {
   rejectMcpCall,
 } from '../api/tauri';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
-import { formatUserError } from '../i18n/errorMessages';
+import { formatMcpRecordError, formatUserError } from '../i18n/errorMessages';
 import { formatClockTime } from '../lib/datetime';
 import { useCopyFeedback } from '../lib/useCopyFeedback';
 import { CopyIcon, copyLabel } from './CopyIcon';
@@ -103,7 +103,11 @@ const McpAuditRow = React.memo(
               </pre>
             </div>
           )}
-          {rec.error && <div className="service-error-box">{rec.error}</div>}
+          {rec.error && (
+            <div className="service-error-box" data-testid="mcp-record-error">
+              {formatMcpRecordError(rec.error, t)}
+            </div>
+          )}
           {rec.replay_recipe != null && (
             <div className="field">
               <label>

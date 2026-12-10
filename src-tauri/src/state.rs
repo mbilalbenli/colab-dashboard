@@ -828,7 +828,7 @@ impl AppState {
             } else {
                 Err(reason
                     .clone()
-                    .unwrap_or_else(|| "Rejected by user".to_string()))
+                    .unwrap_or_else(|| crate::errors::MCP_REJECTED_BY_USER.to_string()))
             };
             let _ = sender.send(decision);
         }
@@ -846,7 +846,7 @@ impl AppState {
                     rec.status = McpCallStatus::Running;
                 } else {
                     rec.status = McpCallStatus::Rejected;
-                    rec.error = Some(reason.unwrap_or_else(|| "Rejected by user".to_string()));
+                    rec.error = Some(reason.unwrap_or_else(|| crate::errors::MCP_REJECTED_BY_USER.to_string()));
                 }
             }
             rec.clone()

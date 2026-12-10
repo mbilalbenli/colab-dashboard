@@ -466,7 +466,7 @@ async fn execute_audited_tool(
                 });
             }
             _ => {
-                let msg = format!("Approval timed out after {APPROVAL_TIMEOUT_SECS}s.");
+                let msg = format!("{} {APPROVAL_TIMEOUT_SECS}s.", crate::errors::MCP_APPROVAL_TIMEOUT_PREFIX);
                 record.status = McpCallStatus::Rejected;
                 record.error = Some(msg.clone());
                 record.duration_ms = Some(started.elapsed().as_millis() as u64);

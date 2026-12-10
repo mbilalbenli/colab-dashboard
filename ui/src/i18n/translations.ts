@@ -334,6 +334,8 @@ export interface Translations {
     argumentsLabel: string;
     resultLabel: string;
     replayLabel: string;
+    rejectedByUser: string;
+    approvalTimedOut: string;
     status: {
       pending_approval: string;
       running: string;
@@ -1000,6 +1002,8 @@ export const translations: Record<Language, Translations> = {
       argumentsLabel: 'Argümanlar',
       resultLabel: 'Sonuç',
       replayLabel: 'Yeniden Çalıştırma Tarifi',
+      rejectedByUser: 'Kullanıcı tarafından reddedildi.',
+      approvalTimedOut: 'Onay süresi doldu; çağrı çalıştırılmadı.',
       status: {
         pending_approval: 'Onay Bekliyor',
         running: 'Çalışıyor',
@@ -1680,6 +1684,8 @@ export const translations: Record<Language, Translations> = {
       argumentsLabel: 'Arguments',
       resultLabel: 'Result',
       replayLabel: 'Replay Recipe',
+      rejectedByUser: 'Rejected by you.',
+      approvalTimedOut: 'Approval timed out; the call was not run.',
       status: {
         pending_approval: 'Pending Approval',
         running: 'Running',

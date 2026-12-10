@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { McpPage } from './McpPage';
@@ -267,5 +267,40 @@ describe('McpPage empty audit guidance', () => {
     const box = await screen.findByTestId('mcp-port-error');
     expect(box).toHaveTextContent('bind failed');
     expect(box.textContent).not.toMatch(/\/home\/alice|sec\.ret\.tok|^Error:/);
+  });
+});
+
+describe('McpPage record errors', () => {
+  const HOME_PATH = '/' + 'home/alice/.cache/x';
+
+  function renderWithError(error: string, lang: 'en' | 'tr') {
+    const tt = translations[lang];
+    const rec = { ...record('e', 'rejected'), error };
+    render(
+      <McpPage
+        config={config}
+        records={[rec]}
+        t={tt}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        onRecordsChange={vi.fn()}
+      />
+    );
+    fireEvent.click(document.querySelector('.mcp-audit-summary') as HTMLElement);
+    return screen.getByTestId('mcp-record-error').textContent;
+  }
+
+  it.each(['en', 'tr'] as const)('localizes the default rejection and approval timeout (%s)', (lang) => {
+    const tt = translations[lang];
+    expect(renderWithError('Rejected by user', lang)).toBe(tt.mcp.rejectedByUser);
+    cleanup();
+    expect(renderWithError('Approval timed out after 120s.', lang)).toBe(tt.mcp.approvalTimedOut);
+  });
+
+  it('keeps a typed rejection reason and strips local paths from tool errors', () => {
+    expect(renderWithError('too risky for prod', 'en')).toBe('too risky for prod');
+    cleanup();
+    const out = renderWithError(`Failed reading ${HOME_PATH}: denied`, 'en') ?? '';
+    expect(out).not.toContain('alice');
+    expect(out).toContain('<local-path>');
   });
 });

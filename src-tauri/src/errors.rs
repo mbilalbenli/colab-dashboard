@@ -354,6 +354,11 @@ pub(crate) const UPDATE_INSTALL_FAILED_PREFIXES: &[&str] = &[
     "Build failed during self-update",
 ];
 
+/// Default reason stored on an MCP call the user rejected without typing one.
+pub(crate) const MCP_REJECTED_BY_USER: &str = "Rejected by user";
+/// Prefix of the error stored on an MCP call whose approval request expired.
+pub(crate) const MCP_APPROVAL_TIMEOUT_PREFIX: &str = "Approval timed out after";
+
 /// Message for an unknown account id.
 pub(crate) fn account_not_found(account_id: &str) -> String {
     format!("Account `{account_id}` not found.")
