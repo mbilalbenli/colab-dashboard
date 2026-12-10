@@ -400,15 +400,32 @@ export const TopBar: React.FC<TopBarProps> = ({
             {activeVmResourceSummary.length === 0 ? (
               <span className="topbar-vm-empty">{t.topbar.activeVms}</span>
             ) : (
-              activeVmResourceSummary.map((vm) => (
-                <span key={vm.service} className="topbar-vm-chip">
+              activeVmResourceSummary.map((vm) => {
+                const full = [
+                  vm.gpu,
+                  vm.vram && `VRAM ${vm.vram}`,
+                  vm.ram && `RAM ${vm.ram}`,
+                  vm.disk && `Disk ${vm.disk}`,
+                  vm.cpu,
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                return (
+                <span
+                  key={vm.service}
+                  className="topbar-vm-chip"
+                  data-testid="topbar-vm-chip"
+                  title={`${vm.label}: ${full}`}
+                  aria-label={`${vm.label}: ${full}`}
+                >
                   <strong>{vm.gpu}</strong>
                   {vm.vram && <span>VRAM {vm.vram}</span>}
                   {vm.ram && <span>RAM {vm.ram}</span>}
                   {vm.disk && <span>Disk {vm.disk}</span>}
                   {vm.cpu && <span>{vm.cpu}</span>}
                 </span>
-              ))
+                );
+              })
             )}
           </div>
 

@@ -751,4 +751,40 @@ describe('TopBar', () => {
     expect(bar.querySelector('.topbar-vm-count')).toHaveTextContent('1');
     expect(bar).toHaveAttribute('title', t.topbar.activeVms);
   });
+
+  it('exposes the full resource string of each VM chip via title and aria-label', () => {
+    render(
+      <TopBar
+        usage={makeUsage({ active_assignments: 1 })}
+        usageLoading={false}
+        activeVms={1}
+        services={makeServices({
+          qwen_vl: {
+            status: 'running',
+            resources: {
+              gpu_name: 'NVIDIA A100-SXM4-40GB',
+              vram_used_gb: 14.2,
+              vram_total_gb: 40,
+              ram_used_gb: 5.1,
+              ram_total_gb: 83.5,
+              disk_used_gb: 40,
+              disk_total_gb: 235.7,
+              cpu_cores: 12,
+            },
+          },
+        })}
+        apiBaseUrl="http://127.0.0.1:8765/v1"
+        completedTourSections={[]}
+        t={t}
+        onStopServices={vi.fn().mockResolvedValue(undefined)}
+        onRefreshUsage={vi.fn().mockResolvedValue(undefined)}
+        onStartTourSection={vi.fn()}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    const chip = screen.getByTestId('topbar-vm-chip');
+    const full = `${t.services.qwen_vl.title}: A100-SXM4-40GB VRAM 14.2/40G RAM 5.1/84G Disk 40/236G 12c`;
+    expect(chip).toHaveAttribute('title', full);
+    expect(chip).toHaveAttribute('aria-label', full);
+  });
 });

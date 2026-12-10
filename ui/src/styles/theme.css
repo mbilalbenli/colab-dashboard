@@ -3241,16 +3241,33 @@ body,
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
-  max-width: 520px;
+  max-width: 960px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
+.topbar-vm-bar > svg,
+.topbar-vm-count {
+  flex-shrink: 0;
+}
+
+/* Each chip is a block of inline text so `text-overflow: ellipsis` applies; chips shrink
+   individually and cut with an ellipsis instead of being clipped mid-word by the bar. The full
+   text is exposed via the chip's title/aria-label. */
 .topbar-vm-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-primary);
+}
+
+.topbar-vm-chip > * + * {
+  margin-left: 7px;
 }
 
 .topbar-vm-chip span {
