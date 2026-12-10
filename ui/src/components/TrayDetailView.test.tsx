@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TrayDetailView } from './TrayDetailView';
@@ -71,16 +71,23 @@ describe('TrayDetailView stop actions', () => {
     const user = userEvent.setup();
     render(<TrayDetailView />);
     // Tray language follows the (mock) dashboard config.
+    const confirmYes = new RegExp(`^(${translations.tr.machines.confirmYes}|${translations.en.machines.confirmYes})$`);
     const stopName = new RegExp(`^(${translations.tr.services.stop}|${translations.en.services.stop})$`);
     await waitFor(() => expect(screen.getAllByRole('button', { name: stopName }).length).toBe(3));
     const [first, second] = screen.getAllByRole('button', { name: stopName });
 
-    await user.click(first);
-    await user.click(second);
+    const confirmStop = async (btn: HTMLElement) => {
+      await user.click(btn);
+      const group = btn.closest('article')!.querySelector('[data-testid="tray-stop-confirm"]') as HTMLElement;
+      await user.click(within(group).getByRole('button', { name: confirmYes }));
+    };
+    await confirmStop(first);
+    await confirmStop(second);
     // Starting a second stop must not unlock the first (no duplicate stop requests).
     expect(first).toBeDisabled();
     expect(second).toBeDisabled();
     await user.click(first);
+    expect(screen.queryByTestId('tray-stop-confirm')).not.toBeInTheDocument();
     expect(stopSpy).toHaveBeenCalledTimes(2);
 
     const [firstId, secondId] = [...pending.keys()];
@@ -92,5 +99,35 @@ describe('TrayDetailView stop actions', () => {
     await act(async () => {
       pending.get(secondId)!.resolve();
     });
+  });
+
+  it('asks for inline confirmation before stopping and never stops on cancel/Escape', async () => {
+    vi.spyOn(api, 'probeMachineLoad').mockImplementation(() => new Promise(() => {}));
+    const stopSpy = vi.spyOn(api, 'stopMachine').mockResolvedValue(undefined as never);
+    const user = userEvent.setup();
+    render(<TrayDetailView />);
+    const stopName = new RegExp(`^(${translations.tr.services.stop}|${translations.en.services.stop})$`);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: stopName }).length).toBe(3));
+    const [first] = screen.getAllByRole('button', { name: stopName });
+
+    await user.click(first);
+    const group = await screen.findByTestId('tray-stop-confirm');
+    expect(stopSpy).not.toHaveBeenCalled();
+    // Confirm button is focused so Enter confirms without reaching for the mouse.
+    const yes = within(group).getByRole('button', { name: /Yes, stop it|Evet, durdur/ });
+    expect(yes).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('tray-stop-confirm')).not.toBeInTheDocument();
+    await waitFor(() => expect(first).toHaveFocus());
+    expect(stopSpy).not.toHaveBeenCalled();
+
+    await user.click(first);
+    await user.click(within(await screen.findByTestId('tray-stop-confirm')).getByRole('button', { name: /Cancel|Vazgeç/ }));
+    expect(stopSpy).not.toHaveBeenCalled();
+
+    await user.click(first);
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(stopSpy).toHaveBeenCalledTimes(1));
   });
 });

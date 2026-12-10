@@ -3868,3 +3868,26 @@ select:focus-visible,
   font-size: 11.5px;
   color: var(--text-muted);
 }
+
+.tray-stop-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.08);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.tray-stop-confirm-text {
+  min-width: 0;
+  flex: 1 1 160px;
+}
+.tray-stop-confirm-btns {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+}

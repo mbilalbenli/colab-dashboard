@@ -120,6 +120,9 @@ export const TrayDetailView: React.FC = () => {
   const [probing, setProbing] = useState(false);
   const [stoppingKeys, setStoppingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [stopError, setStopError] = useState<string | null>(null);
+  // Row awaiting an inline stop confirmation (at most one at a time).
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const stopBtnRefs = useRef(new Map<string, HTMLButtonElement>());
   const probedOnceRef = useRef(false);
 
   const lang: LanguageCode = dashboard?.config?.language === 'tr' ? 'tr' : 'en';
@@ -298,8 +301,15 @@ export const TrayDetailView: React.FC = () => {
     }
   };
 
+  const cancelConfirm = (key: string) => {
+    setConfirmKey(null);
+    // Return focus to the control that opened the confirmation.
+    requestAnimationFrame(() => stopBtnRefs.current.get(key)?.focus());
+  };
+
   const handleStop = async (row: MergedMachineRow) => {
     if (stoppingKeys.has(row.key)) return;
+    setConfirmKey(null);
     setStoppingKeys((prev) => new Set(prev).add(row.key));
     setStopError(null);
     try {
@@ -468,15 +478,57 @@ export const TrayDetailView: React.FC = () => {
                           type="button"
                           className="btn btn-xs btn-danger-soft"
                           disabled={stoppingKeys.has(row.key)}
-                          onClick={() => void handleStop(row)}
+                          ref={(el) => {
+                            if (el) stopBtnRefs.current.set(row.key, el);
+                            else stopBtnRefs.current.delete(row.key);
+                          }}
+                          onClick={() => setConfirmKey(row.key)}
                           aria-label={t.services.stop}
                           title={t.services.stop}
+                          aria-expanded={confirmKey === row.key}
                         >
                           <Square size={10} />
                         </button>
                       )}
                     </div>
                   </div>
+
+                  {confirmKey === row.key && (
+                    <div
+                      className="tray-stop-confirm"
+                      role="group"
+                      aria-label={t.machines.confirmTitle}
+                      data-testid="tray-stop-confirm"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.stopPropagation();
+                          cancelConfirm(row.key);
+                        }
+                      }}
+                    >
+                      <span className="tray-stop-confirm-text">
+                        <strong>{t.machines.confirmTitle}</strong>
+                        {row.origin === 'external' && <> {t.machines.confirmExternal}</>}
+                      </span>
+                      <span className="tray-stop-confirm-btns">
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-danger"
+                          autoFocus
+                          onClick={() => void handleStop(row)}
+                        >
+                          {t.machines.confirmYes}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-ghost"
+                          onClick={() => cancelConfirm(row.key)}
+                        >
+                          {t.machines.cancel}
+                        </button>
+                      </span>
+                    </div>
+                  )}
 
                   {row.hasLiveLoad ? (
                     <div className="tray-meters-grid">
