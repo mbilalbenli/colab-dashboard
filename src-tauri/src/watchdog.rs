@@ -1023,6 +1023,9 @@ async fn check_cu_guardrails(state: &Arc<AppState>) -> Option<UsageSnapshot> {
                     .await
                     .unwrap_or(snap);
                 if is_active {
+                    state
+                        .guardrail_kill_pending
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
                     active_snapshot = Some(cleared);
                 }
             } else if is_active {
@@ -1039,6 +1042,13 @@ async fn check_cu_guardrails(state: &Arc<AppState>) -> Option<UsageSnapshot> {
                         format!("CU GUARDRAIL ALERT: {reason}. Killing all active Colab VMs!"),
                     )
                     .await;
+                crate::notifications::send_system_notification(
+                    state,
+                    crate::notifications::NotificationEvent::CuGuardrailTriggered {
+                        reason: reason.clone(),
+                    },
+                )
+                .await;
             }
             guardrail_kill_all(state).await;
         }
@@ -1615,6 +1625,8 @@ mod tests {
 
         let cfg = AppConfig {
             daily_cu_limit: Some(2.0),
+            notifications_enabled: true,
+            language: "en".to_string(),
             ..Default::default()
         };
         let state = AppState::new_with_accounts(cfg, store);
@@ -1634,6 +1646,24 @@ mod tests {
         assert!(usage_map.get("acc_a").unwrap().guardrail_triggered);
         assert!(!usage_map.get("acc_b").unwrap().guardrail_triggered);
         drop(usage_map);
+
+        // Multi-account mode must alert like single-account mode when it kills VMs.
+        let sent = state.sent_notifications();
+        assert_eq!(sent.len(), 1, "one guardrail notification expected: {sent:?}");
+        assert_eq!(sent[0].title, "CU Guardrail Triggered");
+        assert_eq!(sent[0].urgency, crate::notifications::NotificationUrgency::Critical);
+
+        // Clearing the active account's guardrail must also clear a pending kill retry.
+        state
+            .guardrail_kill_pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        state.config.write().await.daily_cu_limit = None;
+        let s3 = check_cu_guardrails(&state).await.unwrap();
+        assert!(!s3.guardrail_triggered);
+        assert!(
+            !guardrail_kill_retry_due(&state),
+            "cleared guardrail must reset the pending kill retry"
+        );
 
         match prev_tok {
             Some(v) => std::env::set_var("OAUTH_TOKEN_URL", v),

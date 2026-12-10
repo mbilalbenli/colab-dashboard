@@ -456,6 +456,9 @@ pub struct AppState {
     /// even though the guardrail is already marked triggered.
     pub guardrail_kill_pending: std::sync::atomic::AtomicBool,
     request_activity: std::sync::Mutex<HashMap<ServiceId, RequestActivity>>,
+    /// Test hook: every notification payload dispatched through `send_system_notification`.
+    #[cfg(test)]
+    pub(crate) notification_log: std::sync::Mutex<Vec<crate::notifications::NotificationPayload>>,
 }
 
 /// Per-service count of proxied requests currently in flight and when the last one finished.
@@ -625,6 +628,8 @@ impl AppState {
             alert_cooldowns: std::sync::Mutex::new(HashMap::new()),
             guardrail_kill_pending: std::sync::atomic::AtomicBool::new(false),
             request_activity: std::sync::Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            notification_log: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -882,6 +887,14 @@ impl AppState {
                 },
             )
             .await;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sent_notifications(&self) -> Vec<crate::notifications::NotificationPayload> {
+        self.notification_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub async fn emit_notification(&self, payload: &crate::notifications::NotificationPayload) {

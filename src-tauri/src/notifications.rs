@@ -227,6 +227,12 @@ pub async fn send_system_notification(state: &Arc<AppState>, event: Notification
         return;
     }
     let payload = format_notification(&event, &language);
+    #[cfg(test)]
+    state
+        .notification_log
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(payload.clone());
     state.emit_notification(&payload).await;
 
     if notifications_suppressed_by_env() {
