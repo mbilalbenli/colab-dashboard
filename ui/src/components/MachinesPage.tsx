@@ -920,7 +920,7 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
         </div>
         {listError && (
           <div className="machines-error">
-            <AlertTriangle size={13} /> {tm.listError}: {listError}
+            <AlertTriangle size={13} /> {tm.listError}: {formatUserError(listError, t)}
           </div>
         )}
         {snap && machineCount === 0 && !listError && <div className="machines-empty">{tm.empty}</div>}
