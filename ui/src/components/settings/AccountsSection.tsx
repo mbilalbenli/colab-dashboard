@@ -14,6 +14,7 @@ import type { ColabAccountSummary, OAuthPendingInfo } from '../../types/api';
 import type { Translations } from '../../i18n/translations';
 import { openExternalUrl } from '../../api/tauri';
 import { formatAccountTime } from './shared';
+import { formatUserError } from '../../i18n/errorMessages';
 
 interface AccountsSectionProps {
   accounts: ColabAccountSummary[];
@@ -72,7 +73,7 @@ export const AccountsSection: React.FC<AccountsSectionProps> = ({
       setManualOAuthInput('');
     } catch (err) {
       if (attempt !== oauthAttemptRef.current) return;
-      setAccountError(err instanceof Error ? err.message : String(err));
+      setAccountError(formatUserError(err, t));
     } finally {
       if (attempt === oauthAttemptRef.current) {
         setLoopbackWaiting(false);
@@ -102,7 +103,7 @@ export const AccountsSection: React.FC<AccountsSectionProps> = ({
       }
     } catch (err) {
       if (attempt !== oauthAttemptRef.current) return;
-      setAccountError(err instanceof Error ? err.message : String(err));
+      setAccountError(formatUserError(err, t));
       setOauthStarting(false);
     }
   };
@@ -124,7 +125,7 @@ export const AccountsSection: React.FC<AccountsSectionProps> = ({
     try {
       await fn();
     } catch (err) {
-      setAccountError(err instanceof Error ? err.message : String(err));
+      setAccountError(formatUserError(err, t));
     } finally {
       setAccountBusy(false);
     }

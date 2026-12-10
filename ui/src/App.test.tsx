@@ -388,7 +388,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
 
     await waitFor(() => {
       expect(screen.getAllByTestId('service-drive-indicator')[0]).toHaveTextContent(
-        'Drive: Auth Req'
+        'Drive: Auth Needed'
       );
     });
 
@@ -428,7 +428,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
 
     // Add account in Settings: auto-opens external URL + auto-starts loopback + allows manual paste
     await user.click(screen.getByRole('button', { name: 'Settings' }));
-    await user.click(screen.getByRole('button', { name: /add account/i }));
+    await user.click(await screen.findByRole('button', { name: /add account/i }));
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('start_add_account');
@@ -860,7 +860,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
     await user.click(screen.getByRole('button', { name: 'Settings' }));
 
     // 1. Cancel mid-auto-loopback -> calls cancel_add_account & abandoned complete_add_account(null) rejects -> NO .toast error flash
-    await user.click(screen.getByRole('button', { name: /add account/i }));
+    await user.click(await screen.findByRole('button', { name: /add account/i }));
     await waitFor(() => {
       expect(screen.getByTestId('oauth-loopback-waiting')).toBeInTheDocument();
     });
@@ -876,7 +876,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
     expect(screen.queryByTestId('accounts-error-box')).not.toBeInTheDocument();
 
     // 2. Manual Submit Code mid-auto-loopback -> manual succeeds -> abandoned loopback rejects -> NO error toast & manual account preserved
-    await user.click(screen.getByRole('button', { name: /add account/i }));
+    await user.click(await screen.findByRole('button', { name: /add account/i }));
     await waitFor(() => {
       expect(screen.getByTestId('oauth-loopback-waiting')).toBeInTheDocument();
     });

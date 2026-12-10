@@ -379,7 +379,7 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
     await user.click(removeButtons[0]);
 
     expect(await screen.findByTestId('accounts-error-box')).toHaveTextContent(
-      'Cannot remove the active account while services are active (qwen_vl).'
+      t.errors.activeVmsBlock
     );
   });
 

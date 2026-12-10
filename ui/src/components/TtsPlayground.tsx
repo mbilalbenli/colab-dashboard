@@ -6,6 +6,7 @@ import { buildAuthHeaders, isTauriEnv } from '../api/tauri';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { WakeStatusCard } from './WakeStatusCard';
 import { formatClockTime } from '../lib/datetime';
+import { formatUserError } from '../i18n/errorMessages';
 
 interface AudioClip {
   id: number;
@@ -175,7 +176,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
         ...prev,
       ]);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(formatUserError(e, t));
     } finally {
       setSynthesizing(false);
     }

@@ -343,6 +343,10 @@ class ChatManager {
     apiKey?: string | null;
     fallbackModelId: string;
     supportsVision?: boolean;
+    /** Localized text stored on a response the user stopped. */
+    stoppedText?: string;
+    /** Converts a raw failure into localized, sanitized user-facing text. */
+    formatError?: (err: unknown) => string;
   }): Promise<void> {
     const {
       threadId,
@@ -352,6 +356,8 @@ class ChatManager {
       apiKey,
       fallbackModelId,
       supportsVision = true,
+      stoppedText = 'Stream aborted by user',
+      formatError = (err: unknown) => (err instanceof Error ? err.message : String(err)),
     } = opts;
     const trimmed = text.trim();
     if ((!trimmed && !imageDataUrl) || this.streamingIds.has(threadId)) return;
@@ -437,7 +443,7 @@ class ChatManager {
           await new Promise((r) => setTimeout(r, 14));
         }
         if (controller.signal.aborted) {
-          updateAssistant(acc, 'Stream aborted by user');
+          updateAssistant(acc, stoppedText);
         }
       } else {
         const apiMessages = buildApiMessages(
@@ -540,7 +546,7 @@ class ChatManager {
           }
           if (controller.signal.aborted) {
             const split = splitThinkingText(rawAccumulated, reasoningAccumulated);
-            updateAssistant(split.content, 'Stream aborted by user', split.reasoning);
+            updateAssistant(split.content, stoppedText, split.reasoning);
           }
         } else {
           const data = await resp.json();
@@ -561,12 +567,12 @@ class ChatManager {
           ?.messages.find((m) => m.id === assistantId);
         updateAssistant(
           existing?.content ?? '',
-          'Stream aborted by user',
+          stoppedText,
           existing?.reasoning ?? null
         );
       } else {
-        const errMsg = e instanceof Error ? e.message : String(e);
-        updateAssistant(`Error: ${errMsg}`, errMsg);
+        const errMsg = formatError(e);
+        updateAssistant(errMsg, errMsg);
       }
     } finally {
       if (this.controllers.get(threadId) === controller) {

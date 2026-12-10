@@ -8,6 +8,7 @@ import type {
 } from '../../types/api';
 import type { Translations } from '../../i18n/translations';
 import { clearPersistentDrive, openExternalUrl } from '../../api/tauri';
+import { formatUserError } from '../../i18n/errorMessages';
 
 interface DriveCacheSectionProps {
   draft: AppConfig;
@@ -68,7 +69,7 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
     try {
       await onConnectDrive();
     } catch (err) {
-      setDriveActionError(err instanceof Error ? err.message : String(err));
+      setDriveActionError(formatUserError(err, t));
     } finally {
       setDriveBusy(false);
     }
@@ -81,7 +82,7 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
     try {
       await onConfirmDriveAuth();
     } catch (err) {
-      setDriveActionError(err instanceof Error ? err.message : String(err));
+      setDriveActionError(formatUserError(err, t));
     } finally {
       setDriveBusy(false);
     }
@@ -231,7 +232,7 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
                 try {
                   await clearPersistentDrive();
                 } catch (err) {
-                  setDriveActionError(err instanceof Error ? err.message : String(err));
+                  setDriveActionError(formatUserError(err, t));
                 } finally {
                   setDriveBusy(false);
                 }

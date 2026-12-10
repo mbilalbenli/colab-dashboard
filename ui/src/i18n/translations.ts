@@ -77,6 +77,19 @@ export interface Translations {
     colPeak: string;
     colMachines: string;
     perHour: string;
+    notSampled: string;
+    externalNotebook: string;
+  };
+  tray: {
+    title: string;
+    refresh: string;
+    openApp: string;
+    balance: string;
+    burnRate: string;
+    idle: string;
+    loading: string;
+    emptyTitle: string;
+    emptyBody: string;
   };
   topbar: {
     cuBalance: string;
@@ -232,6 +245,8 @@ export interface Translations {
     temperature: string;
     maxTokens: string;
     thinkingLabel: string;
+    stopped: string;
+    imageAttached: string;
     loadOlder: string;
   };
   router: {
@@ -298,6 +313,8 @@ export interface Translations {
     refLimitError: string;
     refSizeError: string;
     refTypeError: string;
+    invalidImageResponse: string;
+    fileReadError: string;
   };
   tts: {
     title: string;
@@ -371,6 +388,7 @@ export interface Translations {
     customModelsSection: string;
     serviceLabel: string;
     modelNameLabel: string;
+    modelNamePlaceholder: string;
     hfRepoLabel: string;
     gpuLabel: string;
     addModel: string;
@@ -495,6 +513,7 @@ export interface Translations {
     cliAccountImported: string;
     customModelAdded: string;
     customModelRemoved: string;
+    syncFailed: string;
   };
   errors: {
     authExpired: string;
@@ -504,6 +523,14 @@ export interface Translations {
     serviceSleeping: string;
     timeout: string;
     connectionRefused: string;
+    accountNotFound: string;
+    alreadyStopped: string;
+    stopFailed: string;
+    invalidPort: string;
+    workerError: string;
+    streamError: string;
+    rateLimited: string;
+    httpServer: string;
     generic: string;
   };
 }
@@ -530,7 +557,7 @@ export const translations: Record<Language, Translations> = {
       lastUpdated: 'Son güncelleme',
       empty: 'Şu anda açık makine yok.',
       listError: 'Makine listesi alınamadı',
-      origin: { dashboard: 'Dashboard', cli: 'CLI', external: 'Harici' },
+      origin: { dashboard: 'Uygulama', cli: 'CLI', external: 'Harici' },
       originHint: {
         dashboard: 'Bu uygulamanın başlattığı servis makinesi',
         cli: 'Bu bilgisayarda colab CLI ile başka bir adla açılmış',
@@ -547,12 +574,12 @@ export const translations: Record<Language, Translations> = {
       confirmYes: 'Evet, durdur',
       cancel: 'Vazgeç',
       liveLoad: 'Canlı yük',
-      liveLoadHint: 'Colab runtime proxy HTTP API (/api/colab/resources) üzerinden kernel açmadan GPU, VRAM, RAM ve disk kullanımını okur. Notebook veya çalışan işlemlere dokunmaz; sayfa kapalıyken ölçüm yapılmaz.',
+      liveLoadHint: 'GPU, VRAM, RAM ve disk kullanımını çalışan notebook’lara veya işlemlere dokunmadan okur. Bu sayfa kapalıyken ölçüm yapılmaz.',
       loadPending: 'Yük ölçülüyor…',
       loadError: 'Yük ölçülemedi',
-      loadFirstHint: 'Makinede geçici bir kernel açılıyor; ilk ölçüm birkaç saniye sürebilir.',
+      loadFirstHint: 'İlk ölçüm birkaç saniye sürebilir.',
       loadUpdating: 'güncelleniyor…',
-      loadOff: 'Canlı yük kapalı — açmak için üstteki “Canlı yük” anahtarını kullan.',
+      loadOff: 'Canlı yük kapalı — açmak için üstteki “Canlı yük” anahtarını kullanın.',
       loadStale: 'eski veri',
       retry: 'Tekrar dene',
       updating: 'Güncelleniyor…',
@@ -587,6 +614,19 @@ export const translations: Record<Language, Translations> = {
       colPeak: 'Tepe hız',
       colMachines: 'Maks. makine',
       perHour: '/sa',
+      notSampled: 'Ölçülmüyor',
+      externalNotebook: 'Harici notebook',
+    },
+    tray: {
+      title: 'Açık Makineler ve Kaynaklar',
+      refresh: 'Yenile',
+      openApp: 'Uygulamayı Aç',
+      balance: 'Kredi Bakiyesi',
+      burnRate: 'Harcama Hızı',
+      idle: 'Boşta',
+      loading: 'Makineler yükleniyor…',
+      emptyTitle: 'Açık makine yok',
+      emptyBody: 'Bir servis veya Colab oturumu başlattığınızda kaynak kullanımı burada canlı görünür.',
     },
     topbar: {
       cuBalance: 'CU',
@@ -610,7 +650,7 @@ export const translations: Record<Language, Translations> = {
       cancel: 'İptal',
       tutorialTooltip: 'Rehber',
       refreshUsage: 'CU bilgisini yenile',
-      mockMode: 'Tarayıcı önizleme (Mock)',
+      mockMode: 'Tarayıcı önizlemesi (örnek veri)',
       tourMenuTitle: 'Rehber Bölümleri',
       tourResetAll: 'Tüm Rehberi Sıfırla',
       dailyShort: 'Günlük',
@@ -771,6 +811,8 @@ export const translations: Record<Language, Translations> = {
       temperature: 'Sıcaklık',
       maxTokens: 'Maks. Token',
       thinkingLabel: 'Düşünme Süreci',
+      stopped: 'Yanıt durduruldu.',
+      imageAttached: 'Görsel',
       loadOlder: 'Daha eski mesajları yükle ({count})',
     },
     router: {
@@ -801,7 +843,7 @@ export const translations: Record<Language, Translations> = {
       emptyAudit: 'Henüz MCP çağrısı kaydedilmedi.',
       argumentsLabel: 'Argümanlar',
       resultLabel: 'Sonuç',
-      replayLabel: 'Tekrar Tarifi (Replay Recipe)',
+      replayLabel: 'Yeniden Çalıştırma Tarifi',
       status: {
         pending_approval: 'Onay Bekliyor',
         running: 'Çalışıyor',
@@ -837,6 +879,8 @@ export const translations: Record<Language, Translations> = {
       refLimitError: 'En fazla {max} referans görsel eklenebilir.',
       refSizeError: 'Her dosya en fazla {mb} MB olabilir.',
       refTypeError: 'Yalnızca PNG, JPG veya WebP görseller desteklenir.',
+      invalidImageResponse: 'Sunucu görsel yerine geçersiz bir yanıt döndürdü. Tekrar deneyin.',
+      fileReadError: '{name} dosyası okunamadı.',
     },
     tts: {
       title: 'Türkçe TTS',
@@ -871,18 +915,18 @@ export const translations: Record<Language, Translations> = {
       minutesUnit: 'dk',
       autoWakeTitle: 'API isteğinde otomatik uyandır',
       closeToTrayTitle: 'Kapatınca sistem tepsisinde çalış',
-      notificationsSectionTitle: 'Bildirimler & GPU Retry',
+      notificationsSectionTitle: 'Bildirimler ve GPU Yeniden Deneme',
       notificationsTitle: 'Masaüstü sistem bildirimleri',
       notificationSoundTitle: 'Bildirim sesi',
       testNotification: 'Test Et',
       retryRoundsLabel: 'GPU Tekrar Deneme Turu',
-      retryCooldownLabel: 'Turlar Arası Cooldown',
+      retryCooldownLabel: 'Turlar Arası Bekleme',
       secondsUnit: 'sn',
       driveAccountLabel: 'Drive Hesabı',
-      driveStorageLabel: 'Kullanılan Hafıza',
-      drivePersistentSetup: 'Kalıcı Yetki Kur (rclone)',
-      drivePersistentReady: 'Kalıcı (0 onay)',
-      drivePersistentClear: 'Kalıcı Yetkiyi Sil',
+      driveStorageLabel: 'Kullanılan Depolama',
+      drivePersistentSetup: 'Kalıcı Yetkilendirmeyi Kur (rclone)',
+      drivePersistentReady: 'Kalıcı (onay gerekmez)',
+      drivePersistentClear: 'Kalıcı Yetkilendirmeyi Sil',
       apiSection: 'Yerel API Yönlendirici',
       routerEndpointsLabel: 'Yönlendirici Adresleri',
       apiPort: 'API Portu',
@@ -908,9 +952,9 @@ export const translations: Record<Language, Translations> = {
         mounted: 'Bağlı',
         error: 'Hata',
       },
-      driveConnect: 'Drive Bağla (Auth)',
-      driveRetry: 'Drive Tekrar Bağla (Auth)',
-      driveVerify: 'Drive Kontrol Et (Connect)',
+      driveConnect: 'Drive Bağla',
+      driveRetry: 'Drive Bağlantısını Yeniden Dene',
+      driveVerify: 'Drive Bağlantısını Yenile',
       driveAuthPrompt:
         'Aşağıdaki bağlantıyı tarayıcıda açıp Google Drive yetkisini verin, ardından onaylayın:',
       driveConfirmAuth: 'Drive Yetkisini Onayla',
@@ -922,6 +966,7 @@ export const translations: Record<Language, Translations> = {
       customModelsSection: 'Özel Hugging Face Modelleri',
       serviceLabel: 'Servis',
       modelNameLabel: 'Ad',
+      modelNamePlaceholder: 'Örn: Modelim',
       hfRepoLabel: 'HF Repo ID',
       gpuLabel: 'GPU',
       addModel: 'Ekle',
@@ -1035,7 +1080,7 @@ export const translations: Record<Language, Translations> = {
         tts_tr: 'Seslendir',
       },
       fastModeLabel: 'Hızlı Mod (L4/T4)',
-      fastModeHint: 'A100 kota/yoğunlukta otomatik olarak L4/T4 uyumlu modele geçer',
+      fastModeHint: 'A100 kullanılamazsa otomatik olarak L4/T4 uyumlu modele geçer',
       driveReadyPill: 'Drive Hazır',
       driveSetupPill: 'Kalıcı Drive Bağla',
       driveConfiguringPill: 'Bağlanıyor...',
@@ -1050,6 +1095,7 @@ export const translations: Record<Language, Translations> = {
       cliAccountImported: 'CLI hesabı içe aktarıldı: {email}',
       customModelAdded: 'Özel model eklendi.',
       customModelRemoved: 'Özel model silindi.',
+      syncFailed: 'Uygulama durumu yenilenemedi.',
     },
     errors: {
       authExpired: 'Oturum süresi doldu. Ayarlardan Google hesabınızı yeniden bağlayın.',
@@ -1059,6 +1105,14 @@ export const translations: Record<Language, Translations> = {
       serviceSleeping: 'Servis uyku modunda. İstek göndermeden önce başlatın.',
       timeout: 'İstek zaman aşımına uğradı. Bağlantıyı ve Colab durumunu kontrol edip tekrar deneyin.',
       connectionRefused: 'Yerel API sunucusuna bağlanılamadı. Sunucunun çalıştığından emin olun.',
+      accountNotFound: 'Hesap bulunamadı. Hesap listesini yenileyip tekrar deneyin.',
+      alreadyStopped: 'Makine zaten durdurulmuş.',
+      stopFailed: 'Makine durdurulamadı. Ayrıntılar için Günlükler sekmesine bakın.',
+      invalidPort: 'Port 1 ile 65535 arasında olmalıdır.',
+      workerError: 'Servis hata döndürdü. Ayrıntılar için Günlükler sekmesine bakın.',
+      streamError: 'Model sunucusu hata döndürdü. Tekrar deneyin.',
+      rateLimited: 'Çok fazla istek gönderildi. Biraz bekleyip tekrar deneyin.',
+      httpServer: 'Servis hata döndürdü (HTTP {status}). Ayrıntılar için Günlükler sekmesine bakın.',
       generic: 'İşlem tamamlanamadı. Ayrıntılar için Günlükler sekmesini kontrol edin.',
     },
   },
@@ -1083,7 +1137,7 @@ export const translations: Record<Language, Translations> = {
       lastUpdated: 'Last updated',
       empty: 'No machines are running right now.',
       listError: 'Could not list machines',
-      origin: { dashboard: 'Dashboard', cli: 'CLI', external: 'External' },
+      origin: { dashboard: 'This app', cli: 'CLI', external: 'External' },
       originHint: {
         dashboard: 'Service machine started by this app',
         cli: 'Opened on this computer with the colab CLI under another name',
@@ -1100,10 +1154,10 @@ export const translations: Record<Language, Translations> = {
       confirmYes: 'Yes, stop it',
       cancel: 'Cancel',
       liveLoad: 'Live load',
-      liveLoadHint: 'Reads GPU, VRAM, RAM, and disk usage directly via the Colab runtime proxy HTTP API (/api/colab/resources) without opening any Jupyter kernel. Does not touch running notebooks or workloads; paused when this page is closed.',
+      liveLoadHint: 'Reads GPU, VRAM, RAM, and disk usage without touching running notebooks or workloads. Paused while this page is closed.',
       loadPending: 'Sampling load…',
       loadError: 'Could not sample load',
-      loadFirstHint: 'Opening a temporary kernel on the machine; the first sample can take a few seconds.',
+      loadFirstHint: 'The first reading can take a few seconds.',
       loadUpdating: 'updating…',
       loadOff: 'Live load is off — use the “Live load” switch above to turn it on.',
       loadStale: 'stale',
@@ -1140,6 +1194,19 @@ export const translations: Record<Language, Translations> = {
       colPeak: 'Peak rate',
       colMachines: 'Max machines',
       perHour: '/h',
+      notSampled: 'Not sampled',
+      externalNotebook: 'External notebook',
+    },
+    tray: {
+      title: 'Active Machines & Resources',
+      refresh: 'Refresh',
+      openApp: 'Open App',
+      balance: 'CU Balance',
+      burnRate: 'Burn Rate',
+      idle: 'Idle',
+      loading: 'Loading machines…',
+      emptyTitle: 'No active machines',
+      emptyBody: 'Start a service or Colab session to monitor live resource usage here.',
     },
     topbar: {
       cuBalance: 'CU',
@@ -1163,13 +1230,13 @@ export const translations: Record<Language, Translations> = {
       cancel: 'Cancel',
       tutorialTooltip: 'Tour',
       refreshUsage: 'Refresh CU usage',
-      mockMode: 'Browser preview (Mock)',
+      mockMode: 'Browser preview (sample data)',
       tourMenuTitle: 'Tour Sections',
       tourResetAll: 'Reset All Tours',
       dailyShort: 'Daily',
       sessionShort: 'Session',
       lastRefreshed: 'Refreshed',
-      guardrailTriggered: 'Guardrail Triggered',
+      guardrailTriggered: 'CU Limit Reached',
       noAccount: 'No account',
       switchAccount: 'Switch account',
       switchVmWarning: 'Stop active VMs before switching accounts.',
@@ -1177,7 +1244,7 @@ export const translations: Record<Language, Translations> = {
       addAccount: '+ Add Account',
       refreshAccountsUsage: 'Refresh Usage',
       stopAndSwitch: 'Stop services & switch',
-      reauthNeeded: 'Re-auth',
+      reauthNeeded: 'Sign in again',
     },
     status: {
       sleeping: 'Sleeping',
@@ -1210,7 +1277,7 @@ export const translations: Record<Language, Translations> = {
       model: 'Model',
       gpu: 'GPU',
       highRam: 'High-RAM',
-      retryGpus: 'Retry GPUs',
+      retryGpus: 'Fallback GPUs',
       retryAuto: 'Auto',
       idleRemaining: 'Stops in',
       idleSleeping: 'Idle timeout',
@@ -1224,7 +1291,7 @@ export const translations: Record<Language, Translations> = {
         disabled: 'Drive: Disabled',
         configured: 'Drive: Ready',
         mounting: 'Drive: Mounting',
-        auth_required: 'Drive: Auth Req',
+        auth_required: 'Drive: Auth Needed',
         mounted: 'Drive: Mounted',
         error: 'Drive: Error',
         off: 'Drive: Off',
@@ -1324,6 +1391,8 @@ export const translations: Record<Language, Translations> = {
       temperature: 'Temperature',
       maxTokens: 'Max Tokens',
       thinkingLabel: 'Thinking Process',
+      stopped: 'Response stopped.',
+      imageAttached: 'Image',
       loadOlder: 'Load older messages ({count})',
     },
     router: {
@@ -1390,6 +1459,8 @@ export const translations: Record<Language, Translations> = {
       refLimitError: 'Maximum {max} reference images allowed.',
       refSizeError: 'Each file must be under {mb} MB.',
       refTypeError: 'Only PNG, JPG, or WebP images are supported.',
+      invalidImageResponse: 'The server returned an invalid image response. Try again.',
+      fileReadError: 'Could not read {name}.',
     },
     tts: {
       title: 'Turkish TTS',
@@ -1429,19 +1500,19 @@ export const translations: Record<Language, Translations> = {
       notificationSoundTitle: 'Notification sound',
       testNotification: 'Test',
       retryRoundsLabel: 'GPU Retry Rounds',
-      retryCooldownLabel: 'Round Cooldown',
+      retryCooldownLabel: 'Wait Between Rounds',
       secondsUnit: 'sec',
       driveAccountLabel: 'Drive Account',
       driveStorageLabel: 'Storage Used',
-      drivePersistentSetup: 'Set up Permanent Auth (rclone)',
-      drivePersistentReady: 'Permanent (0 prompts)',
-      drivePersistentClear: 'Clear Permanent Auth',
+      drivePersistentSetup: 'Set up permanent authorization (rclone)',
+      drivePersistentReady: 'Permanent (no prompts)',
+      drivePersistentClear: 'Remove permanent authorization',
       apiSection: 'Local API Router',
       routerEndpointsLabel: 'Router URLs',
       apiPort: 'API Port',
       mcpPort: 'MCP Port',
       apiKey: 'Local API Key',
-      apiKeyPlaceholder: 'Leave empty for open localhost access',
+      apiKeyPlaceholder: 'Leave empty to allow open access on localhost',
       generateKey: 'Generate',
       copyKey: 'Copy',
       clearKey: 'Clear',
@@ -1462,7 +1533,7 @@ export const translations: Record<Language, Translations> = {
         error: 'Error',
       },
       driveConnect: 'Connect Drive (rclone)',
-      driveRetry: 'Retry Drive (Connect)',
+      driveRetry: 'Retry Drive connection',
       driveVerify: 'Reconnect Drive',
       driveAuthPrompt:
         'Open the authorization link below in your browser, grant Google Drive access, then confirm:',
@@ -1475,6 +1546,7 @@ export const translations: Record<Language, Translations> = {
       customModelsSection: 'Custom Hugging Face Models',
       serviceLabel: 'Service',
       modelNameLabel: 'Name',
+      modelNamePlaceholder: 'e.g. My Model',
       hfRepoLabel: 'HF Repo ID',
       gpuLabel: 'GPU',
       addModel: 'Add',
@@ -1526,7 +1598,7 @@ export const translations: Record<Language, Translations> = {
       confirmAuth: 'Confirm Drive Authorized',
       confirming: 'Confirming...',
       noVmHint: 'No active Colab VM is running. Drive mounts automatically on next service start.',
-      saveFirstHint: 'Save Settings or click Connect Drive to enable and arm Drive cache.',
+      saveFirstHint: 'Save settings or click Connect Drive to turn on the Drive cache.',
     },
     onboarding: {
       title: 'Initial setup',
@@ -1588,7 +1660,7 @@ export const translations: Record<Language, Translations> = {
         tts_tr: 'Speak',
       },
       fastModeLabel: 'Fast Mode (L4/T4)',
-      fastModeHint: 'Automatically falls back to an L4/T4-ready model on A100 503',
+      fastModeHint: 'Switches to an L4/T4-ready model when A100 is unavailable',
       driveReadyPill: 'Drive Ready',
       driveSetupPill: 'Connect Permanent Drive',
       driveConfiguringPill: 'Connecting...',
@@ -1603,6 +1675,7 @@ export const translations: Record<Language, Translations> = {
       cliAccountImported: 'Imported CLI account: {email}',
       customModelAdded: 'Custom model added.',
       customModelRemoved: 'Custom model removed.',
+      syncFailed: 'Could not refresh app state.',
     },
     errors: {
       authExpired: 'Authentication expired. Reconnect your Google account in Settings.',
@@ -1612,6 +1685,14 @@ export const translations: Record<Language, Translations> = {
       serviceSleeping: 'Service is sleeping. Start it before sending requests.',
       timeout: 'Request timed out. Check your connection and Colab status, then retry.',
       connectionRefused: 'Could not connect to the local API server. Make sure it is running.',
+      accountNotFound: 'Account not found. Refresh the account list and try again.',
+      alreadyStopped: 'This machine is already stopped.',
+      stopFailed: 'Could not stop the machine. Check Logs for details.',
+      invalidPort: 'Port must be between 1 and 65535.',
+      workerError: 'The service returned an error. Check Logs for details.',
+      streamError: 'The model server returned an error. Try again.',
+      rateLimited: 'Too many requests. Wait a moment and try again.',
+      httpServer: 'The service returned an error (HTTP {status}). Check Logs for details.',
       generic: 'Action could not be completed. Check Logs for details.',
     },
   },

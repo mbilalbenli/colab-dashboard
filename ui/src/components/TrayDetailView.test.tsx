@@ -30,6 +30,19 @@ describe('TrayDetailView', () => {
   });
 });
 
+describe('TrayDetailView copy', () => {
+  beforeEach(() => resetMockMachines());
+
+  it('takes its header and balance labels from the translation tables', async () => {
+    render(<TrayDetailView />);
+    const tr = translations.tr.tray;
+    expect(await screen.findByText(tr.title)).toBeInTheDocument();
+    expect(screen.getByText(tr.balance)).toBeInTheDocument();
+    expect(screen.getByText(tr.burnRate)).toBeInTheDocument();
+    expect(screen.getByText(tr.openApp)).toBeInTheDocument();
+  });
+});
+
 describe('TrayDetailView stop actions', () => {
   beforeEach(() => resetMockMachines());
   afterEach(() => vi.restoreAllMocks());
@@ -65,7 +78,7 @@ describe('TrayDetailView stop actions', () => {
     await act(async () => {
       pending.get(firstId)!.reject(new Error('Unassign failed: runtime busy'));
     });
-    expect(await screen.findByRole('alert')).toHaveTextContent('Unassign failed: runtime busy');
+    expect(await screen.findByRole('alert')).toHaveTextContent(translations.tr.errors.stopFailed);
     expect(second).toBeDisabled();
     await act(async () => {
       pending.get(secondId)!.resolve();

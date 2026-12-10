@@ -28,6 +28,7 @@ import {
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { WakeStatusCard } from './WakeStatusCard';
 import { formatClockTime } from '../lib/datetime';
+import { formatUserError } from '../i18n/errorMessages';
 
 interface FluxPlaygroundProps {
   apiBaseUrl: string;
@@ -64,11 +65,11 @@ interface ReferenceImageItem {
   dataUrl: string;
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
+function readFileAsDataUrl(file: File, readErrorMessage: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+    reader.onerror = () => reject(new Error(readErrorMessage));
     reader.readAsDataURL(file);
   });
 }
@@ -155,7 +156,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
         continue;
       }
       try {
-        const dataUrl = await readFileAsDataUrl(file);
+        const dataUrl = await readFileAsDataUrl(file, t.flux.fileReadError.replace('{name}', file.name));
         accepted.push({
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           name: file.name,
@@ -163,7 +164,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
           dataUrl,
         });
       } catch (e) {
-        setRefError(e instanceof Error ? e.message : String(e));
+        setRefError(formatUserError(e, t));
       }
     }
     if (accepted.length > 0) {
@@ -249,7 +250,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
         } else if (item?.url) {
           dataUrl = item.url;
         } else {
-          throw new Error('Invalid image response payload');
+          throw new Error(t.flux.invalidImageResponse);
         }
       }
 
@@ -282,7 +283,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
 
       setGallery((prev) => [saved, ...prev.filter((i) => i.id !== saved.id)]);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(formatUserError(e, t));
     } finally {
       setGenerating(false);
     }
@@ -326,7 +327,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
       }
       if (previewItem?.id === id) setPreviewItem(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(formatUserError(e, t));
     }
   };
 
@@ -336,7 +337,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
       setGallery([]);
       setPreviewItem(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(formatUserError(e, t));
     }
   };
 

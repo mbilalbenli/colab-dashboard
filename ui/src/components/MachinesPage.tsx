@@ -36,7 +36,6 @@ const LIST_INTERVAL_MS = 30_000;
 // Each probe is one HTTP read of the runtime's resource endpoint; no kernel is created.
 const LOAD_INTERVAL_MS = 60_000;
 // All machines with an endpoint are sampled read-only via `/api/colab/resources` (no kernel created).
-const NOT_SAMPLED: Record<LanguageCode, string> = { tr: 'Ölçülmüyor', en: 'Not sampled' };
 
 const isSampled = (m: MachineInfo) => Boolean(m.endpoint);
 
@@ -380,7 +379,7 @@ const MachineCard: React.FC<{
           </div>
         </>
       ) : !sampled ? (
-        <div className="machine-load-note">{NOT_SAMPLED[language]}</div>
+        <div className="machine-load-note">{tm.notSampled}</div>
       ) : !liveLoad ? (
         <div className="machine-load-note">{tm.loadOff}</div>
       ) : load?.error && !probing ? (

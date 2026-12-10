@@ -32,6 +32,7 @@ import {
 } from '../lib/gpu';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { computeBootPercent, getBootStageLabel } from './WakeStatusCard';
+import { formatUserError } from '../i18n/errorMessages';
 
 interface ServiceCardProps {
   serviceId: ServiceId;
@@ -468,7 +469,7 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
                     try {
                       await onConfirmDriveAuth();
                     } catch (err) {
-                      setDriveConfirmError(err instanceof Error ? err.message : String(err));
+                      setDriveConfirmError(formatUserError(err, t));
                     } finally {
                       setDriveConfirming(false);
                     }

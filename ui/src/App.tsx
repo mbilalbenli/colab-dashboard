@@ -257,6 +257,11 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const language: LanguageCode = state?.config.language ?? 'tr';
+  const t = translations[language];
+  const tRef = useRef(t);
+  tRef.current = t;
+
   const syncState = useCallback(async () => {
     const startEpoch = mutationEpochRef.current;
     try {
@@ -288,7 +293,7 @@ export const App: React.FC = () => {
       }
     } catch (e) {
       if (startEpoch === mutationEpochRef.current) {
-        showToast(`Sync error: ${String(e)}`);
+        showToast(`${tRef.current.toasts.syncFailed} ${formatUserError(e, tRef.current)}`);
       }
     }
   }, [showToast, syncSetup]);
@@ -462,8 +467,6 @@ export const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [view, stateLoaded, completedToursKey]);
 
-  const language: LanguageCode = state?.config.language ?? 'tr';
-  const t = translations[language];
   const completedSections = state?.config.completed_tour_sections ?? [];
 
   const modelsByService = useMemo(() => {
@@ -547,7 +550,7 @@ export const App: React.FC = () => {
       }
       showToast(translations[saved.language].settings.saved);
     } catch (err) {
-      showToast(String(err));
+      showToast(formatUserError(err, t));
       throw err;
     }
   };
@@ -604,7 +607,7 @@ export const App: React.FC = () => {
       setState(normalizeDashboardState(next));
       void syncLogs();
     } catch (e) {
-      showToast(String(e));
+      showToast(formatUserError(e, t));
     } finally {
       setBusyService((b) => ({ ...b, [serviceId]: false }));
     }
@@ -619,7 +622,7 @@ export const App: React.FC = () => {
       setState(normalizeDashboardState(next));
       void syncLogs();
     } catch (e) {
-      showToast(String(e));
+      showToast(formatUserError(e, t));
     } finally {
       setBusyService((b) => ({ ...b, [serviceId]: false }));
     }
@@ -668,7 +671,7 @@ export const App: React.FC = () => {
         };
       });
     } catch (e) {
-      showToast(String(e));
+      showToast(formatUserError(e, t));
     } finally {
       setUsageLoading(false);
     }
@@ -696,7 +699,7 @@ export const App: React.FC = () => {
       );
       return drive;
     } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e));
+      showToast(formatUserError(e, t));
       throw e;
     }
   };
@@ -770,7 +773,7 @@ export const App: React.FC = () => {
       );
       return drive;
     } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e));
+      showToast(formatUserError(e, t));
       throw e;
     }
   };

@@ -50,7 +50,7 @@ describe('ServiceCard Drive indicator', () => {
   it.each<[DriveStatus, string]>([
     ['mounted', 'Drive: Mounted'],
     ['configured', 'Drive: Ready'],
-    ['auth_required', 'Drive: Auth Req'],
+    ['auth_required', 'Drive: Auth Needed'],
     ['mounting', 'Drive: Mounting'],
     ['error', 'Drive: Error'],
     ['disabled', 'Drive: Disabled'],

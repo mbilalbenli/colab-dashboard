@@ -3,6 +3,7 @@ import { Check, Copy, ExternalLink, HardDrive } from 'lucide-react';
 import { openExternalUrl } from '../api/tauri';
 import type { DriveConnectionState } from '../types/api';
 import type { Translations } from '../i18n/translations';
+import { formatUserError } from '../i18n/errorMessages';
 
 interface DriveAuthBannerProps {
   driveState: DriveConnectionState;
@@ -40,7 +41,7 @@ export const DriveAuthBanner: React.FC<DriveAuthBannerProps> = ({
     try {
       await onConfirmDriveAuth();
     } catch (err) {
-      setConfirmError(err instanceof Error ? err.message : String(err));
+      setConfirmError(formatUserError(err, t));
     } finally {
       setConfirming(false);
     }

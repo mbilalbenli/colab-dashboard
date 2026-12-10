@@ -83,7 +83,7 @@ export const ModelsSection: React.FC<ModelsSectionProps> = ({
             aria-label={t.settings.modelNameLabel}
             value={cmName}
             onChange={(e) => setCmName(e.target.value)}
-            placeholder="My Model"
+            placeholder={t.settings.modelNamePlaceholder}
             required
           />
         </div>

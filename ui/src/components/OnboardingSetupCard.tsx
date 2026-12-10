@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, HardDrive, RefreshCw, Terminal, Users, X } from 'lucide-react';
 import type { ColabSetupStatus } from '../types/api';
 import type { Translations } from '../i18n/translations';
+import { formatUserError } from '../i18n/errorMessages';
 
 interface OnboardingSetupCardProps {
   setupStatus: ColabSetupStatus | null;
@@ -46,7 +47,7 @@ export const OnboardingSetupCard: React.FC<OnboardingSetupCardProps> = ({
     try {
       await onEnableDriveCache(trimmed);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(formatUserError(err, t));
     } finally {
       setEnabling(false);
     }

@@ -201,7 +201,7 @@ export const TrayDetailView: React.FC = () => {
       const gpu = m.load?.gpus?.[0];
       const title = m.service
         ? t.services[m.service].title
-        : m.name?.trim() || (lang === 'tr' ? 'Harici Notebook' : 'External Notebook');
+        : m.name?.trim() || t.machines.externalNotebook;
       const hardware =
         gpu?.name ||
         m.hardware ||
@@ -322,9 +322,7 @@ export const TrayDetailView: React.FC = () => {
   const burnText =
     usage?.usage_rate_per_hour != null && usage.usage_rate_per_hour > 0
       ? `-${usage.usage_rate_per_hour.toFixed(1)} CU/h`
-      : lang === 'tr'
-        ? 'Boşta'
-        : 'Idle';
+      : t.tray.idle;
 
   return (
     <div className="tray-detail-shell" data-testid="tray-detail-view">
@@ -339,7 +337,7 @@ export const TrayDetailView: React.FC = () => {
           />
           <div>
             <div className="tray-detail-title">
-              {lang === 'tr' ? 'Açık Makineler & Kaynaklar' : 'Active Machines & Resources'}
+              {t.tray.title}
             </div>
             {activeAccount?.email && (
               <div className="tray-detail-sub">{activeAccount.email}</div>
@@ -359,7 +357,7 @@ export const TrayDetailView: React.FC = () => {
             className="btn btn-sm btn-ghost"
             onClick={() => void loadAll(true)}
             disabled={refreshing}
-            title={lang === 'tr' ? 'Yenile' : 'Refresh'}
+            title={t.tray.refresh}
           >
             <RefreshCw size={13} className={refreshing ? 'spin' : ''} />
           </button>
@@ -369,7 +367,7 @@ export const TrayDetailView: React.FC = () => {
             onClick={() => void openMainDashboard('machines')}
           >
             <ExternalLink size={12} />
-            {lang === 'tr' ? 'Paneli Aç' : 'Open App'}
+            {t.tray.openApp}
           </button>
         </div>
       </header>
@@ -378,14 +376,14 @@ export const TrayDetailView: React.FC = () => {
         <div className="tray-kpi">
           <span className="tray-kpi-label">
             <Zap size={12} />
-            {lang === 'tr' ? 'Kredi Bakiyesi' : 'CU Balance'}
+            {t.tray.balance}
           </span>
           <strong className="tray-kpi-val">{balanceText}</strong>
         </div>
         <div className="tray-kpi">
           <span className="tray-kpi-label">
             <Activity size={12} />
-            {lang === 'tr' ? 'Tüketim Hızı' : 'Burn Rate'}
+            {t.tray.burnRate}
           </span>
           <strong className="tray-kpi-val">{burnText}</strong>
         </div>
@@ -400,20 +398,14 @@ export const TrayDetailView: React.FC = () => {
         {loading ? (
           <div className="tray-detail-empty">
             <Loader2 size={18} className="spin" />
-            <span>{lang === 'tr' ? 'Makine durumu yükleniyor…' : 'Loading machines…'}</span>
+            <span>{t.tray.loading}</span>
           </div>
         ) : rows.length === 0 ? (
           <div className="tray-detail-empty">
             <Server size={22} />
             <div>
-              <strong>
-                {lang === 'tr' ? 'Açık makine yok' : 'No active machines'}
-              </strong>
-              <p>
-                {lang === 'tr'
-                  ? 'Bir servis veya Colab oturumu başlattığınızda kaynak kullanımı burada canlı görünür.'
-                  : 'Start a service or Colab session to monitor live resource usage here.'}
-              </p>
+              <strong>{t.tray.emptyTitle}</strong>
+              <p>{t.tray.emptyBody}</p>
             </div>
           </div>
         ) : (

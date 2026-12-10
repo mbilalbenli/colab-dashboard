@@ -473,7 +473,7 @@ describe('chatManager multi-turn persistence and error/abort handling', () => {
     const updated = chatManager.getSnapshot().threads.find((t) => t.id === thread.id)!;
     const assistant = updated.messages[updated.messages.length - 1];
     expect(assistant.error).toBe('OOM without newline');
-    expect(assistant.content).toBe('Error: OOM without newline');
+    expect(assistant.content).toBe('OOM without newline');
   });
 
   it('does not wipe Turn 2 streaming state when aborted Turn 1 settles asynchronously (Edge Bug C)', async () => {

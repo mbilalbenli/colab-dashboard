@@ -105,4 +105,25 @@ describe('translations parity & user error sanitization', () => {
       expect(formatUserError(new Error(msg), translations.en), msg).toBe(translations.en.errors.timeout);
     }
   });
+  it('maps backend-originated English errors to localized copy and hides raw HTTP bodies', () => {
+    const en = translations.en;
+    const tr = translations.tr;
+    expect(formatUserError('Unassign failed: runtime busy', tr)).toBe(tr.errors.stopFailed);
+    expect(formatUserError(new Error('The machine is no longer assigned (already stopped).'), en)).toBe(
+      en.errors.alreadyStopped
+    );
+    expect(formatUserError(new Error('Account `acc-1` not found.'), en)).toBe(en.errors.accountNotFound);
+    expect(formatUserError(new Error('Ports must be between 1 and 65535.'), tr)).toBe(tr.errors.invalidPort);
+    expect(formatUserError(new Error('flux worker returned error: Traceback at /home/u/x.py'), en)).toBe(
+      en.errors.workerError
+    );
+    expect(formatUserError(new Error('HTTP 502: <html>Bad gateway</html>'), en)).toBe(
+      en.errors.httpServer.replace('{status}', '502')
+    );
+    expect(formatUserError(new Error('HTTP 429: slow down'), tr)).toBe(tr.errors.rateLimited);
+    expect(formatUserError(new Error('HTTP 400: {"error":{"message":"size must be 1024x1024"}}'), en)).toBe(
+      'size must be 1024x1024'
+    );
+    expect(formatUserError(new Error('Error: Something odd happened'), en)).toBe('Something odd happened');
+  });
 });

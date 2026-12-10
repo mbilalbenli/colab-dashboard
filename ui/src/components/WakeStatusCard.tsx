@@ -3,6 +3,7 @@ import { Check, Copy, ExternalLink, Loader2, Play } from 'lucide-react';
 import { openExternalUrl } from '../api/tauri';
 import type { BootStage, DriveConnectionState, ServiceRuntimeState } from '../types/api';
 import type { Translations } from '../i18n/translations';
+import { formatUserError } from '../i18n/errorMessages';
 
 interface WakeStatusCardProps {
   runtime: ServiceRuntimeState;
@@ -167,7 +168,7 @@ export const WakeStatusCard: React.FC<WakeStatusCardProps> = ({
                   try {
                     await onConfirmDriveAuth();
                   } catch (err) {
-                    setConfirmError(err instanceof Error ? err.message : String(err));
+                    setConfirmError(formatUserError(err, t));
                   } finally {
                     setConfirming(false);
                   }

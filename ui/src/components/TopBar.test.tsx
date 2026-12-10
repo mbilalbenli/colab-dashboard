@@ -243,7 +243,7 @@ describe('TopBar', () => {
 
     await user.click(screen.getByText('accb@example.com'));
     expect(
-      await screen.findByText('Cannot switch accounts while services are active (qwen_vl).')
+      await screen.findByText(t.errors.activeVmsBlock)
     ).toBeInTheDocument();
   });
 

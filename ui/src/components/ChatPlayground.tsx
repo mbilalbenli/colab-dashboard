@@ -15,6 +15,7 @@ import {
 import type { ChatThread, DriveConnectionState, ModelEntry, ServiceRuntimeState } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { chatManager } from '../store/chatManager';
+import { formatUserError } from '../i18n/errorMessages';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { WakeStatusCard } from './WakeStatusCard';
 
@@ -196,6 +197,8 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
       apiKey,
       fallbackModelId: currentModelId,
       supportsVision: selectedModel?.supports_vision ?? true,
+      stoppedText: t.chat.stopped,
+      formatError: (err) => formatUserError(err, t),
     });
   };
 
@@ -527,7 +530,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
           {imageDataUrl && (
             <div className="attachment-preview">
               <img src={imageDataUrl} alt="preview" />
-              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Image</span>
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{t.chat.imageAttached}</span>
               <button
                 type="button"
                 className="btn btn-ghost btn-icon"

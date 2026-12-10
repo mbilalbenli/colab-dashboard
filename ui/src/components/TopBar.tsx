@@ -27,6 +27,7 @@ import type {
 import type { Translations } from '../i18n/translations';
 import { TOUR_SECTION_ORDER } from '../tour/tourSteps';
 import { formatClockTime } from '../lib/datetime';
+import { formatUserError } from '../i18n/errorMessages';
 
 const SERVICE_ORDER: ServiceId[] = ['qwen_vl', 'flux', 'tts_tr'];
 
@@ -255,7 +256,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       await onSwitchAccount(accountId);
       setAccountMenuOpen(false);
     } catch (err) {
-      setSwitchError(err instanceof Error ? err.message : String(err));
+      setSwitchError(formatUserError(err, t));
     } finally {
       setSwitchingId(null);
     }
@@ -270,7 +271,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       setPendingStopSwitchId(null);
       setAccountMenuOpen(false);
     } catch (err) {
-      setSwitchError(err instanceof Error ? err.message : String(err));
+      setSwitchError(formatUserError(err, t));
     } finally {
       setSwitchingId(null);
     }
@@ -282,7 +283,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     try {
       await onRefreshAllAccountsUsage();
     } catch (err) {
-      setSwitchError(err instanceof Error ? err.message : String(err));
+      setSwitchError(formatUserError(err, t));
     } finally {
       setRefreshingAccounts(false);
     }

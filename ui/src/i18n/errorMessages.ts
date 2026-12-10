@@ -7,6 +7,7 @@ function stripSensitiveDetails(raw: string): string {
     // Linux/macOS home dirs and Windows profiles (raw `C:\Users\x` or JSON-escaped `C:\\Users\\x`).
     .replace(/(?:\/(?:home|Users)\/[^\s:'"]+|\b[A-Z]:\\{1,2}Users\\{1,2}[^\s:'"]+)/gi, '<local-path>')
     .replace(/\s+/g, ' ')
+    .replace(/^(?:[A-Za-z]*Error|error):\s*/, '')
     .trim();
 }
 
@@ -39,6 +40,28 @@ export function formatUserError(err: unknown, t: Translations): string {
   if (lower.includes('service_sleeping') || (lower.includes('sleeping') && lower.includes('auto_wake'))) {
     return t.errors.serviceSleeping;
   }
+  if (/account\s+`?[^`\s]*`?\s+not found/.test(lower)) {
+    return t.errors.accountNotFound;
+  }
+  if (lower.includes('no longer assigned')) {
+    return t.errors.alreadyStopped;
+  }
+  if (
+    lower.includes('unassign failed') ||
+    lower.includes('unexpected unassign output') ||
+    lower.includes('refusing to unassign')
+  ) {
+    return t.errors.stopFailed;
+  }
+  if (lower.includes('ports must be between')) {
+    return t.errors.invalidPort;
+  }
+  if (/\bworker returned error\b/.test(lower)) {
+    return t.errors.workerError;
+  }
+  if (lower.includes('upstream streaming error')) {
+    return t.errors.streamError;
+  }
   if (lower.includes('econnrefused') || lower.includes('connection refused') || lower.includes('failed to fetch')) {
     return t.errors.connectionRefused;
   }
@@ -46,9 +69,41 @@ export function formatUserError(err: unknown, t: Translations): string {
     return t.errors.timeout;
   }
 
+  const http = /^HTTP (\d{3})\b:?\s*([\s\S]*)$/i.exec(trimmed);
+  if (http) {
+    const status = Number(http[1]);
+    if (status === 429) return t.errors.rateLimited;
+    if (status >= 500) return t.errors.httpServer.replace('{status}', String(status));
+    const detail = extractJsonErrorMessage(http[2]);
+    if (detail) return truncate(stripSensitiveDetails(detail));
+  }
+
   const sanitized = stripSensitiveDetails(trimmed);
   if (!sanitized || lower.includes('stack backtrace') || lower.includes('traceback (most recent call last)')) {
     return t.errors.generic;
   }
-  return sanitized.length > 180 ? `${sanitized.slice(0, 177)}...` : sanitized;
+  return truncate(sanitized);
+}
+
+function truncate(text: string): string {
+  return text.length > 180 ? `${text.slice(0, 177)}...` : text;
+}
+
+/** Pulls a human-readable message out of `{"error":{"message":..}}`, `{"error":".."}` or `{"detail":".."}` bodies. */
+function extractJsonErrorMessage(body: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const obj = parsed as Record<string, unknown>;
+    const err = obj.error;
+    if (typeof err === 'string' && err.trim()) return err.trim();
+    if (err && typeof err === 'object') {
+      const msg = (err as Record<string, unknown>).message;
+      if (typeof msg === 'string' && msg.trim()) return msg.trim();
+    }
+    if (typeof obj.detail === 'string' && obj.detail.trim()) return obj.detail.trim();
+  } catch {
+    // Not JSON; fall back to the sanitized raw text.
+  }
+  return null;
 }
