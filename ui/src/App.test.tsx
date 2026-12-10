@@ -33,6 +33,9 @@ vi.mock('@tauri-apps/api/event', () => ({
 
 import { App } from './App';
 import { TUTORIAL_SHA } from './tour/tutorialSha';
+import { translations } from './i18n/translations';
+
+const translationsEn = translations.en;
 
 function buildDashboard(overrides: Partial<DashboardState> = {}): DashboardState {
   const usageA: UsageSnapshot = {
@@ -1370,5 +1373,65 @@ describe('App Tauri IPC & Live Events Integration', () => {
     await waitFor(() => {
       expect(invokeMock.mock.calls.filter((c) => c[0] === 'check_colab_setup')).toHaveLength(1);
     });
+  });
+  it('applies rapid service config edits cumulatively and in order while save_config is in flight', async () => {
+    const baseImpl = invokeMock.getMockImplementation()!;
+    const pendingSaves: Array<{ cfg: AppConfig; resolve: (c: AppConfig) => void }> = [];
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'save_config') {
+        const cfg = structuredClone(args?.config as AppConfig);
+        return new Promise<AppConfig>((resolve) => {
+          pendingSaves.push({
+            cfg,
+            resolve: (c) => {
+              currentDashboard.config = structuredClone(c);
+              resolve(structuredClone(c));
+            },
+          });
+        });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    const card = await screen.findByTestId('service-card-qwen_vl');
+    const retryBox = within(card).getByTestId('service-retry-gpus-qwen_vl');
+
+    await user.click(within(retryBox).getByRole('button', { name: 'L4' }));
+    await user.click(within(retryBox).getByRole('button', { name: 'A100' }));
+
+    // Settle saves one by one, echoing what was sent.
+    for (let i = 0; i < 10 && (pendingSaves.length > 0); i++) {
+      const next = pendingSaves.shift()!;
+      await act(async () => {
+        next.resolve(next.cfg);
+      });
+    }
+
+    const saveCalls = invokeMock.mock.calls.filter((c) => c[0] === 'save_config');
+    const lastSent = (saveCalls[saveCalls.length - 1][1] as { config: AppConfig }).config;
+    expect(lastSent.services.qwen_vl.retry_gpus).toEqual(['L4', 'A100']);
+    expect(currentDashboard.config.services.qwen_vl.retry_gpus).toEqual(['L4', 'A100']);
+    await waitFor(() => expect(retryBox).toHaveTextContent('L4, A100'));
+  });
+
+  it('surfaces a toast and rolls back when a service config save fails', async () => {
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'save_config') throw new Error('config write failed: disk full');
+      return baseImpl(cmd, args);
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    const card = await screen.findByTestId('service-card-qwen_vl');
+    const retryBox = within(card).getByTestId('service-retry-gpus-qwen_vl');
+    await user.click(within(retryBox).getByRole('button', { name: 'L4' }));
+
+    expect(await screen.findByText(/config write failed: disk full/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(retryBox).toHaveTextContent(translationsEn.services.retryAuto)
+    );
   });
 });

@@ -219,6 +219,11 @@ export const App: React.FC = () => {
   const promptedSectionsRef = useRef<Set<TourSectionId>>(new Set());
   const mutationEpochRef = useRef(0);
   const oauthAttemptEpochRef = useRef(0);
+  // Service-card config edits are applied optimistically and saved serially; while any is in
+  // flight, `desiredConfigRef` holds the cumulative config so rapid edits never drop each other.
+  const desiredConfigRef = useRef<AppConfig | null>(null);
+  const configSaveChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const configSavesInFlightRef = useRef(0);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -246,6 +251,8 @@ export const App: React.FC = () => {
     try {
       const next = await getDashboardState();
       if (startEpoch !== mutationEpochRef.current) return;
+      // A poll that starts and finishes during a pending config save would revert the edit.
+      if (configSavesInFlightRef.current > 0 && shaSyncedRef.current) return;
       if (!shaSyncedRef.current) {
         shaSyncedRef.current = true;
         try {
@@ -536,20 +543,42 @@ export const App: React.FC = () => {
     patch: Partial<ServiceConfig>
   ) => {
     if (!state) return;
-    mutationEpochRef.current += 1;
+    const base = desiredConfigRef.current ?? state.config;
     const nextConfig: AppConfig = {
-      ...state.config,
+      ...base,
       services: {
-        ...state.config.services,
+        ...base.services,
         [serviceId]: {
-          ...state.config.services[serviceId],
+          ...base.services[serviceId],
           ...patch,
         },
       },
     };
-    const saved = await saveConfig(nextConfig);
+    desiredConfigRef.current = nextConfig;
+    configSavesInFlightRef.current += 1;
     mutationEpochRef.current += 1;
-    setState((prev) => (prev ? { ...prev, config: saved } : prev));
+    setState((prev) => (prev ? { ...prev, config: nextConfig } : prev));
+
+    const run = configSaveChainRef.current.then(() => saveConfig(nextConfig));
+    configSaveChainRef.current = run.catch(() => undefined);
+    let failed = false;
+    try {
+      const saved = await run;
+      mutationEpochRef.current += 1;
+      if (configSavesInFlightRef.current === 1) {
+        setState((prev) => (prev ? { ...prev, config: saved } : prev));
+      }
+    } catch (e) {
+      failed = true;
+      showToast(formatUserError(e, t));
+    } finally {
+      configSavesInFlightRef.current -= 1;
+      if (configSavesInFlightRef.current === 0) {
+        desiredConfigRef.current = null;
+        // Roll the optimistic edit back to whatever the backend actually holds.
+        if (failed) void syncState();
+      }
+    }
   };
 
   const handleStartService = async (serviceId: ServiceId) => {
