@@ -325,6 +325,17 @@ describe('App Tauri IPC & Live Events Integration', () => {
     delete window.__TAURI_INTERNALS__;
   });
 
+  it('remembers the loaded settings language for the next boot screen', async () => {
+    window.localStorage.removeItem('colab-dashboard.language');
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('topbar-account-switcher')).toBeInTheDocument();
+    });
+    expect(window.localStorage.getItem('colab-dashboard.language')).toBe(
+      currentDashboard.config.language
+    );
+  });
+
   it('updates CU balance & guardrail automatically on usage-updated event and handles manual refresh', async () => {
     const user = userEvent.setup();
     render(<App />);

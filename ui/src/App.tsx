@@ -1,3 +1,4 @@
+import { cacheLanguage, initialLanguage } from './lib/language';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -278,7 +279,10 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const language: LanguageCode = state?.config.language ?? 'tr';
+  // Before settings load there is no config yet; fall back to the cached/browser language so the
+  // boot screen isn't always Turkish.
+  const [bootLanguage] = useState<LanguageCode>(() => initialLanguage());
+  const language: LanguageCode = state?.config.language ?? bootLanguage;
   const t = translations[language];
   const tRef = useRef(t);
   tRef.current = t;
@@ -288,6 +292,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.lang = language;
   }, [language]);
+
+  const loadedLanguage = state?.config.language;
+  useEffect(() => {
+    if (loadedLanguage) cacheLanguage(loadedLanguage);
+  }, [loadedLanguage]);
 
   const syncState = useCallback(async () => {
     const startEpoch = mutationEpochRef.current;
