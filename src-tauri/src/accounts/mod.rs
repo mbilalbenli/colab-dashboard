@@ -86,11 +86,10 @@ pub fn oauth_userinfo_url() -> String {
 }
 
 pub(crate) fn oauth_callback_timeout_secs() -> u64 {
-    std::env::var("OAUTH_CALLBACK_TIMEOUT_SECS")
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .filter(|&v| v > 0)
-        .unwrap_or(DEFAULT_OAUTH_CALLBACK_TIMEOUT_SECS)
+    crate::env_check::parse_positive_u64_env(
+        std::env::var("OAUTH_CALLBACK_TIMEOUT_SECS").ok().as_deref(),
+        DEFAULT_OAUTH_CALLBACK_TIMEOUT_SECS,
+    )
 }
 
 pub type OAuthCallbackResult = Result<(String, Option<String>), String>;

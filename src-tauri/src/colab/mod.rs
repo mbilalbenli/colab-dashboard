@@ -45,7 +45,7 @@ pub const DEFAULT_SSH_LAUNCH_TIMEOUT_SECS: u64 = 120;
 pub const DEFAULT_EXEC_LAUNCH_TIMEOUT_SECS: u64 = 30;
 
 pub fn ssh_launch_timeout_secs() -> u64 {
-    crate::state::parse_positive_u64_env(
+    crate::env_check::parse_positive_u64_env(
         std::env::var("COLAB_SSH_LAUNCH_TIMEOUT_SECS").ok().as_deref(),
         DEFAULT_SSH_LAUNCH_TIMEOUT_SECS,
     )

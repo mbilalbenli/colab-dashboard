@@ -1,4 +1,4 @@
-//! Startup validation of `COLAB_*` / `OAUTH_*` environment overrides.
+//! Parsing and startup validation of `COLAB_*` / `OAUTH_*` environment overrides.
 //!
 //! Every override has a safe default, so a typo used to be silently ignored (the app just ran
 //! with the default and nobody noticed). This module reports each bad value once at startup
@@ -13,6 +13,29 @@ pub(crate) const POSITIVE_INT_VARS: &[&str] = &[
     "COLAB_SSH_LAUNCH_TIMEOUT_SECS",
     "OAUTH_CALLBACK_TIMEOUT_SECS",
 ];
+
+pub const DEFAULT_UPSTREAM_TIMEOUT_SECS: u64 = 300;
+
+/// The value of a positive-integer override, or `None` when it is not one (empty, zero,
+/// negative, non-numeric). Shared by the readers and the startup validator so both agree.
+fn parse_positive_u64(raw: &str) -> Option<u64> {
+    raw.trim().parse::<u64>().ok().filter(|&v| v > 0)
+}
+
+pub fn parse_positive_u64_env(raw: Option<&str>, default: u64) -> u64 {
+    raw.and_then(parse_positive_u64).unwrap_or(default)
+}
+
+pub fn upstream_timeout_secs() -> u64 {
+    parse_positive_u64_env(
+        std::env::var("COLAB_UPSTREAM_TIMEOUT_SECS").ok().as_deref(),
+        DEFAULT_UPSTREAM_TIMEOUT_SECS,
+    )
+}
+
+#[cfg(test)]
+pub(crate) static UPSTREAM_TIMEOUT_ENV_LOCK: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
 
 /// Variables that must hold an absolute http(s) URL.
 pub(crate) const URL_VARS: &[&str] = &[
@@ -31,7 +54,7 @@ pub(crate) fn find_env_problems(get: &dyn Fn(&str) -> Option<String>) -> Vec<Str
 
     for name in POSITIVE_INT_VARS {
         if let Some(v) = set(name) {
-            if !matches!(v.trim().parse::<u64>(), Ok(n) if n > 0) {
+            if parse_positive_u64(&v).is_none() {
                 problems.push(format!(
                     "{name}={v:?} is not a positive integer; the built-in default is used instead"
                 ));
@@ -138,6 +161,38 @@ mod tests {
             ("COLAB_CLI_TOKEN_PATH", "/definitely/not/here.json"),
         ]);
         assert_eq!(p.len(), 8, "{p:#?}");
+    }
+
+    #[test]
+    fn upstream_timeout_env_override_parses_positive_integers_and_falls_back() {
+        assert_eq!(parse_positive_u64_env(None, 300), 300);
+        assert_eq!(parse_positive_u64_env(Some(""), 300), 300);
+        assert_eq!(parse_positive_u64_env(Some("0"), 300), 300);
+        assert_eq!(parse_positive_u64_env(Some("-5"), 300), 300);
+        assert_eq!(parse_positive_u64_env(Some("abc"), 300), 300);
+        assert_eq!(parse_positive_u64_env(Some(" 45 "), 300), 45);
+
+        let _guard = UPSTREAM_TIMEOUT_ENV_LOCK.blocking_lock();
+        let prev = std::env::var_os("COLAB_UPSTREAM_TIMEOUT_SECS");
+        std::env::set_var("COLAB_UPSTREAM_TIMEOUT_SECS", "42");
+        let overridden = upstream_timeout_secs();
+        std::env::set_var("COLAB_UPSTREAM_TIMEOUT_SECS", "0");
+        let zero_fallback = upstream_timeout_secs();
+        match prev {
+            Some(v) => std::env::set_var("COLAB_UPSTREAM_TIMEOUT_SECS", v),
+            None => std::env::remove_var("COLAB_UPSTREAM_TIMEOUT_SECS"),
+        }
+        assert_eq!(overridden, 42);
+        assert_eq!(zero_fallback, DEFAULT_UPSTREAM_TIMEOUT_SECS);
+    }
+
+    #[test]
+    fn validator_flags_exactly_the_positive_int_values_the_readers_ignore() {
+        for v in ["45", " 45 ", "0", "-5", "abc", "4.5", "18446744073709551616"] {
+            let flagged = !probe(&[("COLAB_WATCHDOG_TICK_SECS", v)]).is_empty();
+            let falls_back = parse_positive_u64_env(Some(v), 0) == 0;
+            assert_eq!(flagged, falls_back, "validator and reader disagree on {v:?}");
+        }
     }
 
     #[test]

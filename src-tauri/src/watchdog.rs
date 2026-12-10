@@ -1,9 +1,10 @@
 use crate::colab::{self, LiveSessionInfo, WorkerHealthEval, WorkerHealthResponse};
 use crate::config::ServiceId;
 use crate::process::ManagedChild;
+use crate::env_check::parse_positive_u64_env;
 use crate::state::{
-    parse_positive_u64_env, AppState, BootStage, DriveStatus, LogLevel, ServiceRuntimeState,
-    ServiceStatus, UsageSnapshot, VmResources,
+    AppState, BootStage, DriveStatus, LogLevel, ServiceRuntimeState, ServiceStatus,
+    UsageSnapshot, VmResources,
 };
 use chrono::Utc;
 use std::collections::HashMap;

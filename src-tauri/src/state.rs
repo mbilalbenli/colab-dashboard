@@ -16,21 +16,6 @@ use std::sync::Arc;
 use tauri::Emitter;
 use tokio::sync::{oneshot, watch, Mutex, RwLock};
 
-pub const DEFAULT_UPSTREAM_TIMEOUT_SECS: u64 = 300;
-
-pub fn parse_positive_u64_env(raw: Option<&str>, default: u64) -> u64 {
-    raw.and_then(|s| s.trim().parse::<u64>().ok())
-        .filter(|&v| v > 0)
-        .unwrap_or(default)
-}
-
-pub fn upstream_timeout_secs() -> u64 {
-    parse_positive_u64_env(
-        std::env::var("COLAB_UPSTREAM_TIMEOUT_SECS").ok().as_deref(),
-        DEFAULT_UPSTREAM_TIMEOUT_SECS,
-    )
-}
-
 pub const MAX_LOG_ENTRIES: usize = 1000;
 pub const MAX_MCP_RECORDS: usize = 200;
 pub const BOOT_STAGE_TOTAL: u8 = 8;
@@ -593,7 +578,7 @@ impl AppState {
         let initial_drive = DriveConnectionState::from_config(&config);
         let http_client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
-            .read_timeout(std::time::Duration::from_secs(upstream_timeout_secs()))
+            .read_timeout(std::time::Duration::from_secs(crate::env_check::upstream_timeout_secs()))
             .pool_idle_timeout(std::time::Duration::from_secs(30))
             .build()
             .expect("failed to build reqwest client");
@@ -1857,10 +1842,6 @@ impl AppState {
 }
 
 #[cfg(test)]
-pub(crate) static UPSTREAM_TIMEOUT_ENV_LOCK: tokio::sync::Mutex<()> =
-    tokio::sync::Mutex::const_new(());
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2017,29 +1998,6 @@ mod tests {
         );
         assert_eq!(dash.drive_error, None);
         assert_eq!(dash.drive_cache_path, "/content/drive/MyDrive/custom-cache");
-    }
-
-    #[test]
-    fn upstream_timeout_env_override_parses_positive_integers_and_falls_back() {
-        assert_eq!(parse_positive_u64_env(None, 300), 300);
-        assert_eq!(parse_positive_u64_env(Some(""), 300), 300);
-        assert_eq!(parse_positive_u64_env(Some("0"), 300), 300);
-        assert_eq!(parse_positive_u64_env(Some("-5"), 300), 300);
-        assert_eq!(parse_positive_u64_env(Some("abc"), 300), 300);
-        assert_eq!(parse_positive_u64_env(Some(" 45 "), 300), 45);
-
-        let _guard = UPSTREAM_TIMEOUT_ENV_LOCK.blocking_lock();
-        let prev = std::env::var_os("COLAB_UPSTREAM_TIMEOUT_SECS");
-        std::env::set_var("COLAB_UPSTREAM_TIMEOUT_SECS", "42");
-        let overridden = upstream_timeout_secs();
-        std::env::set_var("COLAB_UPSTREAM_TIMEOUT_SECS", "0");
-        let zero_fallback = upstream_timeout_secs();
-        match prev {
-            Some(v) => std::env::set_var("COLAB_UPSTREAM_TIMEOUT_SECS", v),
-            None => std::env::remove_var("COLAB_UPSTREAM_TIMEOUT_SECS"),
-        }
-        assert_eq!(overridden, 42);
-        assert_eq!(zero_fallback, DEFAULT_UPSTREAM_TIMEOUT_SECS);
     }
 
     fn store_with_persisted_usage(

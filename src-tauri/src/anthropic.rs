@@ -178,7 +178,7 @@ async fn forward_messages(
             };
 
             let url = format!("http://127.0.0.1:{local_port}/v1/chat/completions");
-            let timeout_secs = crate::state::upstream_timeout_secs();
+            let timeout_secs = crate::env_check::upstream_timeout_secs();
             let req_builder = with_request_id(
                 wake_state
                     .http_client
@@ -270,7 +270,7 @@ async fn forward_messages(
             .body(upstream_body),
     );
 
-    let timeout_secs = crate::state::upstream_timeout_secs();
+    let timeout_secs = crate::env_check::upstream_timeout_secs();
     if !is_stream {
         req_builder = req_builder.timeout(std::time::Duration::from_secs(timeout_secs));
     }

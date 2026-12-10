@@ -993,7 +993,7 @@ async fn proxy_post_json(
             };
 
             let url = format!("http://127.0.0.1:{local_port}{upstream_path_owned}");
-            let timeout_secs = crate::state::upstream_timeout_secs();
+            let timeout_secs = crate::env_check::upstream_timeout_secs();
             let req_builder = with_request_id(
                 wake_state
                     .http_client
@@ -1078,7 +1078,7 @@ async fn proxy_post_json(
             .header(header::CONTENT_TYPE, "application/json")
             .body(body),
     );
-    let timeout_secs = crate::state::upstream_timeout_secs();
+    let timeout_secs = crate::env_check::upstream_timeout_secs();
     if !is_stream {
         req_builder = req_builder.timeout(std::time::Duration::from_secs(timeout_secs));
     }
@@ -1896,7 +1896,7 @@ mod tests {
             }
         }
 
-        let _env_guard = crate::state::UPSTREAM_TIMEOUT_ENV_LOCK.lock().await;
+        let _env_guard = crate::env_check::UPSTREAM_TIMEOUT_ENV_LOCK.lock().await;
         let _restore = EnvRestore {
             prev: std::env::var_os("COLAB_UPSTREAM_TIMEOUT_SECS"),
         };
