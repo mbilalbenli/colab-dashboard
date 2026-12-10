@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod notifications;
 pub mod state;
 pub mod tray;
+pub mod env_check;
 pub mod updater;
 pub mod usage_history;
 pub mod watchdog;
@@ -318,8 +319,13 @@ extern "C" fn atexit_kill_child_groups() {
 }
 
 fn init_tracing() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "colab_dashboard_lib=info".into());
+    let mut bad_rust_log = None;
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|e| {
+        if std::env::var_os("RUST_LOG").is_some() {
+            bad_rust_log = Some(e.to_string());
+        }
+        "colab_dashboard_lib=info".into()
+    });
     let json_format = std::env::var("COLAB_DASHBOARD_LOG_FORMAT")
         .map(|v| v.trim().eq_ignore_ascii_case("json"))
         .unwrap_or(false);
@@ -334,6 +340,9 @@ fn init_tracing() {
             .compact()
             .with_env_filter(filter)
             .try_init();
+    }
+    if let Some(e) = bad_rust_log {
+        tracing::warn!("config.env_invalid: RUST_LOG could not be parsed ({e}); using colab_dashboard_lib=info");
     }
 }
 
@@ -351,6 +360,7 @@ pub fn run() {
     ensure_linux_desktop_integration();
 
     init_tracing();
+    env_check::warn_on_bad_environment();
 
     let cfg = AppConfig::load();
     let accounts_store = accounts::AccountsStore::load_from_default_dir();

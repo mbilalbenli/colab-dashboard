@@ -198,13 +198,19 @@ fn notifications_suppressed_by_env() -> bool {
     if cfg!(test) {
         return true;
     }
-    matches!(
-        std::env::var("COLAB_DISABLE_NOTIFICATIONS")
-            .ok()
-            .as_deref()
-            .map(str::trim),
-        Some("1" | "true" | "TRUE" | "yes")
-    )
+    std::env::var("COLAB_DISABLE_NOTIFICATIONS")
+        .ok()
+        .and_then(|v| parse_truthy(&v))
+        .unwrap_or(false)
+}
+
+/// Case-insensitive boolean parsing for env flags. `None` means "not a recognised boolean".
+pub(crate) fn parse_truthy(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
 }
 
 /// Dispatches a native OS desktop notification asynchronously if enabled in config.
