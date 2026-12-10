@@ -3,6 +3,8 @@ import type { BootStage, DriveStatus, TourSectionId } from '../types/api';
 export type Language = 'tr' | 'en';
 
 export interface Translations {
+  /** BCP 47 locale used for date/time formatting in this language. */
+  locale: string;
   appName: string;
   nav: {
     dashboard: string;
@@ -508,6 +510,7 @@ export interface Translations {
 
 export const translations: Record<Language, Translations> = {
   tr: {
+    locale: 'tr-TR',
     appName: 'Colab GPU',
     nav: {
       dashboard: 'Kontrol Paneli',
@@ -1060,6 +1063,7 @@ export const translations: Record<Language, Translations> = {
     },
   },
   en: {
+    locale: 'en-US',
     appName: 'Colab GPU',
     nav: {
       dashboard: 'Dashboard',

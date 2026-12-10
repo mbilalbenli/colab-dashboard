@@ -165,7 +165,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
 
         {effectiveUpdateInfo?.checked_at && (
           <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginLeft: 'auto' }}>
-            {t.updates.lastChecked}: {formatAccountTime(effectiveUpdateInfo.checked_at)}
+            {t.updates.lastChecked}: {formatAccountTime(effectiveUpdateInfo.checked_at, t.locale)}
           </span>
         )}
       </div>

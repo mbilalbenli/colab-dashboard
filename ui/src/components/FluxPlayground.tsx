@@ -27,6 +27,7 @@ import {
 } from '../api/tauri';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { WakeStatusCard } from './WakeStatusCard';
+import { formatClockTime } from '../lib/datetime';
 
 interface FluxPlaygroundProps {
   apiBaseUrl: string;
@@ -72,10 +73,8 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-function formatImageTime(iso: string): string {
-  const parsed = Date.parse(iso);
-  if (Number.isNaN(parsed)) return iso;
-  return new Date(parsed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+function formatImageTime(iso: string, locale: string): string {
+  return formatClockTime(iso, locale, { seconds: false }) ?? iso;
 }
 
 export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
@@ -596,7 +595,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
                     </div>
                     <div className="gallery-item-footer">
                       <span>
-                        {img.size} · {formatImageTime(img.created_at)}
+                        {img.size} · {formatImageTime(img.created_at, t.locale)}
                       </span>
                       <div className="gallery-item-actions">
                         <button

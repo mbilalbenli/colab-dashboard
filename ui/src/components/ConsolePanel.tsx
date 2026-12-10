@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Terminal, Trash2 } from 'lucide-react';
 import type { LogEntry, ServiceId } from '../types/api';
 import type { Translations } from '../i18n/translations';
+import { formatClockTime } from '../lib/datetime';
 
 export type LogFilter = 'all' | ServiceId;
 
@@ -13,11 +14,6 @@ interface ConsolePanelProps {
   t: Translations;
 }
 
-function formatLogTime(ts: string): string {
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return ts;
-  return d.toLocaleTimeString();
-}
 
 export const ConsolePanel: React.FC<ConsolePanelProps> = ({
   logs,
@@ -122,7 +118,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
           ) : (
             logs.map((entry) => (
               <div key={entry.id} className={`log-line ${entry.level}`}>
-                <span className="log-ts">{formatLogTime(entry.timestamp)}</span>
+                <span className="log-ts">{formatClockTime(entry.timestamp, t.locale)}</span>
                 <span className="log-src">[{entry.service ?? 'system'}]</span>
                 <span className="log-msg">{entry.message}</span>
               </div>

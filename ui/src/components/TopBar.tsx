@@ -26,6 +26,7 @@ import type {
 } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { TOUR_SECTION_ORDER } from '../tour/tourSteps';
+import { formatClockTime } from '../lib/datetime';
 
 const SERVICE_ORDER: ServiceId[] = ['qwen_vl', 'flux', 'tts_tr'];
 
@@ -55,12 +56,6 @@ interface TopBarProps {
   onResetAllTours: () => Promise<void>;
 }
 
-function formatRefreshedTime(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-}
 
 export const TopBar: React.FC<TopBarProps> = ({
   usage,
@@ -236,7 +231,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   const isCuLoading = usageLoading && usage.balance_cu == null;
   const refreshedIso = usage.last_refreshed_at ?? usage.last_updated_at;
-  const refreshedTime = formatRefreshedTime(refreshedIso);
+  const refreshedTime = formatClockTime(refreshedIso, t.locale);
   const activeAccount =
     accounts.find((a) => a.id === activeAccountId) ??
     accounts.find((a) => a.is_active) ??

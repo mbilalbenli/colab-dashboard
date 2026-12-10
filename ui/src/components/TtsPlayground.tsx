@@ -5,6 +5,7 @@ import type { Translations } from '../i18n/translations';
 import { buildAuthHeaders, isTauriEnv } from '../api/tauri';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { WakeStatusCard } from './WakeStatusCard';
+import { formatClockTime } from '../lib/datetime';
 
 interface AudioClip {
   id: number;
@@ -169,7 +170,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
           voice,
           format,
           text: activeText,
-          createdAt: new Date().toLocaleTimeString(),
+          createdAt: new Date().toISOString(),
         },
         ...prev,
       ]);
@@ -374,7 +375,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
                     }}
                   >
                     <span>
-                      <strong>{clip.model}</strong> · {clip.voice} · {clip.createdAt}
+                      <strong>{clip.model}</strong> · {clip.voice} · {formatClockTime(clip.createdAt, t.locale)}
                     </span>
                     <a
                       className="btn btn-sm"

@@ -24,6 +24,7 @@ import {
 } from '../api/tauri';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { formatUserError } from '../i18n/errorMessages';
+import { formatClockTime } from '../lib/datetime';
 
 interface McpPageProps {
   config: AppConfig;
@@ -50,11 +51,6 @@ export function mergeMcpDecision(current: McpCallRecord, reply: McpCallRecord): 
   return MCP_STATUS_RANK[current.status] > MCP_STATUS_RANK[reply.status] ? current : reply;
 }
 
-function formatTime(ts: string): string {
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return ts;
-  return d.toLocaleTimeString();
-}
 
 export const McpPage: React.FC<McpPageProps> = ({
   config,
@@ -437,7 +433,7 @@ export const McpPage: React.FC<McpPageProps> = ({
                     onClick={() => toggleExpand(rec.id)}
                   >
                     {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    <span className="log-ts">{formatTime(rec.timestamp)}</span>
+                    <span className="log-ts">{formatClockTime(rec.timestamp, t.locale)}</span>
                     <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>
                       {rec.tool_name}
                     </strong>

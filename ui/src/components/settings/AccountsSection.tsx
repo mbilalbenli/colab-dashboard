@@ -300,7 +300,7 @@ export const AccountsSection: React.FC<AccountsSectionProps> = ({
           accounts.map((acc) => {
             const isAct = activeAccountId ? acc.id === activeAccountId : acc.is_active;
             const u = acc.usage;
-            const refreshed = formatAccountTime(u?.last_refreshed_at ?? u?.last_updated_at);
+            const refreshed = formatAccountTime(u?.last_refreshed_at ?? u?.last_updated_at, t.locale);
             return (
               <div
                 key={acc.id}
