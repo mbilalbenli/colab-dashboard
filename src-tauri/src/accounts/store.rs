@@ -149,10 +149,6 @@ impl AccountsStore {
         self.root_dir.as_deref()
     }
 
-    pub fn accounts_json_path(&self) -> Option<PathBuf> {
-        self.root_dir.as_ref().map(|r| r.join("accounts.json"))
-    }
-
     pub fn account_dir(&self, account_id: &str) -> Option<PathBuf> {
         self.root_dir
             .as_ref()
