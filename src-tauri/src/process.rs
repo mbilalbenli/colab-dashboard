@@ -15,6 +15,7 @@ pub fn configure_process_group(cmd: &mut Command) {
     #[cfg(unix)]
     {
         cmd.process_group(0).kill_on_drop(true);
+        terminate_with_parent(cmd);
     }
     #[cfg(windows)]
     {
@@ -43,10 +44,55 @@ pub fn configure_detached_session(cmd: &mut Command) {
                 Ok(())
             });
         }
+        terminate_with_parent(cmd);
     }
     #[cfg(windows)]
     {
         configure_process_group(cmd);
+    }
+}
+
+/// Asks the kernel to SIGTERM the child when the app dies, so children outlive neither a normal
+/// exit nor one that skips every cleanup hook: GTK calls `_exit(1)` when the X11/Wayland
+/// connection drops (logout, compositor or Xwayland crash), and a crash, SIGKILL or OOM kill run
+/// no Rust code at all. Without this an orphaned `ssh -N -L` tunnel keeps the local port and the
+/// Colab tunnel open after the dashboard is gone.
+///
+/// Linux delivers the signal when the *thread* that spawned the child exits, so this is only for
+/// children spawned from long-lived threads (async runtime workers, the main thread), which is
+/// where every spawn in the app happens. It covers direct children only; grandchildren in the
+/// same process group still rely on the regular group teardown.
+#[cfg(unix)]
+fn terminate_with_parent(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" {
+            fn getpid() -> std::os::raw::c_int;
+        }
+        // Captured before the fork: if the app already died between fork and prctl, the child
+        // was reparented and must not go on to exec.
+        let parent = unsafe { getpid() };
+        unsafe {
+            cmd.pre_exec(move || {
+                extern "C" {
+                    fn prctl(option: std::os::raw::c_int, ...) -> std::os::raw::c_int;
+                    fn getppid() -> std::os::raw::c_int;
+                }
+                const PR_SET_PDEATHSIG: std::os::raw::c_int = 1;
+                const SIGTERM: std::os::raw::c_ulong = 15;
+                if prctl(PR_SET_PDEATHSIG, SIGTERM) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if getppid() != parent {
+                    return Err(std::io::Error::other("parent exited before exec"));
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cmd;
     }
 }
 
@@ -368,6 +414,71 @@ mod tests {
             "disarm leaves registry bookkeeping to the caller"
         );
         unregister_pgid_in_registry(&registry, pid);
+    }
+
+    /// Spawns `sleep 30` with `configure` from a short-lived thread that then exits without
+    /// killing or reaping it (as if the app died via `_exit`, a crash or SIGKILL), and reports
+    /// whether the kernel terminated the orphan.
+    #[cfg(target_os = "linux")]
+    fn orphan_dies_when_spawning_thread_exits(configure: fn(&mut Command)) -> bool {
+        extern "C" {
+            fn waitpid(
+                pid: std::os::raw::c_int,
+                status: *mut std::os::raw::c_int,
+                options: std::os::raw::c_int,
+            ) -> std::os::raw::c_int;
+        }
+        const WNOHANG: std::os::raw::c_int = 1;
+
+        let pid = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let mut cmd = Command::new("sleep");
+                cmd.arg("30");
+                configure(&mut cmd);
+                let child = cmd.spawn().unwrap();
+                let pid = child.id().unwrap();
+                // Skip kill_on_drop: only the kernel may end this child.
+                std::mem::forget(child);
+                pid
+            })
+        })
+        .join()
+        .unwrap();
+
+        let pid = pid as std::os::raw::c_int;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut status = 0;
+        while std::time::Instant::now() < deadline {
+            if unsafe { waitpid(pid, &mut status, WNOHANG) } == pid {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        kill_process_group_sync(pid as u32);
+        unsafe { waitpid(pid, &mut status, 0) };
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detached_session_child_dies_with_its_parent() {
+        assert!(
+            orphan_dies_when_spawning_thread_exits(configure_detached_session),
+            "a detached-session child (ssh tunnel, colab CLI) must not outlive the app"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_group_child_dies_with_its_parent() {
+        assert!(
+            orphan_dies_when_spawning_thread_exits(configure_process_group),
+            "a process-group child must not outlive the app"
+        );
     }
 
     /// Spawns `sh` in its own process group with a background `sleep` that outlives it, and
