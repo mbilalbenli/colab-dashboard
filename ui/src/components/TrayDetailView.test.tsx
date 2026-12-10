@@ -1,7 +1,10 @@
-import { render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TrayDetailView } from './TrayDetailView';
 import { resetMockMachines } from '../api/tauri';
+import * as api from '../api/tauri';
+import { translations } from '../i18n/translations';
 
 describe('TrayDetailView', () => {
   beforeEach(() => resetMockMachines());
@@ -24,5 +27,48 @@ describe('TrayDetailView', () => {
       },
       { timeout: 3000 }
     );
+  });
+});
+
+describe('TrayDetailView stop actions', () => {
+  beforeEach(() => resetMockMachines());
+  afterEach(() => vi.restoreAllMocks());
+
+  it('keeps every in-flight stop locked and reports stop failures', async () => {
+    const pending = new Map<string, { resolve: () => void; reject: (e: unknown) => void }>();
+    vi.spyOn(api, 'probeMachineLoad').mockImplementation(() => new Promise(() => {}));
+    const stopSpy = vi.spyOn(api, 'stopMachine').mockImplementation(
+      (id) =>
+        new Promise((resolve, reject) => {
+          pending.set(id, {
+            resolve: () => resolve(undefined as never),
+            reject,
+          });
+        })
+    );
+    const user = userEvent.setup();
+    render(<TrayDetailView />);
+    // Tray language follows the (mock) dashboard config.
+    const stopName = new RegExp(`^(${translations.tr.services.stop}|${translations.en.services.stop})$`);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: stopName }).length).toBe(3));
+    const [first, second] = screen.getAllByRole('button', { name: stopName });
+
+    await user.click(first);
+    await user.click(second);
+    // Starting a second stop must not unlock the first (no duplicate stop requests).
+    expect(first).toBeDisabled();
+    expect(second).toBeDisabled();
+    await user.click(first);
+    expect(stopSpy).toHaveBeenCalledTimes(2);
+
+    const [firstId, secondId] = [...pending.keys()];
+    await act(async () => {
+      pending.get(firstId)!.reject(new Error('Unassign failed: runtime busy'));
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Unassign failed: runtime busy');
+    expect(second).toBeDisabled();
+    await act(async () => {
+      pending.get(secondId)!.resolve();
+    });
   });
 });

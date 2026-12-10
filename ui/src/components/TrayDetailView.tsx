@@ -32,6 +32,7 @@ import {
   subscribeToBackendEvents,
 } from '../api/tauri';
 import { translations } from '../i18n/translations';
+import { formatUserError } from '../i18n/errorMessages';
 
 const REFRESH_INTERVAL_MS = 15_000;
 const SERVICE_ORDER: ServiceId[] = ['qwen_vl', 'flux', 'tts_tr'];
@@ -116,7 +117,8 @@ export const TrayDetailView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [probing, setProbing] = useState(false);
-  const [stoppingKey, setStoppingKey] = useState<string | null>(null);
+  const [stoppingKeys, setStoppingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [stopError, setStopError] = useState<string | null>(null);
   const probedOnceRef = useRef(false);
 
   const lang: LanguageCode = dashboard?.config?.language === 'tr' ? 'tr' : 'en';
@@ -292,7 +294,9 @@ export const TrayDetailView: React.FC = () => {
   };
 
   const handleStop = async (row: MergedMachineRow) => {
-    setStoppingKey(row.key);
+    if (stoppingKeys.has(row.key)) return;
+    setStoppingKeys((prev) => new Set(prev).add(row.key));
+    setStopError(null);
     try {
       if (row.machineId) {
         await stopMachine(row.machineId);
@@ -300,8 +304,14 @@ export const TrayDetailView: React.FC = () => {
         await stopService(row.serviceId);
       }
       await loadAll(true);
+    } catch (err) {
+      setStopError(formatUserError(err, t));
     } finally {
-      setStoppingKey(null);
+      setStoppingKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(row.key);
+        return next;
+      });
     }
   };
 
@@ -382,6 +392,11 @@ export const TrayDetailView: React.FC = () => {
       </div>
 
       <main className="tray-detail-body">
+        {stopError && (
+          <div className="service-error-box" role="alert">
+            {stopError}
+          </div>
+        )}
         {loading ? (
           <div className="tray-detail-empty">
             <Loader2 size={18} className="spin" />
@@ -452,7 +467,7 @@ export const TrayDetailView: React.FC = () => {
                         <button
                           type="button"
                           className="btn btn-xs btn-danger-soft"
-                          disabled={stoppingKey === row.key}
+                          disabled={stoppingKeys.has(row.key)}
                           onClick={() => void handleStop(row)}
                           aria-label={t.services.stop}
                           title={t.services.stop}
