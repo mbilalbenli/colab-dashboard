@@ -228,7 +228,14 @@ pub async fn send_system_notification(state: &Arc<AppState>, event: Notification
     }
 
     tokio::spawn(async move {
-        let _ = dispatch_os_notification(&payload, sound_enabled).await;
+        if let Err(err) = dispatch_os_notification(&payload, sound_enabled).await {
+            // A critical alert that never reached the desktop must still leave a log marker.
+            tracing::warn!(
+                critical = matches!(payload.urgency, NotificationUrgency::Critical),
+                error = %err,
+                "notify.dispatch_failed"
+            );
+        }
     });
 }
 

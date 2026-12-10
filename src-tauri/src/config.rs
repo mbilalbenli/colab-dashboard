@@ -569,16 +569,19 @@ pub(crate) fn quarantine_corrupt_json(path: &Path, reason: &str) {
     let backup = path.with_file_name(format!("{file_name}.corrupt.{ts}"));
     match std::fs::rename(path, &backup) {
         Ok(()) => {
-            eprintln!(
-                "[colab-dashboard] Quarantined corrupted file `{}` -> `{}` ({reason})",
-                path.display(),
-                backup.display()
+            tracing::error!(
+                file = file_name,
+                backup = %backup.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+                reason,
+                "config.quarantined_corrupt_file"
             );
         }
         Err(e) => {
-            eprintln!(
-                "[colab-dashboard] Corrupted file `{}` could not be quarantined ({e}); original reason: {reason}",
-                path.display()
+            tracing::error!(
+                file = file_name,
+                error = %e,
+                reason,
+                "config.quarantine_failed"
             );
         }
     }
