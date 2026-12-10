@@ -678,11 +678,7 @@ async fn dispatch_tool(
 
             state
                 .mutate_config(None, |cfg| {
-                    if let Some(ex) = cfg.custom_models.iter_mut().find(|m| m.id == entry.id) {
-                        *ex = entry.clone();
-                    } else {
-                        cfg.custom_models.push(entry.clone());
-                    }
+                    cfg.upsert_custom_model(entry.clone());
                     Ok(())
                 })
                 .await?;

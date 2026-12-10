@@ -440,6 +440,15 @@ impl AppConfig {
         }
     }
 
+    /// Adds `model` to `custom_models`, replacing any existing entry with the same id in place.
+    pub fn upsert_custom_model(&mut self, model: ModelEntry) {
+        if let Some(existing) = self.custom_models.iter_mut().find(|m| m.id == model.id) {
+            *existing = model;
+        } else {
+            self.custom_models.push(model);
+        }
+    }
+
     pub fn reset_tutorials(&mut self, sha: &str) {
         self.completed_tour_sections.clear();
         self.tutorial_completed = false;
@@ -881,6 +890,26 @@ fn fallback_catalog() -> Vec<ModelEntry> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upsert_custom_model_replaces_by_id_in_place_or_appends() {
+        let base = super::fallback_catalog().remove(0);
+        let entry = |id: &str, repo: &str| super::ModelEntry {
+            id: id.to_string(),
+            hf_repo: repo.to_string(),
+            ..base.clone()
+        };
+        let mut cfg = super::AppConfig::default();
+        cfg.upsert_custom_model(entry("a", "org/a"));
+        cfg.upsert_custom_model(entry("b", "org/b"));
+        cfg.upsert_custom_model(entry("a", "org/a-v2"));
+        let got: Vec<(&str, &str)> = cfg
+            .custom_models
+            .iter()
+            .map(|m| (m.id.as_str(), m.hf_repo.as_str()))
+            .collect();
+        assert_eq!(got, [("a", "org/a-v2"), ("b", "org/b")]);
+    }
+
     /// Installed bundles have no `colab-workers/` near the cwd or executable (e.g. launched
     /// from the desktop as /usr/bin/colab-dashboard); starting a VM must still find every
     /// worker script and the catalog instead of failing with "Could not locate".

@@ -265,11 +265,7 @@ pub async fn add_custom_model(
 
     state
         .mutate_config(None, |cfg| {
-            if let Some(existing) = cfg.custom_models.iter_mut().find(|m| m.id == model.id) {
-                *existing = model.clone();
-            } else {
-                cfg.custom_models.push(model.clone());
-            }
+            cfg.upsert_custom_model(model.clone());
             Ok(())
         })
         .await?;
