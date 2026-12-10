@@ -823,37 +823,49 @@ async fn reconcile_sessions(
     reconcile_drive_idle_if_no_active_services(state).await;
 }
 
-async fn check_idle_timeouts(state: &Arc<AppState>) {
+/// Services whose VM has been idle for at least its configured idle timeout.
+pub(crate) async fn idle_services_to_stop(
+    state: &Arc<AppState>,
+    now: chrono::DateTime<Utc>,
+) -> Vec<(ServiceId, u64)> {
     let cfg = state.config.read().await.clone();
-    let now = Utc::now();
     let mut to_stop: Vec<(ServiceId, u64)> = Vec::new();
-
-    {
-        let services = state.services.read().await;
-        for svc in ServiceId::all() {
-            let Some(rt) = services.get(&svc) else {
-                continue;
-            };
-            if rt.status != ServiceStatus::Running {
-                continue;
-            }
-            let timeout_mins = cfg
-                .services
-                .get(&svc)
-                .map(|c| c.idle_timeout_minutes)
-                .unwrap_or(15);
-            if timeout_mins == 0 {
-                continue;
-            }
-            let reference = rt.last_activity_at.or(rt.started_at);
-            if let Some(last) = reference {
-                let elapsed_secs = (now - last).num_seconds();
-                if elapsed_secs >= (timeout_mins as i64) * 60 {
-                    to_stop.push((svc, timeout_mins));
-                }
+    let services = state.services.read().await;
+    for svc in ServiceId::all() {
+        let Some(rt) = services.get(&svc) else {
+            continue;
+        };
+        if rt.status != ServiceStatus::Running {
+            continue;
+        }
+        let timeout_mins = cfg
+            .services
+            .get(&svc)
+            .map(|c| c.idle_timeout_minutes)
+            .unwrap_or(15);
+        if timeout_mins == 0 {
+            continue;
+        }
+        let activity = state.request_activity(svc);
+        if activity.in_flight > 0 {
+            continue;
+        }
+        let reference = [rt.last_activity_at, activity.last_finished_at, rt.started_at]
+            .into_iter()
+            .flatten()
+            .max();
+        if let Some(last) = reference {
+            let elapsed_secs = (now - last).num_seconds();
+            if elapsed_secs >= (timeout_mins as i64) * 60 {
+                to_stop.push((svc, timeout_mins));
             }
         }
     }
+    to_stop
+}
+
+async fn check_idle_timeouts(state: &Arc<AppState>) {
+    let to_stop = idle_services_to_stop(state, Utc::now()).await;
 
     for (svc, mins) in to_stop {
         state
@@ -1352,6 +1364,40 @@ mod tests {
 
         let session_hit = evaluate_cu_guardrail(&snap, Some(20.0), Some(4.0)).unwrap();
         assert!(session_hit.contains("Session CU limit exceeded"));
+    }
+
+    /// A long request (non-stream up to the 300s upstream timeout, or an open stream of any
+    /// length) must keep its VM alive: the idle timeout counts from when the last request
+    /// finished, never from when it started.
+    #[tokio::test]
+    async fn idle_timeout_never_stops_vm_with_request_in_flight_and_counts_from_request_end() {
+        let mut cfg = AppConfig::default();
+        cfg.services.get_mut(&ServiceId::QwenVl).unwrap().idle_timeout_minutes = 5;
+        let state = AppState::new(cfg);
+        let t0 = Utc::now() - chrono::Duration::minutes(30);
+        {
+            let mut services = state.services.write().await;
+            let rt = services.get_mut(&ServiceId::QwenVl).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.started_at = Some(t0);
+            rt.last_activity_at = Some(t0);
+        }
+
+        let guard = state.begin_request(ServiceId::QwenVl);
+        let now = Utc::now();
+        assert!(
+            idle_services_to_stop(&state, now).await.is_empty(),
+            "VM stopped while a request was still in flight"
+        );
+
+        // Request finished just now: the 5 min idle window starts from here.
+        drop(guard);
+        assert!(idle_services_to_stop(&state, Utc::now()).await.is_empty());
+        let later = Utc::now() + chrono::Duration::minutes(6);
+        assert_eq!(
+            idle_services_to_stop(&state, later).await,
+            vec![(ServiceId::QwenVl, 5)]
+        );
     }
 
     #[tokio::test]

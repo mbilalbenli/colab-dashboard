@@ -715,6 +715,35 @@ pub struct AppState {
     pub last_update_check: RwLock<Option<crate::updater::UpdateCheckResult>>,
     pub metrics: RuntimeMetrics,
     alert_cooldowns: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    request_activity: std::sync::Mutex<HashMap<ServiceId, RequestActivity>>,
+}
+
+/// Per-service count of proxied requests currently in flight and when the last one finished.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RequestActivity {
+    pub in_flight: u32,
+    pub last_finished_at: Option<DateTime<Utc>>,
+}
+
+/// RAII marker for an API/MCP request that is using a service's VM. While at least one is
+/// alive the idle-timeout watchdog must not stop the VM; dropping it records the finish time
+/// so the idle countdown starts when the request ends, not when it began.
+pub struct InflightRequestGuard {
+    state: Arc<AppState>,
+    service: ServiceId,
+}
+
+impl Drop for InflightRequestGuard {
+    fn drop(&mut self) {
+        let mut map = self
+            .state
+            .request_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(self.service).or_default();
+        entry.in_flight = entry.in_flight.saturating_sub(1);
+        entry.last_finished_at = Some(Utc::now());
+    }
 }
 
 impl AppState {
@@ -825,6 +854,7 @@ impl AppState {
             last_update_check: RwLock::new(None),
             metrics: RuntimeMetrics::default(),
             alert_cooldowns: std::sync::Mutex::new(HashMap::new()),
+            request_activity: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -1365,6 +1395,29 @@ impl AppState {
             .map(|store| store.accounts.iter().map(|a| a.email.clone()).collect())
             .unwrap_or_default();
         crate::diagnostics::redact_sensitive_with_emails(raw, cfg_ref, &emails).0
+    }
+
+    /// Marks a request against `service` as in flight until the returned guard is dropped.
+    pub fn begin_request(self: &Arc<Self>, service: ServiceId) -> InflightRequestGuard {
+        self.request_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(service)
+            .or_default()
+            .in_flight += 1;
+        InflightRequestGuard {
+            state: Arc::clone(self),
+            service,
+        }
+    }
+
+    pub fn request_activity(&self, service: ServiceId) -> RequestActivity {
+        self.request_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&service)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Returns `true` if a critical alert for `key` should be emitted now, or `false` if suppressed by `cooldown`.

@@ -63,6 +63,12 @@ pub async fn count_tokens(body: Bytes) -> Response {
 }
 
 pub async fn messages(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let guard = state.begin_request(ServiceId::QwenVl);
+    let resp = messages_inner(state, body).await;
+    crate::api::hold_until_body_done(resp, guard)
+}
+
+async fn messages_inner(state: Arc<AppState>, body: Bytes) -> Response {
     let req: Value = match serde_json::from_slice::<Value>(&body) {
         Ok(v) if v.is_object() => v,
         Ok(_) => {

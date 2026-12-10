@@ -1064,16 +1064,42 @@ async fn proxy_post_json(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+/// Keeps `guard` (an in-flight marker for the idle-timeout watchdog) alive until the
+/// response body has been fully streamed to the client or dropped.
+pub(crate) fn hold_until_body_done(
+    resp: Response,
+    guard: crate::state::InflightRequestGuard,
+) -> Response {
+    use futures_util::StreamExt;
+    let (parts, body) = resp.into_parts();
+    let stream = body.into_data_stream().map(move |chunk| {
+        let _keep_alive = &guard;
+        chunk
+    });
+    Response::from_parts(parts, Body::from_stream(stream))
+}
+
+async fn proxy_tracked(
+    state: Arc<AppState>,
+    service: ServiceId,
+    upstream_path: &str,
+    body: Bytes,
+) -> Response {
+    let guard = state.begin_request(service);
+    let resp = proxy_post_json(state, service, upstream_path, body).await;
+    hold_until_body_done(resp, guard)
+}
+
 async fn chat_completions(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
-    proxy_post_json(state, ServiceId::QwenVl, "/v1/chat/completions", body).await
+    proxy_tracked(state, ServiceId::QwenVl, "/v1/chat/completions", body).await
 }
 
 async fn images_generations(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
-    proxy_post_json(state, ServiceId::Flux, "/v1/images/generations", body).await
+    proxy_tracked(state, ServiceId::Flux, "/v1/images/generations", body).await
 }
 
 async fn audio_speech(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
-    proxy_post_json(state, ServiceId::TtsTr, "/v1/audio/speech", body).await
+    proxy_tracked(state, ServiceId::TtsTr, "/v1/audio/speech", body).await
 }
 
 async fn mcp_info(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -1260,6 +1286,97 @@ mod tests {
             .send()
             .await
             .is_err());
+    }
+
+    /// A streamed completion must count as in-flight (blocking the idle-timeout
+    /// watchdog) until its body has been fully delivered, for both the OpenAI
+    /// and the Anthropic prefixes.
+    #[tokio::test]
+    async fn streaming_requests_are_tracked_in_flight_until_body_completes() {
+        let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<String>(4);
+        let chunk_rx = Arc::new(tokio::sync::Mutex::new(Some(chunk_rx)));
+        let mock_worker = Router::new()
+            .route(
+                "/health",
+                get(|| async {
+                    Json(json!({"status": "ok", "service": "qwen_vl", "loaded": true, "stage": "ready"}))
+                }),
+            )
+            .route(
+            "/v1/chat/completions",
+            post(move || {
+                let chunk_rx = Arc::clone(&chunk_rx);
+                async move {
+                    let rx = chunk_rx.lock().await.take().expect("single upstream call");
+                    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                        rx.recv()
+                            .await
+                            .map(|c| (Ok::<_, std::io::Error>(Bytes::from(c)), rx))
+                    });
+                    Response::builder()
+                        .header(header::CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }
+            }),
+        );
+        let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        let mock_handle = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_worker).await;
+        });
+
+        let state = AppState::new(AppConfig {
+            auto_wake: false,
+            ..Default::default()
+        });
+        {
+            let mut services = state.services.write().await;
+            let rt = services.get_mut(&ServiceId::QwenVl).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.tunnel_connected = true;
+            rt.local_port = mock_port;
+        }
+        let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gw_addr = gw_listener.local_addr().unwrap();
+        let gw = build_router(Arc::clone(&state));
+        let gw_handle = tokio::spawn(async move {
+            let _ = axum::serve(gw_listener, gw).await;
+        });
+
+        assert_eq!(state.request_activity(ServiceId::QwenVl).in_flight, 0);
+        let mut resp = reqwest::Client::new()
+            .post(format!("http://{gw_addr}/v1/chat/completions"))
+            .json(&json!({"stream": true, "messages": [{"role": "user", "content": "hi"}]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        chunk_tx.send("data: {\"x\":1}\n\n".into()).await.unwrap();
+        let first = resp.chunk().await.unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&first).contains("\"x\":1"));
+        assert_eq!(
+            state.request_activity(ServiceId::QwenVl).in_flight,
+            1,
+            "open stream must be tracked as in flight"
+        );
+
+        chunk_tx.send("data: [DONE]\n\n".into()).await.unwrap();
+        drop(chunk_tx);
+        while resp.chunk().await.unwrap().is_some() {}
+        // The guard drops when the server finishes the body; allow the server task to run.
+        for _ in 0..50 {
+            if state.request_activity(ServiceId::QwenVl).in_flight == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let activity = state.request_activity(ServiceId::QwenVl);
+        assert_eq!(activity.in_flight, 0);
+        assert!(activity.last_finished_at.is_some());
+
+        gw_handle.abort();
+        mock_handle.abort();
     }
 
     #[tokio::test]

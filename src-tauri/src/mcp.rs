@@ -726,6 +726,7 @@ async fn dispatch_tool(
                 .and_then(Value::as_str)
                 .and_then(GpuType::from_str_loose);
             let port = ensure_service_for_mcp(state, ServiceId::QwenVl, model_id.clone(), gpu).await?;
+            let _inflight = state.begin_request(ServiceId::QwenVl);
 
             let mut messages: Vec<Value> = Vec::new();
             if let Some(sys) = args.get("system_prompt").and_then(Value::as_str) {
@@ -840,6 +841,7 @@ async fn dispatch_tool(
                 .and_then(Value::as_str)
                 .and_then(GpuType::from_str_loose);
             let port = ensure_service_for_mcp(state, ServiceId::Flux, model_id.clone(), gpu).await?;
+            let _inflight = state.begin_request(ServiceId::Flux);
 
             let mut payload = json!({
                 "prompt": prompt,
@@ -938,6 +940,7 @@ async fn dispatch_tool(
                 .and_then(Value::as_str)
                 .and_then(GpuType::from_str_loose);
             let port = ensure_service_for_mcp(state, ServiceId::TtsTr, model_id.clone(), gpu).await?;
+            let _inflight = state.begin_request(ServiceId::TtsTr);
 
             let response_format = args
                 .get("response_format")
