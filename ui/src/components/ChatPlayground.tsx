@@ -19,6 +19,7 @@ import { chatManager } from '../store/chatManager';
 import { formatUserError } from '../i18n/errorMessages';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { WakeStatusCard } from './WakeStatusCard';
+import { formatNumber } from '../lib/format';
 
 const CHAT_WINDOW_STEP = 60;
 
@@ -409,7 +410,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
             <div className="field chat-settings-control">
               <label>
                 <span>{t.chat.temperature}</span>
-                <strong>{(activeThread.temperature ?? 0.7).toFixed(1)}</strong>
+                <strong>{formatNumber((activeThread.temperature ?? 0.7), t.locale, 1)}</strong>
               </label>
               <input
                 type="range"

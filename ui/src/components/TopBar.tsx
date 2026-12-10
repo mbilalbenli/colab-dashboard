@@ -31,6 +31,7 @@ import { formatClockTime } from '../lib/datetime';
 import { formatUserError } from '../i18n/errorMessages';
 import { useCopyFeedback } from '../lib/useCopyFeedback';
 import { CopyIcon } from './CopyIcon';
+import { formatNumber } from '../lib/format';
 
 const SERVICE_ORDER: ServiceId[] = ['qwen_vl', 'flux', 'tts_tr'];
 
@@ -313,11 +314,11 @@ export const TopBar: React.FC<TopBarProps> = ({
         service: s.service,
         label: t.services[s.service].title,
         gpu: gpu.replace(/^NVIDIA\s+/i, ''),
-        vram: vUsed != null && vTot != null ? `${vUsed.toFixed(1)}/${vTot.toFixed(0)}G` : null,
-        ram: rUsed != null && rTot != null ? `${rUsed.toFixed(1)}/${rTot.toFixed(0)}G` : null,
+        vram: vUsed != null && vTot != null ? `${formatNumber(vUsed, t.locale, 1)}/${formatNumber(vTot, t.locale, 0)}G` : null,
+        ram: rUsed != null && rTot != null ? `${formatNumber(rUsed, t.locale, 1)}/${formatNumber(rTot, t.locale, 0)}G` : null,
         disk:
           r.disk_used_gb != null && r.disk_total_gb != null
-            ? `${r.disk_used_gb.toFixed(0)}/${r.disk_total_gb.toFixed(0)}G`
+            ? `${formatNumber(r.disk_used_gb, t.locale, 0)}/${formatNumber(r.disk_total_gb, t.locale, 0)}G`
             : null,
         cpu: r.cpu_cores != null ? `${Math.round(r.cpu_cores)}c` : null,
       };
@@ -331,25 +332,25 @@ export const TopBar: React.FC<TopBarProps> = ({
             className={`topbar-stat ${isCuLoading ? 'pulse-subtle' : ''}`}
             data-tour="topbar-cu"
             title={
-              `${t.topbar.cuBalance} · ${t.topbar.dailyShort}: ${usage.daily_cu_spent.toFixed(1)} · ${t.topbar.sessionShort}: ${usage.session_cu_spent.toFixed(1)}` +
+              `${t.topbar.cuBalance} · ${t.topbar.dailyShort}: ${formatNumber(usage.daily_cu_spent, t.locale, 1)} · ${t.topbar.sessionShort}: ${formatNumber(usage.session_cu_spent, t.locale, 1)}` +
               (refreshedIso ? ` · ${t.topbar.lastRefreshed}: ${refreshedIso}` : '')
             }
           >
             <Cpu size={13} color="#818cf8" />
             <strong>
-              {usage.balance_cu != null ? usage.balance_cu.toFixed(1) : '—'}
+              {usage.balance_cu != null ? formatNumber(usage.balance_cu, t.locale, 1) : '—'}
             </strong>
             <span className="topbar-unit">CU</span>
             <span className="topbar-sep">·</span>
             <Flame size={12} color="#f59e0b" />
             <span className="topbar-rate">
               {usage.usage_rate_per_hour != null
-                ? `${usage.usage_rate_per_hour.toFixed(2)} CU/hr`
-                : '0.00 CU/hr'}
+                ? `${formatNumber(usage.usage_rate_per_hour, t.locale, 2)} CU/hr`
+                : `${formatNumber(0, t.locale, 2)} CU/hr`}
             </span>
             <span className="sr-only" data-testid="topbar-cu-meta">
-              {t.topbar.dailyShort}: {usage.daily_cu_spent.toFixed(1)} · {t.topbar.sessionShort}:{' '}
-              {usage.session_cu_spent.toFixed(1)}
+              {t.topbar.dailyShort}: {formatNumber(usage.daily_cu_spent, t.locale, 1)} · {t.topbar.sessionShort}:{' '}
+              {formatNumber(usage.session_cu_spent, t.locale, 1)}
               {refreshedTime ? ` · ${refreshedTime}` : ''}
             </span>
             <button
@@ -497,7 +498,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               </span>
               {activeAccount?.usage?.balance_cu != null && (
                 <span className="account-pill-cu">
-                  {activeAccount.usage.balance_cu.toFixed(1)} CU
+                  {formatNumber(activeAccount.usage.balance_cu, t.locale, 1)} CU
                 </span>
               )}
               <ChevronDown size={12} color="#94a3b8" />
@@ -570,7 +571,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                         <div className="account-dropdown-right">
                           <span className="account-dropdown-cu">
                             {acc.usage?.balance_cu != null
-                              ? `${acc.usage.balance_cu.toFixed(1)} CU`
+                              ? `${formatNumber(acc.usage.balance_cu, t.locale, 1)} CU`
                               : '—'}
                           </span>
                           {acc.reauth_required && (

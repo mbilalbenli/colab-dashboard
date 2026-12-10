@@ -33,6 +33,7 @@ import {
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { computeBootPercent, getBootStageLabel } from './WakeStatusCard';
 import { formatUserError } from '../i18n/errorMessages';
+import { formatNumber } from '../lib/format';
 
 interface ServiceCardProps {
   serviceId: ServiceId;
@@ -104,7 +105,8 @@ function toFiniteGb(
 
 function formatCapacity(
   usedGb: number | null,
-  totalGb: number | null
+  totalGb: number | null,
+  loc: string
 ): { text: string; pct: number | null } {
   if (totalGb == null || !Number.isFinite(totalGb) || totalGb <= 0) {
     return { text: '—', pct: null };
@@ -112,12 +114,12 @@ function formatCapacity(
   const safeUsed =
     usedGb != null && Number.isFinite(usedGb) && usedGb >= 0 ? usedGb : null;
   if (safeUsed == null) {
-    return { text: `— / ${totalGb.toFixed(1)} GB`, pct: null };
+    return { text: `— / ${formatNumber(totalGb, loc, 1)} GB`, pct: null };
   }
   const rawPct = (safeUsed / totalGb) * 100;
   const pct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
   return {
-    text: `${safeUsed.toFixed(1)} / ${totalGb.toFixed(1)} GB`,
+    text: `${formatNumber(safeUsed, loc, 1)} / ${formatNumber(totalGb, loc, 1)} GB`,
     pct,
   };
 }
@@ -206,17 +208,23 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
   const vram = res
     ? formatCapacity(
         toFiniteGb(res.vram_used_gb, res.vram_used_mb),
-        toFiniteGb(res.vram_total_gb, res.vram_total_mb)
+        toFiniteGb(res.vram_total_gb, res.vram_total_mb),
+        t.locale
       )
     : { text: '—', pct: null };
   const ram = res
     ? formatCapacity(
         toFiniteGb(res.ram_used_gb, res.ram_used_mb),
-        toFiniteGb(res.ram_total_gb, res.ram_total_mb)
+        toFiniteGb(res.ram_total_gb, res.ram_total_mb),
+        t.locale
       )
     : { text: '—', pct: null };
   const disk = res
-    ? formatCapacity(toFiniteGb(res.disk_used_gb, null), toFiniteGb(res.disk_total_gb, null))
+    ? formatCapacity(
+        toFiniteGb(res.disk_used_gb, null),
+        toFiniteGb(res.disk_total_gb, null),
+        t.locale
+      )
     : { text: '—', pct: null };
   const cpuText =
     res && res.cpu_cores != null && Number.isFinite(res.cpu_cores) && res.cpu_cores > 0

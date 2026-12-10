@@ -41,6 +41,23 @@ describe('MachinesPage', () => {
     expect(screen.queryByText('3 VMs')).toBeNull();
   });
 
+  it('formats amounts and durations with the app language, not hardcoded English', async () => {
+    const tr = translations.tr;
+    const { container, unmount } = render(<MachinesPage t={tr} language="tr" />);
+    await screen.findByTestId('machine-gpu-t4-s-mock-browser');
+    await waitFor(() => expect(container.textContent).toMatch(/\d+,\d{2} CU/));
+    expect(container.textContent).not.toMatch(/\d+\.\d{2} CU/);
+    expect(container.textContent).not.toMatch(/\b\d+[dhm]\b/);
+    expect(container.textContent).toMatch(/\d+ (g|sa|dk)\b|\d+(g|sa|dk)\b/);
+    unmount();
+
+    const en = translations.en;
+    const view = render(<MachinesPage t={en} language="en" />);
+    await screen.findByTestId('machine-gpu-t4-s-mock-browser');
+    await waitFor(() => expect(view.container.textContent).toMatch(/\d+\.\d{2} CU/));
+    expect(view.container.textContent).not.toMatch(/\d+,\d{2} CU/);
+  });
+
   it('renders credit tiles and both charts, and switches range', async () => {
     const t = translations.en;
     const user = userEvent.setup();

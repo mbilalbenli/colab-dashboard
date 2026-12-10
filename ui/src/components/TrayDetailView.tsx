@@ -33,6 +33,7 @@ import {
 } from '../api/tauri';
 import { translations } from '../i18n/translations';
 import { formatUserError } from '../i18n/errorMessages';
+import { formatNumber } from '../lib/format';
 
 const REFRESH_INTERVAL_MS = 15_000;
 const SERVICE_ORDER: ServiceId[] = ['qwen_vl', 'flux', 'tts_tr'];
@@ -77,10 +78,10 @@ function loadLevel(p: number | null): 'low' | 'mid' | 'high' {
   return 'low';
 }
 
-function fmtGbPair(used: number | null, total: number | null): string {
+function fmtGbPair(used: number | null, total: number | null, loc: string): string {
   if (total == null || total <= 0) return '—';
-  if (used == null) return `— / ${total.toFixed(1)} GB`;
-  return `${used.toFixed(1)} / ${total.toFixed(1)} GB`;
+  if (used == null) return `— / ${formatNumber(total, loc, 1)} GB`;
+  return `${formatNumber(used, loc, 1)} / ${formatNumber(total, loc, 1)} GB`;
 }
 
 function pickServiceResources(rt?: ServiceRuntimeState | null): VmResources | null {
@@ -321,11 +322,11 @@ export const TrayDetailView: React.FC = () => {
 
   const balanceText =
     usage?.balance_cu != null && Number.isFinite(usage.balance_cu)
-      ? `${usage.balance_cu.toFixed(1)} CU`
+      ? `${formatNumber(usage.balance_cu, t.locale, 1)} CU`
       : '—';
   const burnText =
     usage?.usage_rate_per_hour != null && usage.usage_rate_per_hour > 0
-      ? `-${usage.usage_rate_per_hour.toFixed(1)} CU/h`
+      ? `-${formatNumber(usage.usage_rate_per_hour, t.locale, 1)} CU/h`
       : t.tray.idle;
 
   return (
@@ -423,7 +424,7 @@ export const TrayDetailView: React.FC = () => {
               const diskPct = pct(row.diskUsedGb, row.diskTotalGb);
               const cpuText =
                 row.cpuPct != null
-                  ? `${row.cpuPct.toFixed(0)}%${row.cpuCores ? ` (${row.cpuCores}c)` : ''}`
+                  ? `${formatNumber(row.cpuPct, t.locale, 0)}%${row.cpuCores ? ` (${row.cpuCores}c)` : ''}`
                   : row.cpuCores != null
                     ? `${row.cpuCores} ${t.services.resources.coresUnit}`
                     : '—';
@@ -442,7 +443,7 @@ export const TrayDetailView: React.FC = () => {
                       {row.gpuTempC != null && (
                         <span className="tray-temp-pill">
                           <Thermometer size={11} />
-                          {row.gpuTempC.toFixed(0)}°C
+                          {formatNumber(row.gpuTempC, t.locale, 0)}°C
                         </span>
                       )}
                     </div>
@@ -483,13 +484,13 @@ export const TrayDetailView: React.FC = () => {
                         label={t.machines.gpuUtil}
                         icon={<Gauge size={11} />}
                         valuePct={row.gpuPct}
-                        text={row.gpuPct != null ? `${row.gpuPct.toFixed(0)}%` : '—'}
+                        text={row.gpuPct != null ? `${formatNumber(row.gpuPct, t.locale, 0)}%` : '—'}
                       />
                       <ResourceBar
                         label={t.machines.vram}
                         icon={<Activity size={11} />}
                         valuePct={vramPct}
-                        text={fmtGbPair(row.vramUsedGb, row.vramTotalGb)}
+                        text={fmtGbPair(row.vramUsedGb, row.vramTotalGb, t.locale)}
                       />
                       <ResourceBar
                         label={t.machines.cpu}
@@ -501,13 +502,13 @@ export const TrayDetailView: React.FC = () => {
                         label={t.machines.ram}
                         icon={<MemoryStick size={11} />}
                         valuePct={ramPct}
-                        text={fmtGbPair(row.ramUsedGb, row.ramTotalGb)}
+                        text={fmtGbPair(row.ramUsedGb, row.ramTotalGb, t.locale)}
                       />
                       <ResourceBar
                         label={t.machines.disk}
                         icon={<HardDrive size={11} />}
                         valuePct={diskPct}
-                        text={fmtGbPair(row.diskUsedGb, row.diskTotalGb)}
+                        text={fmtGbPair(row.diskUsedGb, row.diskTotalGb, t.locale)}
                       />
                     </div>
                   ) : (

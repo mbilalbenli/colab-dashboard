@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { Translations } from '../i18n/translations';
 import { formatUserError } from '../i18n/errorMessages';
+import { formatNumber } from '../lib/format';
 import type {
   LanguageCode,
   MachineInfo,
@@ -54,24 +55,29 @@ interface MachinesPageProps {
 }
 
 // ---------- formatting helpers ----------
-function fmtNum(v: number | null | undefined, digits = 2): string {
+function fmtNum(v: number | null | undefined, digits: number, loc: string): string {
   if (v == null || !Number.isFinite(v)) return '—';
-  return v.toFixed(digits);
+  return formatNumber(v, loc, digits);
 }
 
-function fmtDuration(secs: number | null | undefined): string {
+function fmtVmCount(n: number, t: Translations): string {
+  return (n === 1 ? t.machines.vmCountOne : t.machines.vmCountMany).replace('{count}', String(n));
+}
+
+function fmtDuration(secs: number | null | undefined, t: Translations): string {
   if (secs == null || !Number.isFinite(secs) || secs < 0) return '—';
+  const { unitDay: D, unitHour: H, unitMinute: M } = t.machines;
   const m = Math.floor(secs / 60);
   const h = Math.floor(m / 60);
   const d = Math.floor(h / 24);
-  if (d > 0) return `${d}d ${h % 24}h`;
-  if (h > 0) return `${h}h ${m % 60}m`;
-  return `${Math.max(1, m)}m`;
+  if (d > 0) return `${d}${D} ${h % 24}${H}`;
+  if (h > 0) return `${h}${H} ${m % 60}${M}`;
+  return `${Math.max(1, m)}${M}`;
 }
 
-function fmtHours(h: number | null | undefined): string {
+function fmtHours(h: number | null | undefined, t: Translations): string {
   if (h == null || !Number.isFinite(h)) return '—';
-  return fmtDuration(h * 3600);
+  return fmtDuration(h * 3600, t);
 }
 
 function locale(lang: LanguageCode): string {
@@ -275,7 +281,7 @@ const MachineCard: React.FC<{
             title={uptimeIsLowerBound ? `${tm.uptime}: ${tm.uptimeSeen}` : tm.uptime}
           >
             {tm.uptime}: {uptimeIsLowerBound ? '≥ ' : ''}
-            {fmtDuration(uptimeSecs)}
+            {fmtDuration(uptimeSecs, t)}
           </span>
           {m.can_stop && (
             <button
@@ -308,7 +314,7 @@ const MachineCard: React.FC<{
               value={vramPct}
               text={
                 gpu?.mem_total_mb
-                  ? `${fmtNum((gpu.mem_used_mb ?? 0) / 1024, 1)} / ${fmtNum(gpu.mem_total_mb / 1024, 1)} GB`
+                  ? `${fmtNum((gpu.mem_used_mb ?? 0) / 1024, 1, t.locale)} / ${fmtNum(gpu.mem_total_mb / 1024, 1, t.locale)} GB`
                   : '—'
               }
             />
@@ -328,7 +334,7 @@ const MachineCard: React.FC<{
               value={ramPct}
               text={
                 load.ram_total_gb
-                  ? `${fmtNum(load.ram_used_gb, 1)} / ${fmtNum(load.ram_total_gb, 1)} GB`
+                  ? `${fmtNum(load.ram_used_gb, 1, t.locale)} / ${fmtNum(load.ram_total_gb, 1, t.locale)} GB`
                   : '—'
               }
             />
@@ -338,7 +344,7 @@ const MachineCard: React.FC<{
               value={diskPct}
               text={
                 load.disk_total_gb
-                  ? `${fmtNum(load.disk_used_gb, 0)} / ${fmtNum(load.disk_total_gb, 0)} GB`
+                  ? `${fmtNum(load.disk_used_gb, 0, t.locale)} / ${fmtNum(load.disk_total_gb, 0, t.locale)} GB`
                   : '—'
               }
             />
@@ -357,7 +363,7 @@ const MachineCard: React.FC<{
             )}
             {load.load_avg_1m != null && (
               <span>
-                {tm.loadAvg}: {fmtNum(load.load_avg_1m, 2)}
+                {tm.loadAvg}: {fmtNum(load.load_avg_1m, 2, t.locale)}
               </span>
             )}
             <span className="machine-foot-time">
@@ -448,8 +454,8 @@ function evenTimeTicks(x0: number, x1: number, count = 4): number[] {
   return Array.from({ length: count + 1 }, (_, i) => x0 + ((x1 - x0) * i) / count);
 }
 
-function fmtTick(v: number): string {
-  return Math.abs(v) >= 100 || Number.isInteger(v) ? String(Math.round(v)) : v.toFixed(1);
+function fmtTick(v: number, loc: string): string {
+  return Math.abs(v) >= 100 || Number.isInteger(v) ? String(Math.round(v)) : formatNumber(v, loc, 1);
 }
 
 /** Tracks the rendered width so SVG units equal CSS pixels (text never scales). */
@@ -528,7 +534,7 @@ const BalanceChart: React.FC<{
           <g key={v}>
             <line x1={PAD.l} x2={CHART_W - PAD.r} y1={sy(v)} y2={sy(v)} className="chart-grid" />
             <text x={PAD.l - 6} y={sy(v) + 3} className="chart-axis" textAnchor="end">
-              {fmtTick(v)}
+              {fmtTick(v, t.locale)}
             </text>
           </g>
         ))}
@@ -559,11 +565,11 @@ const BalanceChart: React.FC<{
           style={{ left: `${(hc[0] / CHART_W) * 100}%` }}
           role="status"
         >
-          <strong>{fmtNum(hp.balance_cu, 2)} CU</strong>
+          <strong>{fmtNum(hp.balance_cu, 2, t.locale)} CU</strong>
           <span>{fmtTime(hp.ts, language, true)}</span>
           <span>
-            {t.machines.rateNow}: {fmtNum(hp.rate_per_hour, 2)}
-            {t.machines.perHour} · {hp.active_assignments} VM
+            {t.machines.rateNow}: {fmtNum(hp.rate_per_hour, 2, t.locale)}
+            {t.machines.perHour} · {fmtVmCount(hp.active_assignments, t)}
           </span>
         </div>
       )}
@@ -603,7 +609,7 @@ const SpendChart: React.FC<{
           <g key={v}>
             <line x1={PAD.l} x2={CHART_W - PAD.r} y1={sy(v)} y2={sy(v)} className="chart-grid" />
             <text x={PAD.l - 6} y={sy(v) + 3} className="chart-axis" textAnchor="end">
-              {fmtTick(v)}
+              {fmtTick(v, t.locale)}
             </text>
           </g>
         ))}
@@ -650,19 +656,19 @@ const SpendChart: React.FC<{
           style={{ left: `${((PAD.l + (hover + 0.5) * slot) / CHART_W) * 100}%` }}
           role="status"
         >
-          <strong>{fmtNum(hb.spent_cu, 2)} CU</strong>
+          <strong>{fmtNum(hb.spent_cu, 2, t.locale)} CU</strong>
           <span>
             {fmtTime(hb.start, language, withDate)} – {fmtTime(hb.end, language, false)}
           </span>
           {hb.peak_rate_per_hour != null && (
             <span>
-              {t.machines.peakRate}: {fmtNum(hb.peak_rate_per_hour, 2)}
-              {t.machines.perHour} · {hb.max_assignments} VM
+              {t.machines.peakRate}: {fmtNum(hb.peak_rate_per_hour, 2, t.locale)}
+              {t.machines.perHour} · {fmtVmCount(hb.max_assignments, t)}
             </span>
           )}
           {hb.topup_cu > 0 && (
             <span>
-              {t.machines.topups}: +{fmtNum(hb.topup_cu, 2)} CU
+              {t.machines.topups}: +{fmtNum(hb.topup_cu, 2, t.locale)} CU
             </span>
           )}
         </div>
@@ -985,27 +991,27 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
         ) : (
         <div className={`credit-body${historyLoading && history.range !== range ? ' is-switching' : ''}`} aria-busy={historyLoading}>
         <div className="stat-tiles">
-          <StatTile label={tm.balance} value={`${fmtNum(balance, 2)} CU`} />
+          <StatTile label={tm.balance} value={`${fmtNum(balance, 2, t.locale)} CU`} />
           <StatTile
             label={tm.rateNow}
-            value={`${fmtNum(rate, 2)}${tm.perHour}`}
-            sub={`${usage?.active_assignments ?? 0} VM`}
+            value={`${fmtNum(rate, 2, t.locale)}${tm.perHour}`}
+            sub={fmtVmCount(usage?.active_assignments ?? 0, t)}
           />
           <StatTile
             label={tm.spentInRange}
-            value={`${fmtNum(history?.total_spent_cu, 2)} CU`}
+            value={`${fmtNum(history?.total_spent_cu, 2, t.locale)} CU`}
             sub={
               history?.avg_spent_per_hour != null
-                ? `${tm.avgRate}: ${fmtNum(history.avg_spent_per_hour, 2)}${tm.perHour}`
+                ? `${tm.avgRate}: ${fmtNum(history.avg_spent_per_hour, 2, t.locale)}${tm.perHour}`
                 : undefined
             }
           />
           <StatTile
             label={tm.timeLeft}
-            value={hoursLeft != null ? fmtHours(hoursLeft) : '—'}
+            value={hoursLeft != null ? fmtHours(hoursLeft, t) : '—'}
             sub={
               history?.peak_rate_per_hour != null
-                ? `${tm.peakRate}: ${fmtNum(history.peak_rate_per_hour, 2)}${tm.perHour}`
+                ? `${tm.peakRate}: ${fmtNum(history.peak_rate_per_hour, 2, t.locale)}${tm.perHour}`
                 : undefined
             }
           />
@@ -1038,7 +1044,7 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
           <span>
             {tm.trackingSince}: {fmtTime(history?.tracking_since, language, true)}
             {history && history.total_topup_cu > 0
-              ? ` · ${tm.topups}: +${fmtNum(history.total_topup_cu, 2)} CU`
+              ? ` · ${tm.topups}: +${fmtNum(history.total_topup_cu, 2, t.locale)} CU`
               : ''}
           </span>
           {history && hasChart && (
@@ -1067,9 +1073,9 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
                     <td>
                       {fmtTime(b.start, language, true)} – {fmtTime(b.end, language)}
                     </td>
-                    <td>{fmtNum(b.spent_cu, 2)}</td>
-                    <td>{b.topup_cu > 0 ? `+${fmtNum(b.topup_cu, 2)}` : '—'}</td>
-                    <td>{b.peak_rate_per_hour != null ? `${fmtNum(b.peak_rate_per_hour, 2)}${tm.perHour}` : '—'}</td>
+                    <td>{fmtNum(b.spent_cu, 2, t.locale)}</td>
+                    <td>{b.topup_cu > 0 ? `+${fmtNum(b.topup_cu, 2, t.locale)}` : '—'}</td>
+                    <td>{b.peak_rate_per_hour != null ? `${fmtNum(b.peak_rate_per_hour, 2, t.locale)}${tm.perHour}` : '—'}</td>
                     <td>{b.max_assignments}</td>
                   </tr>
                 ))}

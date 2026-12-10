@@ -87,6 +87,13 @@ export interface Translations {
     colPeak: string;
     colMachines: string;
     perHour: string;
+    /** Active-VM count; `{count}` is replaced. */
+    vmCountOne: string;
+    vmCountMany: string;
+    /** Duration unit suffixes: days / hours / minutes. */
+    unitDay: string;
+    unitHour: string;
+    unitMinute: string;
     notSampled: string;
     externalNotebook: string;
   };
@@ -682,6 +689,11 @@ export const translations: Record<Language, Translations> = {
       colPeak: 'Tepe hız',
       colMachines: 'Maks. makine',
       perHour: '/sa',
+      vmCountOne: '{count} VM',
+      vmCountMany: '{count} VM',
+      unitDay: 'g',
+      unitHour: 'sa',
+      unitMinute: 'dk',
       notSampled: 'Ölçülmüyor',
       externalNotebook: 'Harici notebook',
     },
@@ -1320,6 +1332,11 @@ export const translations: Record<Language, Translations> = {
       colPeak: 'Peak rate',
       colMachines: 'Max machines',
       perHour: '/h',
+      vmCountOne: '{count} VM',
+      vmCountMany: '{count} VMs',
+      unitDay: 'd',
+      unitHour: 'h',
+      unitMinute: 'm',
       notSampled: 'Not sampled',
       externalNotebook: 'External notebook',
     },

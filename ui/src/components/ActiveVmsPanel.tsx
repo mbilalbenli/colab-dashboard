@@ -2,6 +2,7 @@ import React from 'react';
 import { Cpu, HardDrive, Loader2, MemoryStick, Monitor, Square } from 'lucide-react';
 import type { ModelEntry, ServiceId, ServiceRuntimeState, VmResources } from '../types/api';
 import type { Translations } from '../i18n/translations';
+import { formatNumber } from '../lib/format';
 
 interface ActiveVmsPanelProps {
   services: Record<ServiceId, ServiceRuntimeState>;
@@ -17,11 +18,11 @@ function toGb(gb?: number | null, mb?: number | null): number | null {
   return null;
 }
 
-function formatMetric(used: number | null, total: number | null): { text: string; pct: number | null } {
+function formatMetric(used: number | null, total: number | null, loc: string): { text: string; pct: number | null } {
   if (total == null || total <= 0) return { text: '—', pct: null };
-  if (used == null) return { text: `— / ${total.toFixed(1)} GB`, pct: null };
+  if (used == null) return { text: `— / ${formatNumber(total, loc, 1)} GB`, pct: null };
   const pct = Math.max(0, Math.min(100, (used / total) * 100));
-  return { text: `${used.toFixed(1)} / ${total.toFixed(1)} GB`, pct };
+  return { text: `${formatNumber(used, loc, 1)} / ${formatNumber(total, loc, 1)} GB`, pct };
 }
 
 function pickResources(rt: ServiceRuntimeState): VmResources | null {
@@ -63,15 +64,18 @@ export const ActiveVmsPanel: React.FC<ActiveVmsPanelProps> = ({
           const gpuName = (res?.gpu_model || res?.gpu_name || '').trim() || '—';
           const vram = formatMetric(
             toGb(res?.vram_used_gb, res?.vram_used_mb),
-            toGb(res?.vram_total_gb, res?.vram_total_mb)
+            toGb(res?.vram_total_gb, res?.vram_total_mb),
+            t.locale
           );
           const ram = formatMetric(
             toGb(res?.ram_used_gb, res?.ram_used_mb),
-            toGb(res?.ram_total_gb, res?.ram_total_mb)
+            toGb(res?.ram_total_gb, res?.ram_total_mb),
+            t.locale
           );
           const disk = formatMetric(
             toGb(res?.disk_used_gb, null),
-            toGb(res?.disk_total_gb, null)
+            toGb(res?.disk_total_gb, null),
+            t.locale
           );
           const cpuText =
             res?.cpu_cores != null && Number.isFinite(res.cpu_cores) && res.cpu_cores > 0

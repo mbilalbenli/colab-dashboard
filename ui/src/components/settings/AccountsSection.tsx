@@ -15,6 +15,7 @@ import type { Translations } from '../../i18n/translations';
 import { openExternalUrl } from '../../api/tauri';
 import { formatAccountTime } from './shared';
 import { formatUserError } from '../../i18n/errorMessages';
+import { formatNumber } from '../../lib/format';
 
 interface AccountsSectionProps {
   accounts: ColabAccountSummary[];
@@ -336,19 +337,19 @@ export const AccountsSection: React.FC<AccountsSectionProps> = ({
                   <div className="account-row-metrics">
                     <span>
                       <strong>
-                        {u?.balance_cu != null ? `${u.balance_cu.toFixed(1)} CU` : '— CU'}
+                        {u?.balance_cu != null ? `${formatNumber(u.balance_cu, t.locale, 1)} CU` : '— CU'}
                       </strong>
                     </span>
                     <span>
                       {u?.usage_rate_per_hour != null
-                        ? `${u.usage_rate_per_hour.toFixed(2)} CU/hr`
-                        : '0.00 CU/hr'}
+                        ? `${formatNumber(u.usage_rate_per_hour, t.locale, 2)} CU/hr`
+                        : `${formatNumber(0, t.locale, 2)} CU/hr`}
                     </span>
                     <span>
-                      {t.accounts.dailySpent}: {u ? u.daily_cu_spent.toFixed(1) : '0.0'}
+                      {t.accounts.dailySpent}: {u ? formatNumber(u.daily_cu_spent, t.locale, 1) : formatNumber(0, t.locale, 1)}
                     </span>
                     <span>
-                      {t.accounts.sessionSpent}: {u ? u.session_cu_spent.toFixed(1) : '0.0'}
+                      {t.accounts.sessionSpent}: {u ? formatNumber(u.session_cu_spent, t.locale, 1) : formatNumber(0, t.locale, 1)}
                     </span>
                     {refreshed && (
                       <span title={u?.last_refreshed_at ?? u?.last_updated_at ?? undefined}>

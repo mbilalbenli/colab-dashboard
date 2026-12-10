@@ -9,6 +9,7 @@ import type {
 import type { Translations } from '../../i18n/translations';
 import { clearPersistentDrive, openExternalUrl } from '../../api/tauri';
 import { formatUserError } from '../../i18n/errorMessages';
+import { formatNumber } from '../../lib/format';
 
 interface DriveCacheSectionProps {
   draft: AppConfig;
@@ -106,10 +107,10 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
   const totalGb = driveState?.drive_total_gb;
   const storageParts: string[] = [];
   if (cacheGb != null && Number.isFinite(cacheGb)) {
-    storageParts.push(`Cache ${cacheGb.toFixed(1)} GB`);
+    storageParts.push(`Cache ${formatNumber(cacheGb, t.locale, 1)} GB`);
   }
   if (usedGb != null && totalGb != null && totalGb > 0) {
-    storageParts.push(`Drive ${usedGb.toFixed(1)} / ${totalGb.toFixed(0)} GB`);
+    storageParts.push(`Drive ${formatNumber(usedGb, t.locale, 1)} / ${formatNumber(totalGb, t.locale, 0)} GB`);
   }
 
   return (
