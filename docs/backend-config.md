@@ -24,6 +24,54 @@ warning in the log (see `src-tauri/src/env_check.rs`). Secrets are never echoed.
 | `COLAB_DASHBOARD_LOG_FORMAT` | `compact` | `json` for structured logs. |
 | `RUST_LOG` | `colab_dashboard_lib=info` | Standard tracing filter; an unparsable value is reported and the default used. |
 
+## Updater verification (releases, checksums, signing)
+
+The in-app updater (`src-tauri/src/updater.rs`) downloads an installer from GitHub Releases and
+installs it only after verifying a SHA-256 digest.
+
+### Where the expected digest comes from
+
+In order of preference:
+
+1. `<asset>.sha256` release asset in `sha256sum` format: `<hex>  <asset name>`. The name is the name
+   GitHub gives the asset, i.e. spaces turned into dots (`Colab Dashboard_x.AppImage` becomes
+   `Colab.Dashboard_x.AppImage`). `scripts/release-checksums.sh` (and `scripts/build-windows.ps1`) write it.
+2. A `SHA256SUMS` (or `SHA256SUMS.txt`) asset with one such line per installer.
+3. The `digest` GitHub computes for every release asset (fallback for unsigned builds only).
+
+If a checksum file and GitHub's digest are both present they must agree. If none is available the
+update is refused (fail closed) and the UI shows the error; download the installer manually from
+the Releases page.
+
+### Signatures
+
+`<checksum file>.sig` (for example `<asset>.sha256.sig`) is a raw 64-byte Ed25519 signature over
+the checksum file. It is checked only when the app was built with `COLAB_DASHBOARD_UPDATE_PUBKEY`
+(base64 of the raw 32-byte public key). Such a build requires a signed checksum file for every
+update and does not accept the GitHub digest fallback.
+
+Owner key steps:
+
+1. `scripts/release-checksums.sh --keygen update-signing.pem` creates the private key and prints the
+   public key. Keep the PEM secret (store it as the `COLAB_DASHBOARD_UPDATE_SIGNING_KEY` repository
+   secret). `--pubkey update-signing.pem` prints the public key again.
+2. Set the printed public key as the `COLAB_DASHBOARD_UPDATE_PUBKEY` repository variable. The release
+   workflow passes it to the build; for local builds export it before `cargo build`.
+3. The release workflow writes the secret to a file, runs `scripts/release-checksums.sh` with
+   `COLAB_DASHBOARD_UPDATE_SIGNING_KEY` set, uploads the `.sha256` and `.sha256.sig` files, and only then
+   publishes the draft release (`/releases/latest` ignores drafts, so clients never see an unsigned window).
+
+Without signing, checksums protect against corrupted or truncated downloads (integrity) but not
+against someone who can replace both the installer and its checksum on the release (authenticity).
+Only signature verification with a key the attacker does not hold provides authenticity.
+
+### Host allowlist and API base
+
+Every request and every redirect hop must be HTTPS to `github.com`, `api.github.com` or
+`*.githubusercontent.com`. `COLAB_DASHBOARD_UPDATE_API_BASE` additionally allows its own origin
+(scheme, host and port); plain HTTP is accepted only for loopback hosts (test doubles). Anything else is
+refused with "Refusing to download update from untrusted location".
+
 ## config.json (`<config dir>/colab-dashboard/config.json`)
 
 Every key is optional (`#[serde(default)]`); a missing key takes its default.
