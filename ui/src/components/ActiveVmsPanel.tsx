@@ -95,7 +95,9 @@ export const ActiveVmsPanel: React.FC<ActiveVmsPanelProps> = ({
                 <div className="active-vm-metrics">
                   <div className="active-vm-metric">
                     <span className="active-vm-metric-label">{t.services.resources.gpu}</span>
-                    <span className="active-vm-metric-val">{gpuName}</span>
+                    <span className="active-vm-metric-val" title={gpuName}>
+                      {gpuName}
+                    </span>
                   </div>
 
                   <div className="active-vm-metric bar">
