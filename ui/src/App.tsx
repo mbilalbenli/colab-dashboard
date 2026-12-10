@@ -59,7 +59,6 @@ import {
   startService,
   stopService,
   stopServices,
-  subscribeToBackendEvents,
   switchAccount,
   switchAccountWithStop,
   syncTutorialSha,
@@ -88,6 +87,7 @@ import {
 } from './app/LiveFeedViews';
 import { appendLogEntry, upsertMcpRecord } from './app/liveFeeds';
 import { useLiveFeeds } from './app/useLiveFeeds';
+import { useBackendEvents } from './app/useBackendEvents';
 import { SpotlightTour } from './tour/SpotlightTour';
 import { TUTORIAL_SHA } from './tour/tutorialSha';
 import { TOUR_SECTION_ORDER } from './tour/tourSteps';
@@ -318,7 +318,7 @@ export const App: React.FC = () => {
     }
   }, [showToast, syncSetup]);
 
-  // Initial load + Tauri live event subscriptions
+  // Initial load
   useEffect(() => {
     void syncState();
     void syncLogs();
@@ -330,105 +330,99 @@ export const App: React.FC = () => {
       .catch(() => {});
 
     const loadingCap = setTimeout(() => setUsageLoading(false), 6000);
+    return () => clearTimeout(loadingCap);
+  }, [syncState, syncLogs, syncMcp]);
 
-    let unsub: (() => void) | null = null;
-    void subscribeToBackendEvents({
-      onNavigateTab: (tab) => {
-        if (
-          tab === 'dashboard' ||
-          tab === 'chat' ||
-          tab === 'flux' ||
-          tab === 'tts' ||
-          tab === 'machines' ||
-          tab === 'router' ||
-          tab === 'mcp' ||
-          tab === 'logs' ||
-          tab === 'settings'
-        ) {
-          setView(tab);
-        }
-      },
-      onServiceStateChanged: (runtime) => {
-        setState((prev) =>
-          prev
-            ? {
-                ...prev,
-                services: {
-                  ...prev.services,
-                  [runtime.service]: runtime,
-                },
-              }
-            : prev
+  // Tauri live event subscriptions
+  useBackendEvents({
+    onNavigateTab: (tab) => {
+      if (
+        tab === 'dashboard' ||
+        tab === 'chat' ||
+        tab === 'flux' ||
+        tab === 'tts' ||
+        tab === 'machines' ||
+        tab === 'router' ||
+        tab === 'mcp' ||
+        tab === 'logs' ||
+        tab === 'settings'
+      ) {
+        setView(tab);
+      }
+    },
+    onServiceStateChanged: (runtime) => {
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              services: {
+                ...prev.services,
+                [runtime.service]: runtime,
+              },
+            }
+          : prev
+      );
+    },
+    onUsageUpdated: (usage) => {
+      setUsageLoading(false);
+      setState((prev) => {
+        if (!prev) return prev;
+        const targetId = usage.account_id ?? prev.active_account_id ?? null;
+        const accounts = (prev.accounts ?? []).map((acc) =>
+          (targetId && acc.id === targetId) || (!targetId && acc.is_active)
+            ? { ...acc, usage }
+            : acc
         );
-      },
-      onUsageUpdated: (usage) => {
-        setUsageLoading(false);
-        setState((prev) => {
-          if (!prev) return prev;
-          const targetId = usage.account_id ?? prev.active_account_id ?? null;
-          const accounts = (prev.accounts ?? []).map((acc) =>
-            (targetId && acc.id === targetId) || (!targetId && acc.is_active)
-              ? { ...acc, usage }
-              : acc
-          );
-          const isForActiveAccount =
-            !usage.account_id || usage.account_id === prev.active_account_id;
-          return {
-            ...prev,
-            usage: isForActiveAccount ? usage : prev.usage,
-            accounts,
-          };
-        });
-      },
-      onDriveStateChanged: (drive) => {
-        setState((prev) =>
-          prev
-            ? {
-                ...prev,
-                drive_status: drive.drive_status,
-                drive_auth_url: drive.drive_auth_url,
-                drive_error: drive.drive_error,
-                drive_cache_path: drive.drive_cache_path,
-                drive_account_email: drive.drive_account_email ?? prev.drive_account_email ?? null,
-                drive_used_gb: drive.drive_used_gb ?? prev.drive_used_gb ?? null,
-                drive_total_gb: drive.drive_total_gb ?? prev.drive_total_gb ?? null,
-                drive_cache_used_gb: drive.drive_cache_used_gb ?? prev.drive_cache_used_gb ?? null,
-                drive_persistent_configured:
-                  drive.drive_persistent_configured ?? prev.drive_persistent_configured ?? false,
-              }
-            : prev
-        );
-      },
-      onAccountsUpdated: (accounts) => {
-        setState((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            ...resolveAccountsUpdateState(prev, accounts),
-          };
-        });
-      },
-      onLogAppended: (entry) => {
-        feeds.logs.set((prev) => appendLogEntry(prev, entry));
-      },
-      onMcpActivityUpdated: (record) => {
-        feeds.mcpRecords.set((prev) => upsertMcpRecord(prev, record));
-      },
-      onUpdateAvailable: (info) => {
-        setUpdateInfo(info);
-      },
-      onUpdateProgress: (progress) => {
-        feeds.updateProgress.set(progress);
-      },
-    }).then((fn) => {
-      unsub = fn;
-    });
-
-    return () => {
-      clearTimeout(loadingCap);
-      unsub?.();
-    };
-  }, [syncState, syncLogs, syncMcp, feeds]);
+        const isForActiveAccount =
+          !usage.account_id || usage.account_id === prev.active_account_id;
+        return {
+          ...prev,
+          usage: isForActiveAccount ? usage : prev.usage,
+          accounts,
+        };
+      });
+    },
+    onDriveStateChanged: (drive) => {
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              drive_status: drive.drive_status,
+              drive_auth_url: drive.drive_auth_url,
+              drive_error: drive.drive_error,
+              drive_cache_path: drive.drive_cache_path,
+              drive_account_email: drive.drive_account_email ?? prev.drive_account_email ?? null,
+              drive_used_gb: drive.drive_used_gb ?? prev.drive_used_gb ?? null,
+              drive_total_gb: drive.drive_total_gb ?? prev.drive_total_gb ?? null,
+              drive_cache_used_gb: drive.drive_cache_used_gb ?? prev.drive_cache_used_gb ?? null,
+              drive_persistent_configured:
+                drive.drive_persistent_configured ?? prev.drive_persistent_configured ?? false,
+            }
+          : prev
+      );
+    },
+    onAccountsUpdated: (accounts) => {
+      setState((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          ...resolveAccountsUpdateState(prev, accounts),
+        };
+      });
+    },
+    onLogAppended: (entry) => {
+      feeds.logs.set((prev) => appendLogEntry(prev, entry));
+    },
+    onMcpActivityUpdated: (record) => {
+      feeds.mcpRecords.set((prev) => upsertMcpRecord(prev, record));
+    },
+    onUpdateAvailable: (info) => {
+      setUpdateInfo(info);
+    },
+    onUpdateProgress: (progress) => {
+      feeds.updateProgress.set(progress);
+    },
+  });
 
   // Lightweight fallback polling
   useEffect(() => {

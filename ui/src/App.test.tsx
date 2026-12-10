@@ -1941,6 +1941,15 @@ describe('App Tauri IPC & Live Events Integration', () => {
       expect(await screen.findByText('42%')).toBeInTheDocument();
     });
 
+    it('removes every backend event listener when unmounted before subscribing finishes', async () => {
+      const { unmount } = render(<App />);
+      unmount();
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect([...listeners.keys()]).toEqual([]);
+    });
+
     it('does not re-render the app shell for live logs or unchanged MCP badge counts', async () => {
       const user = userEvent.setup();
       let commits = 0;
