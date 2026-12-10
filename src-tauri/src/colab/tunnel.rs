@@ -901,7 +901,8 @@ pub async fn kill_all_vms(state: &Arc<AppState>) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "Kill All VMs could not stop every VM: {}",
+            "{}: {}",
+            crate::errors::KILL_ALL_PARTIAL_PREFIX,
             failures.join("; ")
         ))
     }

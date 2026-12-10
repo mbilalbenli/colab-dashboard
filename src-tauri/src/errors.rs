@@ -1,0 +1,601 @@
+//! Stable, machine-readable error codes for errors returned to the desktop UI.
+//!
+//! Tauri commands reject with a [`CommandError`], serialized as
+//! `{"code": "ACCOUNT_NOT_FOUND", "message": "Account `x` not found."}`. The `message` is the
+//! same human-readable English text the command returned before codes existed, so anything
+//! that only displays or logs the message keeps working; the UI maps `code` to a localized
+//! message and falls back to the text for [`ErrorCode::Unknown`].
+//!
+//! Internal helpers keep returning `Result<_, String>` (those strings also feed MCP tool
+//! results, the OpenAI/Anthropic gateway, logs and service status text, whose wire formats must
+//! not change). Codes are attached only at the Tauri boundary by [`ErrorCode::classify`], which
+//! matches the message constants and constructors defined here and used at the error origins,
+//! so a reworded message breaks this module's tests instead of silently losing its code.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Stable error codes. Serialized as SCREAMING_SNAKE_CASE strings; never rename a variant's
+/// wire value, only add new ones (the UI treats unknown codes as [`ErrorCode::Unknown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    /// `colab stop` failed; the Colab VM may still be running and consuming compute units.
+    VmStopFailed,
+    /// Kill All VMs stopped some VMs but not all of them.
+    KillAllPartial,
+    /// A duplicate session could not be stopped before re-provisioning.
+    DuplicateStopFailed,
+    /// The update's checksum/signature is missing, so it cannot be verified.
+    UpdateUnverified,
+    /// The update's checksum/signature did not match, or it came from an untrusted location.
+    UpdateVerificationFailed,
+    /// Checking GitHub Releases for updates failed.
+    UpdateCheckFailed,
+    /// Downloading the update failed or was interrupted.
+    UpdateDownloadFailed,
+    /// The downloaded update file is empty or has the wrong size.
+    UpdateFileInvalid,
+    /// The release has no downloadable asset for this platform.
+    UpdateNoAsset,
+    /// Google credentials expired or were revoked; the account must sign in again.
+    AuthRequired,
+    /// The action is blocked while services are running.
+    ServicesActive,
+    /// The OAuth sign-in was cancelled.
+    OauthCancelled,
+    /// The OAuth sign-in timed out waiting for the browser.
+    OauthTimeout,
+    /// The service is sleeping and auto-wake is disabled.
+    ServiceSleeping,
+    /// The referenced Colab account does not exist.
+    AccountNotFound,
+    /// The machine was already stopped / unassigned.
+    AlreadyStopped,
+    /// Unassigning a Colab machine failed.
+    StopFailed,
+    /// A configured port is outside 1-65535.
+    PortRange,
+    /// A configured local port is already taken by another process.
+    PortInUse,
+    /// A remote worker returned an error.
+    WorkerError,
+    /// An upstream streaming response failed.
+    StreamError,
+    /// A connection was refused.
+    ConnectionRefused,
+    /// An operation timed out.
+    Timeout,
+    /// No specific code applies; the UI shows the (sanitized) message.
+    Unknown,
+}
+
+impl ErrorCode {
+    /// Wire value, e.g. `"ACCOUNT_NOT_FOUND"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::VmStopFailed => "VM_STOP_FAILED",
+            Self::KillAllPartial => "KILL_ALL_PARTIAL",
+            Self::DuplicateStopFailed => "DUPLICATE_STOP_FAILED",
+            Self::UpdateUnverified => "UPDATE_UNVERIFIED",
+            Self::UpdateVerificationFailed => "UPDATE_VERIFICATION_FAILED",
+            Self::UpdateCheckFailed => "UPDATE_CHECK_FAILED",
+            Self::UpdateDownloadFailed => "UPDATE_DOWNLOAD_FAILED",
+            Self::UpdateFileInvalid => "UPDATE_FILE_INVALID",
+            Self::UpdateNoAsset => "UPDATE_NO_ASSET",
+            Self::AuthRequired => "AUTH_REQUIRED",
+            Self::ServicesActive => "SERVICES_ACTIVE",
+            Self::OauthCancelled => "OAUTH_CANCELLED",
+            Self::OauthTimeout => "OAUTH_TIMEOUT",
+            Self::ServiceSleeping => "SERVICE_SLEEPING",
+            Self::AccountNotFound => "ACCOUNT_NOT_FOUND",
+            Self::AlreadyStopped => "ALREADY_STOPPED",
+            Self::StopFailed => "STOP_FAILED",
+            Self::PortRange => "PORT_RANGE",
+            Self::PortInUse => "PORT_IN_USE",
+            Self::WorkerError => "WORKER_ERROR",
+            Self::StreamError => "STREAM_ERROR",
+            Self::ConnectionRefused => "CONNECTION_REFUSED",
+            Self::Timeout => "TIMEOUT",
+            Self::Unknown => "UNKNOWN",
+        }
+    }
+
+    /// Assigns a code to a backend error message.
+    ///
+    /// The order mirrors the UI's English fallback in `ui/src/i18n/errorMessages.ts`: stop
+    /// failures first (their details can mention auth or timeouts, but the important news is
+    /// that a VM may still be running), updater integrity before the generic GitHub Releases
+    /// check, and the broad "timed out" match last.
+    pub fn classify(message: &str) -> Self {
+        let lower = message.trim().to_lowercase();
+        if lower.is_empty() {
+            return Self::Unknown;
+        }
+        let starts = |p: &str| lower.starts_with(&p.to_lowercase());
+        let has = |p: &str| lower.contains(&p.to_lowercase());
+
+        if starts(crate::colab::tunnel::STOP_FAILED_PREFIX) {
+            return Self::VmStopFailed;
+        }
+        if starts(KILL_ALL_PARTIAL_PREFIX) {
+            return Self::KillAllPartial;
+        }
+        if starts(DUPLICATE_STOP_FAILED_PREFIX) {
+            return Self::DuplicateStopFailed;
+        }
+        if [
+            "publishes no sha-256 checksum",
+            "has no signed checksum file",
+            "is missing the signature",
+            "checksum file has no sha-256 entry",
+            "malformed sha-256 entry",
+            "malformed update signature",
+        ]
+        .iter()
+        .any(|p| has(p))
+        {
+            return Self::UpdateUnverified;
+        }
+        if [
+            "failed sha-256 verification",
+            "checksum mismatch between",
+            "signature verification failed",
+            "refusing to download update from untrusted location",
+            "does not carry the release version",
+        ]
+        .iter()
+        .any(|p| has(p))
+        {
+            return Self::UpdateVerificationFailed;
+        }
+        if has("github releases") || has("github release json") {
+            return Self::UpdateCheckFailed;
+        }
+        if starts("failed to download update")
+            || starts("download interrupted")
+            || starts("failed to build download client")
+        {
+            return Self::UpdateDownloadFailed;
+        }
+        if has("downloaded update file is empty") || has("downloaded file size mismatch") {
+            return Self::UpdateFileInvalid;
+        }
+        if starts("no downloadable release asset") {
+            return Self::UpdateNoAsset;
+        }
+        if has("invalid_grant") || has("token expired") || contains_word(&lower, "401") {
+            return Self::AuthRequired;
+        }
+        if has(SERVICES_ACTIVE_MARKER) {
+            return Self::ServicesActive;
+        }
+        if has("oauth") && has("cancel") {
+            return Self::OauthCancelled;
+        }
+        if has("oauth") && has("timed out") {
+            return Self::OauthTimeout;
+        }
+        if has("service_sleeping") || (has("sleeping") && has("auto_wake")) {
+            return Self::ServiceSleeping;
+        }
+        if lower.starts_with("account `") && lower.trim_end_matches('.').ends_with("` not found") {
+            return Self::AccountNotFound;
+        }
+        if has(ALREADY_STOPPED_MESSAGE) {
+            return Self::AlreadyStopped;
+        }
+        if starts(UNASSIGN_FAILED_PREFIX)
+            || starts(UNASSIGN_UNEXPECTED_PREFIX)
+            || starts(UNASSIGN_REFUSED_PREFIX)
+        {
+            return Self::StopFailed;
+        }
+        if has(PORT_RANGE_MESSAGE) {
+            return Self::PortRange;
+        }
+        if has(PORT_IN_USE_MARKER) {
+            return Self::PortInUse;
+        }
+        if contains_word(&lower, "worker returned error") {
+            return Self::WorkerError;
+        }
+        if has("upstream streaming error") {
+            return Self::StreamError;
+        }
+        if has("econnrefused") || has("connection refused") {
+            return Self::ConnectionRefused;
+        }
+        if has("timed out") || contains_timeout_word(&lower) {
+            return Self::Timeout;
+        }
+        Self::Unknown
+    }
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// `needle` occurs in `haystack` with no ASCII alphanumeric neighbour (so `401` does not match
+/// inside port `:14012`).
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    haystack.match_indices(needle).any(|(i, _)| {
+        let before = haystack[..i].chars().next_back();
+        let after = haystack[i + needle.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric())
+            && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+    })
+}
+
+/// `timeout` not glued to an identifier with `_` (so `idle_timeout_minutes` does not match).
+fn contains_timeout_word(lower: &str) -> bool {
+    lower
+        .match_indices("timeout")
+        .any(|(i, m)| !lower[..i].ends_with('_') && !lower[i + m.len()..].starts_with('_'))
+}
+
+/// Prefix of the error returned when Kill All VMs leaves some VMs running.
+pub(crate) const KILL_ALL_PARTIAL_PREFIX: &str = "Kill All VMs could not stop every VM";
+/// Prefix of the error returned when a duplicate session survives a stop before re-provisioning.
+pub(crate) const DUPLICATE_STOP_FAILED_PREFIX: &str = "Could not stop existing session";
+/// Marker shared by "cannot switch/remove ... while services are active" errors.
+pub(crate) const SERVICES_ACTIVE_MARKER: &str = "while services are active";
+/// Error returned when the machine to stop was already unassigned.
+pub(crate) const ALREADY_STOPPED_MESSAGE: &str =
+    "The machine is no longer assigned (already stopped).";
+pub(crate) const UNASSIGN_FAILED_PREFIX: &str = "Unassign failed";
+pub(crate) const UNASSIGN_UNEXPECTED_PREFIX: &str = "Unexpected unassign output";
+pub(crate) const UNASSIGN_REFUSED_PREFIX: &str = "Refusing to unassign";
+/// Error returned when the API/MCP port is 0.
+pub(crate) const PORT_RANGE_MESSAGE: &str = "Ports must be between 1 and 65535.";
+/// Inserted into listener bind errors whose OS error is `AddrInUse` (OS wording varies).
+pub(crate) const PORT_IN_USE_MARKER: &str = "port is already in use";
+
+/// Message for an unknown account id.
+pub(crate) fn account_not_found(account_id: &str) -> String {
+    format!("Account `{account_id}` not found.")
+}
+
+/// Error a Tauri command rejects with: `{"code": "...", "message": "..."}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl CommandError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+impl From<String> for CommandError {
+    fn from(message: String) -> Self {
+        Self {
+            code: ErrorCode::classify(&message),
+            message,
+        }
+    }
+}
+
+impl From<&str> for CommandError {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_string())
+    }
+}
+
+/// Result type of Tauri commands.
+pub type CommandResult<T> = Result<T, CommandError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn code(msg: &str) -> ErrorCode {
+        ErrorCode::classify(msg)
+    }
+
+    #[test]
+    fn serializes_as_code_and_message_object() {
+        let err = CommandError::from(account_not_found("acc-1"));
+        assert_eq!(
+            serde_json::to_value(&err).unwrap(),
+            serde_json::json!({"code": "ACCOUNT_NOT_FOUND", "message": "Account `acc-1` not found."})
+        );
+        assert_eq!(err.to_string(), "Account `acc-1` not found.");
+    }
+
+    #[test]
+    fn wire_values_match_as_str_for_every_code() {
+        let all = [
+            ErrorCode::VmStopFailed,
+            ErrorCode::KillAllPartial,
+            ErrorCode::DuplicateStopFailed,
+            ErrorCode::UpdateUnverified,
+            ErrorCode::UpdateVerificationFailed,
+            ErrorCode::UpdateCheckFailed,
+            ErrorCode::UpdateDownloadFailed,
+            ErrorCode::UpdateFileInvalid,
+            ErrorCode::UpdateNoAsset,
+            ErrorCode::AuthRequired,
+            ErrorCode::ServicesActive,
+            ErrorCode::OauthCancelled,
+            ErrorCode::OauthTimeout,
+            ErrorCode::ServiceSleeping,
+            ErrorCode::AccountNotFound,
+            ErrorCode::AlreadyStopped,
+            ErrorCode::StopFailed,
+            ErrorCode::PortRange,
+            ErrorCode::PortInUse,
+            ErrorCode::WorkerError,
+            ErrorCode::StreamError,
+            ErrorCode::ConnectionRefused,
+            ErrorCode::Timeout,
+            ErrorCode::Unknown,
+        ];
+        for c in all {
+            assert_eq!(
+                serde_json::to_value(c).unwrap(),
+                serde_json::json!(c.as_str())
+            );
+            assert_eq!(
+                serde_json::from_value::<ErrorCode>(serde_json::json!(c.as_str())).unwrap(),
+                c
+            );
+        }
+    }
+
+    #[test]
+    fn classifies_origin_constants_and_constructors() {
+        assert_eq!(
+            code(&account_not_found("a@b.c")),
+            ErrorCode::AccountNotFound
+        );
+        assert_eq!(code(ALREADY_STOPPED_MESSAGE), ErrorCode::AlreadyStopped);
+        assert_eq!(code(PORT_RANGE_MESSAGE), ErrorCode::PortRange);
+        assert_eq!(
+            code(&format!(
+                "{}: timed out after 60s; still running",
+                crate::colab::tunnel::STOP_FAILED_PREFIX
+            )),
+            ErrorCode::VmStopFailed
+        );
+        assert_eq!(
+            code(&format!("{KILL_ALL_PARTIAL_PREFIX}: HTTP 401")),
+            ErrorCode::KillAllPartial
+        );
+        assert_eq!(
+            code(&format!(
+                "{DUPLICATE_STOP_FAILED_PREFIX} `x` (hardware T4) before reprovisioning: timed out"
+            )),
+            ErrorCode::DuplicateStopFailed
+        );
+        assert_eq!(
+            code(&format!("Cannot switch accounts {SERVICES_ACTIVE_MARKER} (llm). Stop active services first.")),
+            ErrorCode::ServicesActive
+        );
+        assert_eq!(
+            code(&format!("{UNASSIGN_FAILED_PREFIX}: boom")),
+            ErrorCode::StopFailed
+        );
+        assert_eq!(
+            code(&format!("{UNASSIGN_UNEXPECTED_PREFIX}: ?")),
+            ErrorCode::StopFailed
+        );
+        assert_eq!(
+            code(&format!("{UNASSIGN_REFUSED_PREFIX} invalid endpoint `x`")),
+            ErrorCode::StopFailed
+        );
+        assert_eq!(
+            code(&format!("Failed to bind API server on http://127.0.0.1:18400: {PORT_IN_USE_MARKER} (os error 98)")),
+            ErrorCode::PortInUse
+        );
+    }
+
+    #[test]
+    fn classifies_updater_families_in_priority_order() {
+        // "no checksum" mentions GitHub Releases but is an integrity problem first.
+        assert_eq!(
+            code("Release v1 publishes no SHA-256 checksum; download it manually from GitHub Releases."),
+            ErrorCode::UpdateUnverified
+        );
+        assert_eq!(
+            code("Malformed update signature (expected 64 bytes)"),
+            ErrorCode::UpdateUnverified
+        );
+        assert_eq!(
+            code("Checksum file has no SHA-256 entry for a.AppImage"),
+            ErrorCode::UpdateUnverified
+        );
+        assert_eq!(
+            code("Update signature verification FAILED; refusing to install"),
+            ErrorCode::UpdateVerificationFailed
+        );
+        assert_eq!(
+            code("Failed to reach GitHub Releases API: dns"),
+            ErrorCode::UpdateCheckFailed
+        );
+        assert_eq!(
+            code("Failed to parse GitHub release JSON: eof"),
+            ErrorCode::UpdateCheckFailed
+        );
+        assert_eq!(
+            code("Failed to download update asset: HTTP 404"),
+            ErrorCode::UpdateDownloadFailed
+        );
+        assert_eq!(
+            code("Download interrupted: reset"),
+            ErrorCode::UpdateDownloadFailed
+        );
+        assert_eq!(
+            code("Downloaded update file is empty"),
+            ErrorCode::UpdateFileInvalid
+        );
+        assert_eq!(
+            code("No downloadable release asset for linux"),
+            ErrorCode::UpdateNoAsset
+        );
+    }
+
+    #[test]
+    fn classifies_auth_oauth_and_generic_failures() {
+        assert_eq!(
+            code("OAuth error (400): invalid_grant — bad"),
+            ErrorCode::AuthRequired
+        );
+        assert_eq!(
+            code("Usage request failed: HTTP 401 Unauthorized"),
+            ErrorCode::AuthRequired
+        );
+        assert_eq!(
+            code("OAuth sign-in was cancelled."),
+            ErrorCode::OauthCancelled
+        );
+        assert_eq!(
+            code("Timed out after 300s waiting for OAuth browser callback."),
+            ErrorCode::OauthTimeout
+        );
+        assert_eq!(
+            code("service_sleeping: llm is asleep"),
+            ErrorCode::ServiceSleeping
+        );
+        assert_eq!(
+            code("Upstream streaming error: eof"),
+            ErrorCode::StreamError
+        );
+        assert_eq!(code("Worker returned error 500"), ErrorCode::WorkerError);
+        assert_eq!(
+            code("connect ECONNREFUSED 127.0.0.1:1"),
+            ErrorCode::ConnectionRefused
+        );
+        assert_eq!(
+            code("`colab assign` timed out after 30s"),
+            ErrorCode::Timeout
+        );
+        assert_eq!(code("request timeout"), ErrorCode::Timeout);
+    }
+
+    #[test]
+    fn unrelated_messages_stay_unknown() {
+        assert_eq!(code(""), ErrorCode::Unknown);
+        assert_eq!(code("Failed to write config"), ErrorCode::Unknown);
+        // Port numbers containing 401 and identifiers containing timeout are not matches.
+        assert_eq!(
+            code("Listener on 127.0.0.1:14012 crashed"),
+            ErrorCode::Unknown
+        );
+        assert_eq!(code("invalid idle_timeout_minutes"), ErrorCode::Unknown);
+        // An account-scoped message that merely contains "not found" elsewhere.
+        assert_eq!(code("Model `x` not found in catalog"), ErrorCode::Unknown);
+    }
+
+    /// Codes assigned to errors produced by the real origin functions (not copied literals), so
+    /// rewording a message at its origin without updating the classifier fails here.
+    mod origins {
+        use super::*;
+        use crate::config::AppConfig;
+        use crate::state::AppState;
+        use std::sync::Arc;
+
+        #[test]
+        fn unassign_outcomes() {
+            let gone =
+                crate::machines::interpret_unassign_output(true, "DASH_RESULT not_found", "");
+            assert_eq!(
+                CommandError::from(gone.unwrap_err()).code,
+                ErrorCode::AlreadyStopped
+            );
+            let failed = crate::machines::interpret_unassign_output(false, "", "Traceback: boom");
+            assert_eq!(
+                CommandError::from(failed.unwrap_err()).code,
+                ErrorCode::StopFailed
+            );
+            let odd = crate::machines::interpret_unassign_output(true, "???", "");
+            assert_eq!(
+                CommandError::from(odd.unwrap_err()).code,
+                ErrorCode::StopFailed
+            );
+        }
+
+        #[tokio::test]
+        async fn unknown_account_is_account_not_found() {
+            let state = AppState::new(AppConfig::default());
+            let err = state
+                .remove_account_state("missing@example.com")
+                .await
+                .unwrap_err();
+            let err = CommandError::from(err);
+            assert_eq!(err.code, ErrorCode::AccountNotFound);
+            assert_eq!(err.message, "Account `missing@example.com` not found.");
+            let err = state
+                .switch_active_account_state("missing@example.com")
+                .await
+                .unwrap_err();
+            assert_eq!(CommandError::from(err).code, ErrorCode::AccountNotFound);
+        }
+
+        #[tokio::test]
+        async fn port_zero_is_port_range() {
+            let state = AppState::new(AppConfig::default());
+            let err = crate::api::reconcile_servers(Arc::clone(&state), 0, 0)
+                .await
+                .unwrap_err();
+            assert_eq!(CommandError::from(err).code, ErrorCode::PortRange);
+        }
+
+        #[tokio::test]
+        async fn occupied_port_is_port_in_use() {
+            let blocker = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = blocker.local_addr().unwrap().port();
+            let state = AppState::new(AppConfig::default());
+            let err = crate::api::reconcile_servers(Arc::clone(&state), port, port)
+                .await
+                .unwrap_err();
+            let err = CommandError::from(err);
+            assert_eq!(err.code, ErrorCode::PortInUse, "{}", err.message);
+            assert!(err
+                .message
+                .starts_with("Failed to bind API server on http://127.0.0.1:"));
+            drop(blocker);
+        }
+
+        #[tokio::test]
+        async fn ui_snapshots_carry_service_error_codes_but_mcp_snapshots_do_not() {
+            use crate::config::ServiceId;
+            let state = AppState::new(AppConfig::default());
+            {
+                let mut services = state.services.write().await;
+                let rt = services.get_mut(&ServiceId::QwenVl).expect("qwen runtime");
+                rt.error_message = Some(format!(
+                    "{} `colab-qwen`: boom. It may still be running and consuming compute units; retry Stop.",
+                    crate::colab::tunnel::STOP_FAILED_PREFIX
+                ));
+            }
+            let ui = serde_json::to_value(state.ui_dashboard_snapshot().await).unwrap();
+            assert_eq!(ui["services"]["qwen_vl"]["error_code"], "VM_STOP_FAILED");
+            // Services without an error carry no code.
+            let others = ui["services"].as_object().unwrap();
+            assert!(others
+                .iter()
+                .filter(|(k, _)| k.as_str() != "qwen_vl")
+                .all(|(_, v)| v.get("error_code").is_none()));
+            // The MCP `colab://status` resource and diagnostics keep their previous shape.
+            let raw = serde_json::to_value(state.dashboard_snapshot().await).unwrap();
+            assert!(raw["services"]["qwen_vl"].get("error_code").is_none());
+        }
+    }
+}

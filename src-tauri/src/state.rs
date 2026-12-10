@@ -172,9 +172,23 @@ pub struct ServiceRuntimeState {
     pub progress: ServiceBootProgress,
     #[serde(default)]
     pub resources: Option<VmResources>,
+    /// Stable code for `error_message` (see [`crate::errors::ErrorCode`]). Only filled on
+    /// payloads sent to the desktop UI ([`Self::with_error_code`]); omitted from MCP/diagnostic
+    /// snapshots, which keep their existing shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<crate::errors::ErrorCode>,
 }
 
 impl ServiceRuntimeState {
+    /// Copy for the desktop UI with `error_code` derived from `error_message`.
+    pub fn with_error_code(mut self) -> Self {
+        self.error_code = self
+            .error_message
+            .as_deref()
+            .map(crate::errors::ErrorCode::classify);
+        self
+    }
+
     pub fn initial(service: ServiceId, local_port: u16) -> Self {
         Self {
             service,
@@ -189,6 +203,7 @@ impl ServiceRuntimeState {
             tunnel_connected: false,
             progress: ServiceBootProgress::default(),
             resources: None,
+            error_code: None,
         }
     }
 }
@@ -900,7 +915,7 @@ impl AppState {
             services.get(&service).cloned()
         };
         if let (Some(rt), Some(handle)) = (payload, self.app_handle.read().await.as_ref()) {
-            let _ = handle.emit("service-state-changed", rt);
+            let _ = handle.emit("service-state-changed", rt.with_error_code());
         }
     }
 
@@ -1150,7 +1165,7 @@ impl AppState {
         };
 
         if let (Some(rt), Some(handle)) = (updated, self.app_handle.read().await.as_ref()) {
-            let _ = handle.emit("service-state-changed", rt);
+            let _ = handle.emit("service-state-changed", rt.with_error_code());
         }
     }
 
@@ -1173,7 +1188,7 @@ impl AppState {
             }
         };
         if let (Some(rt), Some(handle)) = (updated, self.app_handle.read().await.as_ref()) {
-            let _ = handle.emit("service-state-changed", rt);
+            let _ = handle.emit("service-state-changed", rt.with_error_code());
         }
     }
 
@@ -1212,7 +1227,7 @@ impl AppState {
         };
 
         if let (Some(rt), Some(handle)) = (updated, self.app_handle.read().await.as_ref()) {
-            let _ = handle.emit("service-state-changed", rt);
+            let _ = handle.emit("service-state-changed", rt.with_error_code());
         }
     }
 
@@ -1789,7 +1804,7 @@ impl AppState {
         let (was_active, active_running) = {
             let guard = self.accounts.read().await;
             if !guard.accounts.iter().any(|a| a.id == account_id) {
-                return Err(format!("Account `{account_id}` not found."));
+                return Err(crate::errors::account_not_found(account_id));
             }
             (
                 guard.active_account_id.as_deref() == Some(account_id),
@@ -1800,7 +1815,8 @@ impl AppState {
         if was_active && !active_running.is_empty() {
             let names: Vec<&str> = active_running.iter().map(|s| s.as_str()).collect();
             return Err(format!(
-                "Cannot remove the active account while services are active ({}). Stop active services first.",
+                "Cannot remove the active account {} ({}). Stop active services first.",
+                crate::errors::SERVICES_ACTIVE_MARKER,
                 names.join(", ")
             ));
         }
@@ -1811,7 +1827,7 @@ impl AppState {
                 .accounts
                 .iter()
                 .position(|a| a.id == account_id)
-                .ok_or_else(|| format!("Account `{account_id}` not found."))?;
+                .ok_or_else(|| crate::errors::account_not_found(account_id))?;
             guard.accounts.remove(idx);
             let dir = guard.account_dir(account_id);
             if was_active {
@@ -1847,7 +1863,7 @@ impl AppState {
         let already_active = {
             let guard = self.accounts.read().await;
             if !guard.accounts.iter().any(|a| a.id == account_id) {
-                return Err(format!("Account `{account_id}` not found."));
+                return Err(crate::errors::account_not_found(account_id));
             }
             guard.active_account_id.as_deref() == Some(account_id)
         };
@@ -1858,14 +1874,15 @@ impl AppState {
                 .await
                 .into_iter()
                 .find(|a| a.id == account_id)
-                .ok_or_else(|| format!("Account `{account_id}` not found."));
+                .ok_or_else(|| crate::errors::account_not_found(account_id));
         }
 
         let active_running = self.active_service_names().await;
         if !active_running.is_empty() {
             let names: Vec<&str> = active_running.iter().map(|s| s.as_str()).collect();
             return Err(format!(
-                "Cannot switch accounts while services are active ({}). Stop active services first.",
+                "Cannot switch accounts {} ({}). Stop active services first.",
+                crate::errors::SERVICES_ACTIVE_MARKER,
                 names.join(", ")
             ));
         }
@@ -1873,7 +1890,7 @@ impl AppState {
         {
             let mut guard = self.accounts.write().await;
             if !guard.accounts.iter().any(|a| a.id == account_id) {
-                return Err(format!("Account `{account_id}` not found."));
+                return Err(crate::errors::account_not_found(account_id));
             }
             guard.active_account_id = Some(account_id.to_string());
             guard.save()?;
@@ -1886,12 +1903,23 @@ impl AppState {
             .await
             .into_iter()
             .find(|a| a.id == account_id)
-            .ok_or_else(|| format!("Account `{account_id}` not found."))
+            .ok_or_else(|| crate::errors::account_not_found(account_id))
     }
 
     pub async fn get_catalog(&self) -> Vec<ModelEntry> {
         let cfg = self.config.read().await;
         load_merged_catalog(&cfg.custom_models)
+    }
+
+    /// [`Self::dashboard_snapshot`] for the desktop UI: services carry `error_code`.
+    pub async fn ui_dashboard_snapshot(&self) -> DashboardState {
+        let mut snap = self.dashboard_snapshot().await;
+        snap.services = snap
+            .services
+            .into_iter()
+            .map(|(id, rt)| (id, rt.with_error_code()))
+            .collect();
+        snap
     }
 
     pub async fn dashboard_snapshot(&self) -> DashboardState {

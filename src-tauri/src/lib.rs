@@ -14,6 +14,7 @@ pub mod process;
 pub mod state;
 pub mod tray;
 pub mod env_check;
+pub mod errors;
 pub mod gateway;
 pub mod updater;
 pub mod usage_history;
@@ -202,7 +203,7 @@ fn validate_external_url(raw: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
+fn open_external_url(url: String) -> Result<(), errors::CommandError> {
     let valid_url = validate_external_url(&url)?;
     #[cfg(target_os = "linux")]
     {
@@ -241,7 +242,7 @@ fn open_external_url(url: String) -> Result<(), String> {
         return Ok(());
     }
     #[allow(unreachable_code)]
-    Err("Unsupported operating system for opening external URLs.".to_string())
+    Err("Unsupported operating system for opening external URLs.".into())
 }
 
 #[tauri::command]

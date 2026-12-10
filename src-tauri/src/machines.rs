@@ -580,14 +580,14 @@ pub(crate) fn interpret_unassign_output(ok: bool, stdout: &str, stderr: &str) ->
         return Ok(());
     }
     if stdout.contains("DASH_RESULT not_found") {
-        return Err("The machine is no longer assigned (already stopped).".to_string());
+        return Err(crate::errors::ALREADY_STOPPED_MESSAGE.to_string());
     }
     let detail = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
     let tail: String = detail.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
     if ok {
-        Err(format!("Unexpected unassign output: {tail}"))
+        Err(format!("{}: {tail}", crate::errors::UNASSIGN_UNEXPECTED_PREFIX))
     } else {
-        Err(format!("Unassign failed: {tail}"))
+        Err(format!("{}: {tail}", crate::errors::UNASSIGN_FAILED_PREFIX))
     }
 }
 
@@ -643,7 +643,7 @@ async fn run_helper(
 
 async fn unassign_endpoint(state: &Arc<AppState>, endpoint: &str) -> Result<(), String> {
     if !is_valid_endpoint(endpoint) {
-        return Err(format!("Refusing to unassign invalid endpoint `{endpoint}`"));
+        return Err(format!("{} invalid endpoint `{endpoint}`", crate::errors::UNASSIGN_REFUSED_PREFIX));
     }
     let (ok, stdout, stderr) =
         run_helper(state, &["dash-unassign", endpoint], UNASSIGN_TIMEOUT_SECS).await?;

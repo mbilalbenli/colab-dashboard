@@ -177,6 +177,19 @@ async fn stop_listener(
     }
 }
 
+/// Error for a failed API/MCP listener bind. `AddrInUse` gets a stable marker because the OS
+/// wording differs per platform.
+fn bind_error_message(label: &str, addr: SocketAddr, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::AddrInUse {
+        format!(
+            "Failed to bind {label} server on http://{addr}: {} ({e})",
+            crate::errors::PORT_IN_USE_MARKER
+        )
+    } else {
+        format!("Failed to bind {label} server on http://{addr}: {e}")
+    }
+}
+
 async fn bind_localhost_listener(
     addr: SocketAddr,
     retry_on_addr_in_use: bool,
@@ -238,7 +251,7 @@ pub async fn reconcile_servers(
     mcp_port: u16,
 ) -> Result<(), String> {
     if api_port == 0 || mcp_port == 0 {
-        return Err("Ports must be between 1 and 65535.".to_string());
+        return Err(crate::errors::PORT_RANGE_MESSAGE.to_string());
     }
 
     let want_shared = api_port == mcp_port;
@@ -296,7 +309,7 @@ pub async fn reconcile_servers(
                     prev_mcp_port,
                 )
                 .await;
-                return Err(format!("Failed to bind API server on http://{addr}: {e}"));
+                return Err(bind_error_message("API", addr, &e));
             }
         }
     } else {
@@ -318,7 +331,7 @@ pub async fn reconcile_servers(
                     prev_mcp_port,
                 )
                 .await;
-                return Err(format!("Failed to bind MCP server on http://{addr}: {e}"));
+                return Err(bind_error_message("MCP", addr, &e));
             }
         }
     } else {

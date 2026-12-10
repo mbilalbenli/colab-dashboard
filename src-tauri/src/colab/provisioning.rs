@@ -695,8 +695,9 @@ async fn start_service_inner(
                 // that is still assigned, orphaning it (untracked, still billing). Abort instead.
                 if let Some(detail) = stop_failure {
                     return Err(format!(
-                        "Could not stop existing session `{session_name}` (hardware {}) before reprovisioning {gpu}: {detail}. \
+                        "{} `{session_name}` (hardware {}) before reprovisioning {gpu}: {detail}. \
                          Refusing to create a duplicate VM; stop it and retry.",
+                        crate::errors::DUPLICATE_STOP_FAILED_PREFIX,
                         existing.hardware.as_deref().unwrap_or("unknown")
                     ));
                 }
