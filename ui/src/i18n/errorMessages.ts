@@ -28,6 +28,15 @@ const CODE_MESSAGES: Record<Exclude<BackendErrorCode, 'UNKNOWN'>, ErrorKey> = {
   STREAM_ERROR: 'streamError',
   CONNECTION_REFUSED: 'connectionRefused',
   TIMEOUT: 'timeout',
+  BIND_FAILED: 'bindFailed',
+  OAUTH_CONFIG_MISSING: 'oauthConfigMissing',
+  OAUTH_FAILED: 'oauthFailed',
+  CLI_TOKEN_MISSING: 'cliTokenMissing',
+  MODEL_INVALID: 'modelInvalid',
+  MODEL_NOT_FOUND: 'modelNotFound',
+  UPDATE_INSTALL_FAILED: 'updateInstallFailed',
+  UPDATE_SOURCE_DIRTY: 'updateSourceDirty',
+  UPDATE_UP_TO_DATE: 'updateUpToDate',
 };
 
 /** Localized message for a backend error code, or `null` for `UNKNOWN` / unrecognised codes. */
@@ -67,6 +76,49 @@ export function formatUserError(err: unknown, t: Translations): string {
   if (lower.startsWith('failed to stop colab vm')) return t.errors.stopMayRun;
   if (lower.startsWith('kill all vms could not stop')) return t.errors.killAllPartial;
   if (lower.startsWith('could not stop existing session')) return t.errors.duplicateGuard;
+  // Messages that end in tool output or OS errors (which may say "401" or "timed out") are
+  // matched by their own prefix first; mirrors `ErrorCode::classify` in errors.rs.
+  if (
+    [
+      'oauth authorization denied',
+      'oauth authorization code or redirect url is empty',
+      'invalid oauth redirect url',
+      'oauth redirect url did not contain',
+      'oauth state mismatch',
+      'oauth loopback callback did not include',
+      'oauth completion cancelled before',
+      'no oauth account flow is currently pending',
+      'failed to bind local oauth callback listener',
+      'failed to read oauth callback port',
+    ].some((p) => lower.startsWith(p))
+  ) {
+    return t.errors.oauthFailed;
+  }
+  if (lower.startsWith('failed to bind ')) {
+    return lower.includes('port is already in use') ? t.errors.portInUse : t.errors.bindFailed;
+  }
+  if (lower.startsWith('oauth client config')) return t.errors.oauthConfigMissing;
+  if (lower.startsWith('no existing google-colab-cli oauth token')) return t.errors.cliTokenMissing;
+  if (lower.startsWith('model `id` and `hf_repo` are required')) return t.errors.modelInvalid;
+  if (lower.startsWith('custom model `')) return t.errors.modelNotFound;
+  if (lower.startsWith('local repository at ')) return t.errors.updateSourceDirty;
+  if (lower.startsWith('already on the latest version')) return t.errors.updateUpToDate;
+  if (
+    [
+      'package installation failed',
+      'failed launching pkexec',
+      'failed moving verified update',
+      'failed to restrict updates directory',
+      'updates directory ',
+      'refusing release asset with unsafe',
+      'refusing update target with unsafe',
+      'git fetch failed',
+      'git pull --ff-only failed',
+      'build failed during self-update',
+    ].some((p) => lower.startsWith(p))
+  ) {
+    return t.errors.updateInstallFailed;
+  }
   // Updater integrity errors. These must precede the generic GitHub Releases check because the
   // "no checksum" message points users at the GitHub Releases page.
   if (

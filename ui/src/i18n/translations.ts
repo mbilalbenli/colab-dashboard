@@ -629,6 +629,15 @@ export interface Translations {
     updateNoAsset: string;
     updateUnverified: string;
     updateVerificationFailed: string;
+    bindFailed: string;
+    oauthConfigMissing: string;
+    oauthFailed: string;
+    cliTokenMissing: string;
+    modelInvalid: string;
+    modelNotFound: string;
+    updateInstallFailed: string;
+    updateSourceDirty: string;
+    updateUpToDate: string;
     generic: string;
   };
 }
@@ -1302,6 +1311,15 @@ export const translations: Record<Language, Translations> = {
       updateNoAsset: 'Bu platform için indirilebilir bir paket bulunamadı. GitHub Releases sayfasından elle güncelleyin.',
       updateUnverified: 'Bu sürümde doğrulanacak bir sağlama toplamı veya imza yok, bu yüzden kurulmadı. GitHub Releases sayfasından elle indirin.',
       updateVerificationFailed: 'İndirilen güncelleme doğrulamayı geçemedi ve kurulmadı. Daha sonra tekrar deneyin veya GitHub Releases sayfasından elle indirin.',
+      bindFailed: 'Yerel API veya MCP sunucusu bu portta başlatılamadı. Ayarlardan farklı bir port deneyin (1024\'ün altındaki portlar ek yetki gerektirebilir).',
+      oauthConfigMissing: 'Google ile oturum açma yapılandırılmamış: OAuth istemci ayarı bulunamadı. google-colab-cli\'yi kurun veya uygulamanın ayar klasörüne oauth_config.json ekleyin.',
+      oauthFailed: 'Google ile oturum açma tamamlanamadı. Oturum açmayı yeniden başlatıp tarayıcıda erişimi onaylayın.',
+      cliTokenMissing: 'Bu bilgisayarda google-colab-cli oturumu bulunamadı. Önce CLI ile oturum açın veya hesabı Google ile ekleyin.',
+      modelInvalid: 'Hem model kimliğini hem Hugging Face deposunu girin.',
+      modelNotFound: 'Bu özel model artık yok. Model listesini yenileyin.',
+      updateInstallFailed: 'Güncelleme kurulamadı. Tekrar deneyin veya GitHub Releases sayfasından elle indirin.',
+      updateSourceDirty: 'Uygulamanın bu kopyasında kaydedilmemiş yerel değişiklikler var, bu yüzden güncellenmedi. Değişiklikleri commit\'leyin veya saklayın ya da sürümü elle indirin.',
+      updateUpToDate: 'Zaten en son sürümü kullanıyorsunuz.',
       generic: 'İşlem tamamlanamadı. Ayrıntılar için Günlükler sekmesini kontrol edin.',
     },
   },
@@ -1973,6 +1991,15 @@ export const translations: Record<Language, Translations> = {
       updateNoAsset: 'No downloadable package was found for this platform. Update manually from the GitHub Releases page.',
       updateUnverified: 'This release has no checksum or signature to verify, so it was not installed. Download it manually from the GitHub Releases page.',
       updateVerificationFailed: 'The downloaded update did not pass verification and was not installed. Try again later, or download it manually from the GitHub Releases page.',
+      bindFailed: 'Could not start the local API or MCP server on this port. Try a different port in Settings (ports below 1024 may need extra permissions).',
+      oauthConfigMissing: 'Google sign-in is not set up: no OAuth client configuration was found. Install google-colab-cli or add an oauth_config.json to the app\'s config folder.',
+      oauthFailed: 'Google sign-in could not be completed. Start sign-in again and approve access in the browser.',
+      cliTokenMissing: 'No google-colab-cli sign-in was found on this computer. Sign in with the CLI first, or add the account with Google instead.',
+      modelInvalid: 'Enter both a model ID and a Hugging Face repo.',
+      modelNotFound: 'This custom model no longer exists. Refresh the model list.',
+      updateInstallFailed: 'The update could not be installed. Try again, or download it manually from the GitHub Releases page.',
+      updateSourceDirty: 'This copy of the app has uncommitted local changes, so it was not updated. Commit or stash them, or download the release manually.',
+      updateUpToDate: 'You are already on the latest version.',
       generic: 'Action could not be completed. Check Logs for details.',
     },
   },
