@@ -1371,7 +1371,7 @@ srv.shutdown()
         // `colab` resolves to a mock whose shebang interpreter is a hanging shell script that
         // leaves a descendant behind; the real CLI and its Python are never touched.
         let guard = MockColabPathGuard::new("#!/bin/sh\nexit 0\n");
-        let fake_py = guard.dir.join("python3");
+        let fake_py = guard.dir.join("fake-interp");
         let pid_file = guard.dir.join("descendant.pid");
         std::fs::write(
             &fake_py,
