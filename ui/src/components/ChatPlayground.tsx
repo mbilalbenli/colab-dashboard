@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import {
   Check,
   ImagePlus,
+  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -473,16 +474,9 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
           )}
 
           {!activeThread || allMessages.length === 0 ? (
-            <div
-              style={{
-                margin: 'auto',
-                textAlign: 'center',
-                maxWidth: 420,
-                color: 'var(--text-muted)',
-                fontSize: 13.5,
-              }}
-            >
-              {t.chat.emptyState}
+            <div className="empty-state">
+              <MessageSquare size={32} strokeWidth={1.5} aria-hidden="true" />
+              <span>{t.chat.emptyState}</span>
             </div>
           ) : (
             <>

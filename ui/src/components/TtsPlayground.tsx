@@ -337,18 +337,8 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
           )}
 
           {clips.length === 0 ? (
-            <div
-              style={{
-                margin: 'auto',
-                textAlign: 'center',
-                color: 'var(--text-muted)',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 10,
-              }}
-            >
-              <Volume2 size={32} strokeWidth={1.5} />
+            <div className="empty-state">
+              <Volume2 size={32} strokeWidth={1.5} aria-hidden="true" />
               <span>{t.tts.emptyHistory}</span>
             </div>
           ) : (

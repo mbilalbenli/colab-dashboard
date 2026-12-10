@@ -362,16 +362,19 @@ export const TrayDetailView: React.FC = () => {
             onClick={() => void loadAll(true)}
             disabled={refreshing}
             title={t.tray.refresh}
+            aria-label={t.tray.refresh}
           >
-            <RefreshCw size={13} className={refreshing ? 'spin' : ''} />
+            <RefreshCw size={13} className={refreshing ? 'spin' : ''} aria-hidden="true" />
           </button>
           <button
             type="button"
-            className="btn btn-sm btn-primary"
+            className="btn btn-sm btn-primary tray-open-btn"
             onClick={() => void openMainDashboard('machines')}
+            aria-label={t.tray.openApp}
+            title={t.tray.openApp}
           >
-            <ExternalLink size={12} />
-            {t.tray.openApp}
+            <ExternalLink size={12} aria-hidden="true" />
+            <span className="tray-open-label">{t.tray.openApp}</span>
           </button>
         </div>
       </header>

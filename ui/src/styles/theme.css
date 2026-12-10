@@ -57,6 +57,11 @@
   padding: 0;
 }
 
+::selection {
+  background: rgba(129, 140, 248, 0.35);
+  color: #fff;
+}
+
 html,
 body,
 #root {
@@ -1765,6 +1770,31 @@ body,
   }
 }
 
+/* Empty states (chat, gallery, audio history) */
+.empty-state {
+  margin: auto;
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.empty-state svg {
+  color: #818cf8;
+  opacity: 0.7;
+  padding: 14px;
+  width: 60px;
+  height: 60px;
+  border-radius: 16px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(99, 102, 241, 0.22);
+}
+
 /* Boot + lazy view loading */
 .app-boot {
   height: 100vh;
@@ -2632,6 +2662,8 @@ body,
   flex-direction: column;
   gap: 8px;
   margin-top: 2px;
+  /* A path field does not need to span a 1600px card. */
+  max-width: 640px;
 }
 
 .onboarding-drive-label {
@@ -3542,14 +3574,28 @@ select:focus-visible,
 .tray-detail-heading {
   min-width: 0;
 }
+/* At the tray window's minimum width, the open-app action collapses to its icon. */
+@media (max-width: 420px) {
+  .tray-open-label {
+    display: none;
+  }
+  .tray-open-btn {
+    width: 30px;
+    padding: 0;
+  }
+}
 .tray-detail-title {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--text-primary);
   line-height: 1.25;
+  /* Wrap to at most two lines next to the actions instead of colliding with them. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .tray-detail-sub {
   font-size: 11px;
