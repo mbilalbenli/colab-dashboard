@@ -2247,4 +2247,114 @@ sys.exit(0)
         assert!(!cleaned.contains("[0;31m"));
         assert!(cleaned.contains("rclone"));
     }
+
+    // ---- Fault injection: subprocess resilience (pipes, stdin, stop failures) ----
+
+    #[cfg(unix)]
+    fn pid_is_alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    /// Mock `colab` whose subcommands exit immediately but leave a descendant (`sleep 30`)
+    /// holding the inherited stdout/stderr pipes. The descendant's PID is written to
+    /// `pid_file`. Unknown subcommands exit 0 without side effects.
+    #[cfg(unix)]
+    fn lingering_descendant_mock(pid_file: &std::path::Path) -> String {
+        format!(
+            r#"#!/usr/bin/env python3
+import subprocess, sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd in ("usage", "stop"):
+    p = subprocess.Popen(["sleep", "30"])
+    open({pid_file}, "w").write(str(p.pid))
+    print("Current balance: 42.0 compute units", flush=True)
+sys.exit(0)
+"#,
+            pid_file = serde_json::to_string(&pid_file.display().to_string()).unwrap(),
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_returns_promptly_when_descendant_holds_stdout_after_exit() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let pid_file = std::env::temp_dir().join(format!("colab-linger-{}", uuid::Uuid::new_v4()));
+        let _mock_guard = MockColabPathGuard::new(&lingering_descendant_mock(&pid_file));
+
+        let started = std::time::Instant::now();
+        let res = timeout(
+            Duration::from_secs(12),
+            run_colab_capture_with_auth_and_pgids(&["usage"], 5, None, None),
+        )
+        .await;
+        let grandchild: Option<u32> = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+        let _ = std::fs::remove_file(&pid_file);
+        let res = res.expect("capture must not hang draining pipes held by a lingering descendant");
+        let (ok, stdout, _) = res.expect("exited child output must still be returned");
+        assert!(ok);
+        assert!(stdout.contains("Current balance: 42.0"), "stdout: {stdout}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let gc = grandchild.expect("mock should record descendant pid");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!pid_is_alive(gc), "lingering descendant {gc} must be reaped, not leaked");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn streaming_returns_promptly_when_descendant_holds_stdout_after_exit() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let pid_file = std::env::temp_dir().join(format!("colab-linger-{}", uuid::Uuid::new_v4()));
+        let _mock_guard = MockColabPathGuard::new(&lingering_descendant_mock(&pid_file));
+        let state = AppState::new(crate::config::AppConfig::default());
+
+        let args = vec!["stop".to_string(), "-s".to_string(), "colabdash-flux".to_string()];
+        let res = timeout(
+            Duration::from_secs(12),
+            run_colab_streaming_inner(&state, ServiceId::Flux, &args, 5, false),
+        )
+        .await;
+        let grandchild: Option<u32> = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+        let _ = std::fs::remove_file(&pid_file);
+        res.expect("streaming run must not hang draining pipes held by a lingering descendant")
+            .expect("child exited 0");
+        let gc = grandchild.expect("mock should record descendant pid");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!pid_is_alive(gc), "lingering descendant {gc} must be reaped, not leaked");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_stdin_write_is_bounded_by_timeout_when_child_never_reads() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        // Never reads stdin; a payload larger than the pipe buffer blocks the writer.
+        let _mock_guard = MockColabPathGuard::new(
+            "#!/usr/bin/env python3\nimport sys, time\nif len(sys.argv) > 1 and sys.argv[1] == 'exec':\n    time.sleep(30)\nsys.exit(0)\n",
+        );
+        let payload = vec![b'#'; 1024 * 1024];
+        let started = std::time::Instant::now();
+        let res = timeout(
+            Duration::from_secs(12),
+            run_colab_capture_with_stdin_auth_and_pgids(
+                &["exec", "-s", "colabdash-flux"],
+                &payload,
+                2,
+                None,
+                None,
+            ),
+        )
+        .await
+        .expect("stdin write must be bounded by the command timeout");
+        let err = res.expect_err("a child that never consumes stdin must time out");
+        assert!(err.contains("timed out"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(8));
+    }
 }

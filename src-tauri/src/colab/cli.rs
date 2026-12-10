@@ -392,27 +392,35 @@ pub(super) async fn run_colab_capture_inner_with_auth_and_pgids(
         None => ProcessGroupDropGuard::new(pid),
     };
 
-    if let Some(bytes) = stdin_data {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(bytes).await;
-            let _ = stdin.shutdown().await;
+    // Feed stdin from a task so a child that never reads it (payload larger than the pipe
+    // buffer) cannot block us outside the timeout/cancel select below. Write errors such as
+    // EPIPE only mean the child exited early; its exit status reports the real outcome.
+    let stdin_task = match (stdin_data, child.stdin.take()) {
+        (Some(bytes), Some(mut stdin)) => {
+            let bytes = bytes.to_vec();
+            Some(tokio::spawn(async move {
+                let _ = stdin.write_all(&bytes).await;
+                let _ = stdin.shutdown().await;
+            }))
         }
-    }
+        _ => None,
+    };
 
-    let stdout_task = child.stdout.take().map(|mut out| {
-        tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let _ = out.read_to_end(&mut buf).await;
-            buf
-        })
-    });
-    let stderr_task = child.stderr.take().map(|mut err| {
-        tokio::spawn(async move {
-            let mut buf = Vec::new();
-            let _ = err.read_to_end(&mut buf).await;
-            buf
-        })
-    });
+    let stdout_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let stderr_buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let stdout_task = child
+        .stdout
+        .take()
+        .map(|out| spawn_pipe_collector(out, Arc::clone(&stdout_buf)));
+    let stderr_task = child
+        .stderr
+        .take()
+        .map(|err| spawn_pipe_collector(err, Arc::clone(&stderr_buf)));
+    let abort_io = |tasks: [&Option<tokio::task::JoinHandle<()>>; 3]| {
+        for t in tasks.into_iter().flatten() {
+            t.abort();
+        }
+    };
 
     let deadline = tokio::time::sleep(Duration::from_secs(timeout_secs));
     tokio::pin!(deadline);
@@ -420,19 +428,11 @@ pub(super) async fn run_colab_capture_inner_with_auth_and_pgids(
     let status = tokio::select! {
         wait_res = child.wait() => {
             match wait_res {
-                Ok(s) => {
-                    guard.disarm();
-                    s
-                }
+                Ok(s) => s,
                 Err(e) => {
                     kill_child_group(&mut child, pid).await;
                     guard.disarm();
-                    if let Some(t) = stdout_task {
-                        t.abort();
-                    }
-                    if let Some(t) = stderr_task {
-                        t.abort();
-                    }
+                    abort_io([&stdin_task, &stdout_task, &stderr_task]);
                     return Err(format!("Failed waiting for `{}`: {e}", invoker.display_path()));
                 }
             }
@@ -440,12 +440,7 @@ pub(super) async fn run_colab_capture_inner_with_auth_and_pgids(
         _ = &mut deadline => {
             kill_child_group(&mut child, pid).await;
             guard.disarm();
-            if let Some(t) = stdout_task {
-                t.abort();
-            }
-            if let Some(t) = stderr_task {
-                t.abort();
-            }
+            abort_io([&stdin_task, &stdout_task, &stderr_task]);
             return Err(format!(
                 "`colab {}` timed out after {timeout_secs}s",
                 args.join(" ")
@@ -461,28 +456,86 @@ pub(super) async fn run_colab_capture_inner_with_auth_and_pgids(
         } => {
             kill_child_group(&mut child, pid).await;
             guard.disarm();
-            if let Some(t) = stdout_task {
-                t.abort();
-            }
-            if let Some(t) = stderr_task {
-                t.abort();
-            }
+            abort_io([&stdin_task, &stdout_task, &stderr_task]);
             return Err("Startup cancelled by user".to_string());
         }
     };
 
-    let stdout_bytes = match stdout_task {
-        Some(t) => t.await.unwrap_or_default(),
-        None => Vec::new(),
-    };
-    let stderr_bytes = match stderr_task {
-        Some(t) => t.await.unwrap_or_default(),
-        None => Vec::new(),
-    };
+    // Keep the drop guard armed (and the group registered) until the pipes are drained, so a
+    // descendant still holding them is killed if we are cancelled during the drain.
+    drain_pipes_after_exit(pid, [stdin_task, stdout_task, stderr_task]).await;
+    guard.disarm();
 
-    let stdout = String::from_utf8_lossy(&stdout_bytes).to_string();
-    let stderr = String::from_utf8_lossy(&stderr_bytes).to_string();
+    let stdout = String::from_utf8_lossy(&take_buf(&stdout_buf)).to_string();
+    let stderr = String::from_utf8_lossy(&take_buf(&stderr_buf)).to_string();
     Ok((status.success(), stdout, stderr))
+}
+
+/// How long to keep reading a child's pipes after the child itself exited. Readers only see
+/// EOF once every holder of the pipe's write end is gone; a descendant that inherited the
+/// pipe (a daemonised helper, a backgrounded `sleep`) would otherwise hang the caller forever.
+pub(super) const PIPE_DRAIN_GRACE: Duration = Duration::from_secs(2);
+
+fn spawn_pipe_collector<R>(
+    mut reader: R,
+    sink: Arc<std::sync::Mutex<Vec<u8>>>,
+) -> tokio::task::JoinHandle<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => sink
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend_from_slice(&chunk[..n]),
+            }
+        }
+    })
+}
+
+fn take_buf(buf: &Arc<std::sync::Mutex<Vec<u8>>>) -> Vec<u8> {
+    std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Waits (bounded) for the I/O tasks of an already-exited child. If they are still running
+/// after [`PIPE_DRAIN_GRACE`], kills what is left of the child's process group (each child
+/// runs in its own session) so the pipes close, then gives the readers one more short window
+/// before aborting them. Returns `true` when lingering descendants had to be killed.
+pub(super) async fn drain_pipes_after_exit<const N: usize>(
+    pid: Option<u32>,
+    tasks: [Option<tokio::task::JoinHandle<()>>; N],
+) -> bool {
+    let mut tasks: Vec<tokio::task::JoinHandle<()>> = tasks.into_iter().flatten().collect();
+    async fn join_unfinished(tasks: &mut [tokio::task::JoinHandle<()>]) {
+        for t in tasks.iter_mut() {
+            // A handle already awaited to completion must not be polled again.
+            if !t.is_finished() {
+                let _ = t.await;
+            }
+        }
+    }
+    if tokio::time::timeout(PIPE_DRAIN_GRACE, join_unfinished(&mut tasks))
+        .await
+        .is_ok()
+    {
+        return false;
+    }
+    if let Some(p) = pid {
+        kill_process_group_sync(p);
+    }
+    if tokio::time::timeout(Duration::from_secs(1), join_unfinished(&mut tasks))
+        .await
+        .is_err()
+    {
+        for t in &tasks {
+            t.abort();
+        }
+    }
+    true
 }
 
 pub(super) async fn run_colab_capture_with_auth_and_pgids(
@@ -631,10 +684,7 @@ pub(super) async fn run_colab_streaming_inner(
     let status = tokio::select! {
         wait_res = child.wait() => {
             match wait_res {
-                Ok(s) => {
-                    guard.disarm();
-                    s
-                }
+                Ok(s) => s,
                 Err(e) => {
                     kill_child_group(&mut child, pid).await;
                     guard.disarm();
@@ -675,12 +725,19 @@ pub(super) async fn run_colab_streaming_inner(
         }
     };
 
-    if let Some(t) = stdout_task {
-        let _ = t.await;
+    if drain_pipes_after_exit(pid, [stdout_task, stderr_task]).await {
+        state
+            .push_log(
+                Some(service),
+                LogLevel::Debug,
+                format!(
+                    "`colab {}` exited but a descendant kept its output open; killed the leftover process group.",
+                    args.join(" ")
+                ),
+            )
+            .await;
     }
-    if let Some(t) = stderr_task {
-        let _ = t.await;
-    }
+    guard.disarm();
 
     if !status.success() {
         let captured = captured_output.lock().await;
