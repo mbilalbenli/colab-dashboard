@@ -1473,6 +1473,16 @@ describe('App Tauri IPC & Live Events Integration', () => {
     expect(region.textContent).not.toMatch(/\/home\/alice/);
   });
 
+  it('keeps the dashboard on screen when a Drive command returns no connection state', async () => {
+    // The e2e IPC bridge answers unknown commands with null; that must not blank the window.
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByTestId('service-card-qwen_vl');
+    await user.click(screen.getByRole('button', { name: translationsEn.quickLaunch.driveSetupPill }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByTestId('service-card-qwen_vl')).toBeInTheDocument();
+  });
+
   it('surfaces a sanitized toast (not an unhandled rejection) when adding a custom model fails', async () => {
     const baseImpl = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {

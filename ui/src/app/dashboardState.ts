@@ -106,11 +106,16 @@ export function applyUsageUpdate(prev: DashboardState, usage: UsageSnapshot): Da
   };
 }
 
-/** Merges a Drive connection update; optional fields keep their previous value when absent. */
+/**
+ * Merges a Drive connection update; optional fields keep their previous value when absent.
+ * A missing update (null/undefined from an older or stubbed backend) leaves the state unchanged
+ * rather than crashing the whole window.
+ */
 export function applyDriveState(
   prev: DashboardState,
-  drive: DriveConnectionState
+  drive: DriveConnectionState | null | undefined
 ): DashboardState {
+  if (!drive || typeof drive !== 'object') return prev;
   return {
     ...prev,
     drive_status: drive.drive_status,

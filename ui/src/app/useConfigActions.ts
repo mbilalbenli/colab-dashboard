@@ -77,7 +77,7 @@ export function useConfigActions(dashboard: DashboardData, showToast: ShowToast)
       const drive = await connectDrive();
       mutationEpochRef.current += 1;
       setState((prev) =>
-        prev
+        prev && drive
           ? {
               ...prev,
               config:
