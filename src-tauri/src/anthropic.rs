@@ -1,4 +1,7 @@
-use crate::api::{ensure_service_ready, mark_upstream_error, render_error};
+use crate::api::{
+    current_request_id, ensure_service_ready, log_not_ready, mark_upstream_error, render_error,
+    scope_request_id, with_request_id,
+};
 use crate::config::ServiceId;
 use crate::state::AppState;
 use axum::body::Body;
@@ -140,7 +143,7 @@ async fn forward_messages(
         };
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
         let wake_state = Arc::clone(&state);
-        tokio::spawn(async move {
+        tokio::spawn(scope_request_id(current_request_id(), async move {
             let wake_fut = ensure_service_ready(&wake_state, ServiceId::QwenVl);
             tokio::pin!(wake_fut);
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
@@ -152,6 +155,7 @@ async fn forward_messages(
                         match res {
                             Ok(port) => break port,
                             Err(err) => {
+                                log_not_ready(ServiceId::QwenVl, &err);
                                 let payload = json!({
                                     "type": "error",
                                     "error": {
@@ -175,11 +179,13 @@ async fn forward_messages(
 
             let url = format!("http://127.0.0.1:{local_port}/v1/chat/completions");
             let timeout_secs = crate::state::upstream_timeout_secs();
-            let req_builder = wake_state
-                .http_client
-                .post(&url)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(upstream_body);
+            let req_builder = with_request_id(
+                wake_state
+                    .http_client
+                    .post(&url)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(upstream_body),
+            );
             let send_res = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_secs),
                 req_builder.send(),
@@ -222,7 +228,7 @@ async fn forward_messages(
                     return;
                 }
             }
-        });
+        }));
 
         let stream = stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|item| (item, rx))
@@ -238,6 +244,7 @@ async fn forward_messages(
     let local_port = match ensure_service_ready(&state, ServiceId::QwenVl).await {
         Ok(port) => port,
         Err(err) => {
+            log_not_ready(ServiceId::QwenVl, &err);
             return render_error(true, err.status, err.code, &err.message);
         }
     };
@@ -255,11 +262,13 @@ async fn forward_messages(
     };
 
     let url = format!("http://127.0.0.1:{local_port}/v1/chat/completions");
-    let mut req_builder = state
-        .http_client
-        .post(&url)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(upstream_body);
+    let mut req_builder = with_request_id(
+        state
+            .http_client
+            .post(&url)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(upstream_body),
+    );
 
     let timeout_secs = crate::state::upstream_timeout_secs();
     if !is_stream {

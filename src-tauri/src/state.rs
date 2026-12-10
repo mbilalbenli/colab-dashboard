@@ -639,6 +639,7 @@ pub struct DashboardState {
 pub struct RuntimeMetricsSnapshot {
     pub http_requests_total: u64,
     pub http_errors_total: u64,
+    pub upstream_errors_total: u64,
     pub provision_attempts_total: u64,
     pub provision_failures_total: u64,
     pub tunnel_reconnects_total: u64,
@@ -652,6 +653,7 @@ pub struct RuntimeMetricsSnapshot {
 pub struct RuntimeMetrics {
     pub http_requests_total: AtomicU64,
     pub http_errors_total: AtomicU64,
+    pub upstream_errors_total: AtomicU64,
     pub provision_attempts_total: AtomicU64,
     pub provision_failures_total: AtomicU64,
     pub tunnel_reconnects_total: AtomicU64,
@@ -666,6 +668,7 @@ impl RuntimeMetrics {
         RuntimeMetricsSnapshot {
             http_requests_total: self.http_requests_total.load(Ordering::Relaxed),
             http_errors_total: self.http_errors_total.load(Ordering::Relaxed),
+            upstream_errors_total: self.upstream_errors_total.load(Ordering::Relaxed),
             provision_attempts_total: self.provision_attempts_total.load(Ordering::Relaxed),
             provision_failures_total: self.provision_failures_total.load(Ordering::Relaxed),
             tunnel_reconnects_total: self.tunnel_reconnects_total.load(Ordering::Relaxed),

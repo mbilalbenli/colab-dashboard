@@ -539,7 +539,10 @@ pub async fn start_service_with_options(
                     .push_log(
                         Some(service),
                         LogLevel::Error,
-                        format!("[{run_id}] Failed to start {service}: {err}"),
+                        format!(
+                            "[{run_id}] Failed to start {service} after {}ms: {err}",
+                            provision_started.elapsed().as_millis()
+                        ),
                     )
                     .await;
                 if state.should_emit_critical_alert(

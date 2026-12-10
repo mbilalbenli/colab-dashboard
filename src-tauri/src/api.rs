@@ -97,6 +97,37 @@ fn anthropic_v1_routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         ))
 }
 
+tokio::task_local! {
+    /// Correlation id of the inbound HTTP request currently being served (and of any task
+    /// it spawns via [`scope_request_id`]).
+    static REQUEST_ID: String;
+}
+
+/// Returns the correlation id of the request being served on this task, if any.
+pub(crate) fn current_request_id() -> Option<String> {
+    REQUEST_ID.try_with(Clone::clone).ok()
+}
+
+/// Runs `fut` with `req_id` as the ambient correlation id (used for spawned stream tasks).
+pub(crate) async fn scope_request_id<F: std::future::Future>(
+    req_id: Option<String>,
+    fut: F,
+) -> F::Output {
+    match req_id {
+        Some(id) => REQUEST_ID.scope(id, fut).await,
+        None => fut.await,
+    }
+}
+
+/// Attaches the ambient `x-request-id` to an outbound worker request so worker logs can be
+/// joined with gateway logs.
+pub(crate) fn with_request_id(mut rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    if let Some(id) = current_request_id() {
+        rb = rb.header("x-request-id", id);
+    }
+    rb
+}
+
 fn resolve_request_id(headers: &HeaderMap) -> String {
     if let Some(raw) = headers.get("x-request-id").and_then(|v| v.to_str().ok()) {
         let trimmed = raw.trim();
@@ -127,7 +158,7 @@ async fn request_correlation_middleware(
         .http_requests_total
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-    let mut resp = next.run(req).await;
+    let mut resp = REQUEST_ID.scope(req_id.clone(), next.run(req)).await;
     let status = resp.status();
     let elapsed_ms = started.elapsed().as_millis() as u64;
 
@@ -860,7 +891,33 @@ pub async fn ensure_service_ready(
     Ok(updated_port)
 }
 
+/// Logs why an API request could not be routed to a worker (sleeping, loading, wake failed...).
+pub(crate) fn log_not_ready(service: ServiceId, err: &ApiReadyError) {
+    tracing::warn!(
+        req_id = current_request_id().as_deref().unwrap_or("-"),
+        service = service.as_str(),
+        code = err.code,
+        status = err.status.as_u16(),
+        "api.service_not_ready"
+    );
+}
+
+/// Counts and logs (redacted, correlated) a failed worker call.
+pub(crate) fn mark_upstream_error_signals(state: &Arc<AppState>, service: ServiceId, err_msg: &str) {
+    state
+        .metrics
+        .upstream_errors_total
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tracing::warn!(
+        req_id = current_request_id().as_deref().unwrap_or("-"),
+        service = service.as_str(),
+        error = %state.redact_for_structured_log(err_msg),
+        "api.upstream_failed"
+    );
+}
+
 pub async fn mark_upstream_error(state: &Arc<AppState>, service: ServiceId, err_msg: String) {
+    mark_upstream_error_signals(state, service, &err_msg);
     {
         let mut services = state.services.write().await;
         if let Some(rt) = services.get_mut(&service) {
@@ -898,7 +955,8 @@ async fn proxy_post_json(
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(32);
         let wake_state = Arc::clone(&state);
         let upstream_path_owned = upstream_path.to_string();
-        tokio::spawn(async move {
+        let spawn_req_id = current_request_id();
+        tokio::spawn(scope_request_id(spawn_req_id, async move {
             use futures_util::StreamExt;
             let wake_fut = ensure_service_ready(&wake_state, service);
             tokio::pin!(wake_fut);
@@ -912,6 +970,7 @@ async fn proxy_post_json(
                         match res {
                             Ok(port) => break port,
                             Err(err) => {
+                                log_not_ready(service, &err);
                                 let payload = json!({
                                     "error": {
                                         "message": err.message,
@@ -935,11 +994,13 @@ async fn proxy_post_json(
 
             let url = format!("http://127.0.0.1:{local_port}{upstream_path_owned}");
             let timeout_secs = crate::state::upstream_timeout_secs();
-            let req_builder = wake_state
-                .http_client
-                .post(&url)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(body);
+            let req_builder = with_request_id(
+                wake_state
+                    .http_client
+                    .post(&url)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(body),
+            );
             let send_res = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_secs),
                 req_builder.send(),
@@ -977,12 +1038,18 @@ async fn proxy_post_json(
                         }
                     }
                     Err(e) => {
+                        tracing::warn!(
+                            req_id = current_request_id().as_deref().unwrap_or("-"),
+                            service = service.as_str(),
+                            error = %e,
+                            "api.upstream_stream_aborted"
+                        );
                         let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
                         return;
                     }
                 }
             }
-        });
+        }));
 
         let stream = futures_util::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|item| (item, rx))
@@ -997,15 +1064,20 @@ async fn proxy_post_json(
 
     let local_port = match ensure_service_ready(&state, service).await {
         Ok(p) => p,
-        Err(err) => return render_error(false, err.status, err.code, &err.message),
+        Err(err) => {
+            log_not_ready(service, &err);
+            return render_error(false, err.status, err.code, &err.message);
+        }
     };
 
     let url = format!("http://127.0.0.1:{local_port}{upstream_path}");
-    let mut req_builder = state
-        .http_client
-        .post(&url)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(body);
+    let mut req_builder = with_request_id(
+        state
+            .http_client
+            .post(&url)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body),
+    );
     let timeout_secs = crate::state::upstream_timeout_secs();
     if !is_stream {
         req_builder = req_builder.timeout(std::time::Duration::from_secs(timeout_secs));
@@ -1572,6 +1644,183 @@ mod tests {
         let rt_after = state.services.read().await.get(&ServiceId::QwenVl).unwrap().clone();
         assert_eq!(rt_after.status, ServiceStatus::Error);
         assert!(!rt_after.tunnel_connected);
+    }
+
+    #[derive(Clone, Default)]
+    struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
+        type Writer = LogCapture;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// Process-wide capture. A scoped `set_default` is flaky here because other tests hit the
+    /// same callsites on other threads while no subscriber is installed (cached interest), so
+    /// install one global JSON subscriber and let each test filter by its own unique ids.
+    fn global_log_capture() -> LogCapture {
+        static CAPTURE: std::sync::OnceLock<LogCapture> = std::sync::OnceLock::new();
+        CAPTURE
+            .get_or_init(|| {
+                let capture = LogCapture::default();
+                let subscriber = tracing_subscriber::fmt()
+                    .json()
+                    .with_writer(capture.clone())
+                    .with_current_span(false)
+                    .finish();
+                tracing::subscriber::set_global_default(subscriber)
+                    .expect("no other test may install a global tracing subscriber");
+                capture
+            })
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn request_id_is_forwarded_upstream_and_upstream_failures_are_logged_with_it() {
+        let seen: Arc<std::sync::Mutex<Vec<Option<String>>>> = Arc::default();
+        let seen_w = Arc::clone(&seen);
+        let mock_worker = Router::new()
+            .route(
+                "/health",
+                get(|| async {
+                    Json(json!({
+                        "status": "ok", "service": "qwen_vl", "model": "test-model",
+                        "loaded": true, "stage": "ready", "percent": 100.0,
+                        "detail": "test", "error": null, "device": "cpu"
+                    }))
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(move |headers: HeaderMap| {
+                    let seen = Arc::clone(&seen_w);
+                    async move {
+                        seen.lock().unwrap().push(
+                            headers
+                                .get("x-request-id")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_string),
+                        );
+                        Json(json!({"id": "x", "choices": []}))
+                    }
+                }),
+            );
+        let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        let mock_handle = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_worker).await;
+        });
+
+        let capture = global_log_capture();
+
+        let state = AppState::new(AppConfig {
+            auto_wake: false,
+            ..Default::default()
+        });
+        {
+            let mut services = state.services.write().await;
+            let rt = services.get_mut(&ServiceId::QwenVl).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.tunnel_connected = true;
+            rt.local_port = mock_port;
+        }
+        let gw = build_router(Arc::clone(&state));
+        let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gw_addr = gw_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(gw_listener, gw).await;
+        });
+        let client = reqwest::Client::new();
+
+        let body = json!({"messages": [{"role": "user", "content": "hi"}]});
+        let ok = client
+            .post(format!("http://{gw_addr}/v1/chat/completions"))
+            .header("x-request-id", "corr-ok-1")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), 200);
+        assert_eq!(
+            seen.lock().unwrap().first().cloned().flatten().as_deref(),
+            Some("corr-ok-1"),
+            "gateway must forward x-request-id to the worker"
+        );
+
+        // Dead worker -> upstream failure must be logged with req_id/service and counted.
+        mock_handle.abort();
+        let dead_port = pick_free_port().await;
+        {
+            let mut services = state.services.write().await;
+            let rt = services.get_mut(&ServiceId::QwenVl).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.tunnel_connected = true;
+            rt.local_port = dead_port;
+        }
+        let dead = client
+            .post(format!("http://{gw_addr}/v1/chat/completions"))
+            .header("x-request-id", "corr-dead-2")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert!(dead.status().is_server_error());
+
+        let out = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        let line = out
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| {
+                v["fields"]["message"] == "api.service_not_ready"
+                    && v["fields"]["req_id"] == "corr-dead-2"
+            })
+            .unwrap_or_else(|| panic!("no correlated upstream failure log in:\n{out}"));
+        assert_eq!(line["level"], "WARN");
+        assert_eq!(line["fields"]["service"], "qwen_vl");
+        assert_eq!(line["fields"]["code"], "tunnel_unhealthy");
+        eprintln!("SERVICE_NOT_READY_LOG_EVIDENCE={line}");
+
+        // A failed worker call (post-readiness) is logged with the ambient id, redacted, and counted.
+        scope_request_id(
+            Some("corr-direct-3".into()),
+            mark_upstream_error(
+                &state,
+                ServiceId::QwenVl,
+                "Upstream worker `qwen_vl` unreachable: connection refused".into(),
+            ),
+        )
+        .await;
+        let out = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        let failed = out
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| {
+                v["fields"]["message"] == "api.upstream_failed"
+                    && v["fields"]["req_id"] == "corr-direct-3"
+            })
+            .unwrap_or_else(|| panic!("no api.upstream_failed log in:\n{out}"));
+        assert_eq!(failed["fields"]["req_id"], "corr-direct-3");
+        assert_eq!(failed["fields"]["service"], "qwen_vl");
+        eprintln!("UPSTREAM_FAILED_LOG_EVIDENCE={failed}");
+
+        let health: Value = client
+            .get(format!("http://{gw_addr}/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(health["metrics"]["upstream_errors_total"].as_u64().unwrap_or(0) >= 1);
     }
 
     #[tokio::test]
