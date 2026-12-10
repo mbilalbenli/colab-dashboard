@@ -548,7 +548,7 @@ async fn ensure_service_for_mcp(
 }
 
 async fn mark_upstream_error(state: &Arc<AppState>, service: ServiceId, err_msg: String) -> String {
-    crate::api::mark_upstream_error_signals(state, service, &err_msg);
+    crate::gateway::mark_upstream_error_signals(state, service, &err_msg);
     {
         let mut services = state.services.write().await;
         if let Some(rt) = services.get_mut(&service) {

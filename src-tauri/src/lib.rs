@@ -14,6 +14,7 @@ pub mod process;
 pub mod state;
 pub mod tray;
 pub mod env_check;
+pub mod gateway;
 pub mod updater;
 pub mod usage_history;
 pub mod watchdog;

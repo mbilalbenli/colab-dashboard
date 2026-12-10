@@ -1,4 +1,4 @@
-use crate::api::{
+use crate::gateway::{
     current_request_id, ensure_service_ready, log_not_ready, mark_upstream_error, render_error,
     scope_request_id, with_request_id,
 };
@@ -108,7 +108,7 @@ pub async fn messages(State(state): State<Arc<AppState>>, body: Bytes) -> Respon
     // for the idle-timeout watchdog.
     let guard = state.begin_request(ServiceId::QwenVl);
     let resp = forward_messages(state, openai_req, req_model, is_stream, estimated_input_tokens).await;
-    crate::api::hold_until_body_done(resp, guard)
+    crate::gateway::hold_until_body_done(resp, guard)
 }
 
 async fn forward_messages(
