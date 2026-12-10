@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { Translations } from '../i18n/translations';
+import { formatUserError } from '../i18n/errorMessages';
 import type {
   LanguageCode,
   MachineInfo,
@@ -49,7 +50,7 @@ const SERIES_COLOR = '#818cf8';
 interface MachinesPageProps {
   t: Translations;
   language: LanguageCode;
-  onToast?: (msg: string) => void;
+  onToast?: (msg: string, tone?: 'info' | 'error') => void;
 }
 
 // ---------- formatting helpers ----------
@@ -837,7 +838,7 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
       onToast?.(`${m.name ?? m.endpoint ?? m.id}: ${tm.stop} ✓`);
       void refreshHistory();
     } catch (e) {
-      onToast?.(String(e));
+      onToast?.(formatUserError(e, t), 'error');
     } finally {
       setStoppingIds((prev) => {
         const next = new Set(prev);

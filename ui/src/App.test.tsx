@@ -1574,4 +1574,23 @@ describe('App Tauri IPC & Live Events Integration', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.activeElement).toBe(chatBtn);
   });
+
+  it('keeps keyboard focus on Back while stepping backwards through the tour', async () => {
+    currentDashboard.config.completed_tour_sections = ['chat', 'flux', 'tts', 'mcp', 'logs', 'settings'];
+    const user = userEvent.setup();
+    render(<App />);
+    const dialog = await screen.findByRole('dialog', {}, { timeout: 3000 });
+    const next = () =>
+      within(dialog).getByRole('button', {
+        name: new RegExp(`${translationsEn.tour.next}|${translationsEn.tour.gotIt}`),
+      });
+    await waitFor(() => expect(document.activeElement).toBe(next()));
+    await user.keyboard('{Enter}');
+    await user.keyboard('{Enter}');
+    const back = within(dialog).getByRole('button', { name: new RegExp(translationsEn.tour.back) });
+    back.focus();
+    await user.keyboard('{Enter}');
+    expect(document.activeElement).toBe(back);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
 });

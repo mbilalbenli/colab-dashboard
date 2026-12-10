@@ -99,9 +99,13 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
     };
   }, [isOpen]);
 
-  // Move focus into the coachmark on every step so keyboard and screen-reader users land on it.
+  // Move focus into the coachmark when it opens (or when the focused control just became
+  // disabled, e.g. Back on the first step). Keep it where it is while the user steps with Back.
   useEffect(() => {
     if (!currentStep) return;
+    const card = cardRef.current;
+    const active = document.activeElement as HTMLButtonElement | null;
+    if (card && active && card.contains(active) && !active.disabled) return;
     primaryRef.current?.focus({ preventScroll: true });
   }, [currentStep]);
 

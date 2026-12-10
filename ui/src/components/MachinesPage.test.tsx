@@ -76,6 +76,25 @@ describe('MachinesPage', () => {
     expect(onToast).toHaveBeenCalled();
   });
 
+  it('reports a failed stop as an error toast with a user-facing message', async () => {
+    const t = translations.en;
+    const user = userEvent.setup();
+    const onToast = vi.fn();
+    const stopSpy = vi
+      .spyOn(api, 'stopMachine')
+      .mockRejectedValue(new Error('Unassign failed: runtime busy'));
+    render(<MachinesPage t={t} language="en" onToast={onToast} />);
+
+    const external = await screen.findByTestId('machine-gpu-t4-s-mock-browser');
+    await user.click(within(external).getByRole('button', { name: t.machines.stop }));
+    const dialog = screen.getByRole('dialog', { name: t.machines.confirmTitle });
+    await user.click(within(dialog).getByRole('button', { name: t.machines.confirmYes }));
+
+    await waitFor(() => expect(onToast).toHaveBeenCalledWith(expect.any(String), 'error'));
+    expect(onToast.mock.calls[0][0]).not.toMatch(/^Error:/);
+    stopSpy.mockRestore();
+  });
+
   it('shows skeletons while loading, then a measuring state before the first load sample', async () => {
     const t = translations.tr;
     render(<MachinesPage t={t} language="tr" />);
