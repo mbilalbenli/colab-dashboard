@@ -543,14 +543,7 @@ pub fn run() {
                     tray::MENU_ID_KILL_ALL => {
                         let st = Arc::clone(&tray_state);
                         tauri::async_runtime::spawn(async move {
-                            if let Err(e) = colab::kill_all_vms(&st).await {
-                                st.push_log(
-                                    None,
-                                    state::LogLevel::Error,
-                                    format!("Tray Kill All VMs failed: {e}"),
-                                )
-                                .await;
-                            }
+                            tray::kill_all_from_tray(&st).await;
                         });
                     }
                     tray::MENU_ID_QUIT => {

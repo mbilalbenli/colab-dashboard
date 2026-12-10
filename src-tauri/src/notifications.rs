@@ -30,6 +30,10 @@ pub enum NotificationEvent {
     CuGuardrailTriggered {
         reason: String,
     },
+    /// "Stop all VMs" (tray or otherwise) failed; some VMs may still be running and billing.
+    KillAllFailed {
+        reason: String,
+    },
     TestNotification,
 }
 
@@ -176,6 +180,15 @@ pub fn format_notification(event: &NotificationEvent, language: &str) -> Notific
                 urgency: NotificationUrgency::Critical,
             }
         }
+        NotificationEvent::KillAllFailed { reason } => NotificationPayload {
+            title: if is_tr {
+                "Tüm VM'ler Durdurulamadı".to_string()
+            } else {
+                "Could Not Stop All VMs".to_string()
+            },
+            body: sanitize_notification_text(reason, 180),
+            urgency: NotificationUrgency::Critical,
+        },
         NotificationEvent::TestNotification => NotificationPayload {
             title: if is_tr {
                 "Colab Dashboard Bildirimleri Aktif".to_string()

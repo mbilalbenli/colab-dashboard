@@ -360,9 +360,48 @@ pub fn build_tray_menu(app: &AppHandle, summary: &TraySummary) -> tauri::Result<
         .build()
 }
 
+/// Localized title of the tray Resource Details window.
+pub fn detail_window_title(turkish: bool) -> &'static str {
+    if turkish {
+        "Colab Dashboard — Kaynak Detayları"
+    } else {
+        "Colab Dashboard — Resource Details"
+    }
+}
+
+/// Runs "Stop all VMs" from the tray. A failure is logged and surfaced as an OS notification,
+/// because the tray has no other UI to show it and surviving VMs keep billing.
+pub async fn kill_all_from_tray(state: &Arc<AppState>) {
+    if let Err(e) = crate::colab::kill_all_vms(state).await {
+        state
+            .push_log(
+                None,
+                crate::state::LogLevel::Error,
+                format!("Tray Kill All VMs failed: {e}"),
+            )
+            .await;
+        crate::notifications::send_system_notification(
+            state,
+            crate::notifications::NotificationEvent::KillAllFailed { reason: e },
+        )
+        .await;
+    }
+}
+
 /// Opens or focuses the compact Resource Details window triggered from the system tray.
 pub fn open_or_focus_detail_window(app: &AppHandle) {
+    let turkish = app
+        .try_state::<Arc<AppState>>()
+        .and_then(|st| {
+            st.config
+                .try_read()
+                .ok()
+                .map(|c| c.language.trim().eq_ignore_ascii_case("tr"))
+        })
+        .unwrap_or(false);
+    let title = detail_window_title(turkish);
     if let Some(win) = app.get_webview_window(TRAY_DETAIL_WINDOW_LABEL) {
+        let _ = win.set_title(title);
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
@@ -375,7 +414,7 @@ pub fn open_or_focus_detail_window(app: &AppHandle) {
         TRAY_DETAIL_WINDOW_LABEL,
         WebviewUrl::App("index.html#/tray-detail".into()),
     )
-    .title("Colab Dashboard — Resource Details")
+    .title(title)
     .inner_size(440.0, 560.0)
     .min_inner_size(360.0, 400.0)
     .resizable(true)
@@ -573,6 +612,47 @@ pub fn spawn_tray_sync_loop(app: AppHandle, state: Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detail_window_title_is_localized() {
+        assert_eq!(detail_window_title(false), "Colab Dashboard — Resource Details");
+        assert_eq!(detail_window_title(true), "Colab Dashboard — Kaynak Detayları");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tray_kill_all_failure_sends_a_localized_notification() {
+        use crate::test_support::{MockColabPathGuard, COLAB_PATH_LOCK};
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        let _mock = MockColabPathGuard::new(
+            r#"#!/usr/bin/env python3
+import sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "sessions":
+    print("[colabdash-flux] gpu-l4-s-abc | Hardware: L4 | Shape: Standard | Variant: GPU")
+elif cmd == "stop":
+    print("[colab] Error: HTTP 503 Service Unavailable", file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+"#,
+        );
+        let state = AppState::new(AppConfig {
+            notifications_enabled: true,
+            language: "tr".to_string(),
+            ..AppConfig::default()
+        });
+        kill_all_from_tray(&state).await;
+        let sent = state.sent_notifications();
+        assert_eq!(sent.len(), 1, "failed Kill All must notify: {sent:?}");
+        assert_eq!(sent[0].title, "Tüm VM'ler Durdurulamadı");
+        assert_eq!(sent[0].urgency, crate::notifications::NotificationUrgency::Critical);
+        assert!(state
+            .logs
+            .read()
+            .await
+            .iter()
+            .any(|l| l.message.contains("Tray Kill All VMs failed")));
+    }
     use crate::config::AppConfig;
     use crate::machines::{GpuLoad, MachineInfo, MachineLoad};
     use chrono::Utc;
