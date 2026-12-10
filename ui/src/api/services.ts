@@ -10,6 +10,7 @@ import type {
   ServiceRuntimeState,
 } from '../types/api';
 import { invoke, isTauriEnv } from './client';
+import { applyConfigPatch, type ConfigPatch } from './configPatch';
 import {
   activeMockServices,
   buildMockDashboard,
@@ -31,28 +32,40 @@ export async function getConfig(): Promise<AppConfig> {
   return invoke<AppConfig>('get_config');
 }
 
-export async function saveConfig(config: AppConfig): Promise<AppConfig> {
-  if (!isTauriEnv()) {
-    const prevUseDrive = mockState.config.use_drive_cache;
-    mockState.config = structuredClone(config);
-    mockState.drive.drive_cache_path = mockState.config.drive_cache_path;
-    if (!mockState.config.use_drive_cache) {
-      mockState.drive.drive_status = 'disabled';
-      mockState.drive.drive_auth_url = null;
-      mockState.drive.drive_error = null;
-    } else if (
-      !prevUseDrive ||
-      mockState.drive.drive_status === 'disabled' ||
-      mockState.drive.drive_status === 'error'
-    ) {
-      mockState.drive.drive_status = 'configured';
-      mockState.drive.drive_auth_url = null;
-      mockState.drive.drive_error = null;
-    }
-    pushMockLog(null, 'info', 'Configuration saved (mock).');
-    return structuredClone(mockState.config);
+function applyMockConfig(config: AppConfig): AppConfig {
+  const prevUseDrive = mockState.config.use_drive_cache;
+  mockState.config = structuredClone(config);
+  mockState.drive.drive_cache_path = mockState.config.drive_cache_path;
+  if (!mockState.config.use_drive_cache) {
+    mockState.drive.drive_status = 'disabled';
+    mockState.drive.drive_auth_url = null;
+    mockState.drive.drive_error = null;
+  } else if (
+    !prevUseDrive ||
+    mockState.drive.drive_status === 'disabled' ||
+    mockState.drive.drive_status === 'error'
+  ) {
+    mockState.drive.drive_status = 'configured';
+    mockState.drive.drive_auth_url = null;
+    mockState.drive.drive_error = null;
   }
+  pushMockLog(null, 'info', 'Configuration saved (mock).');
+  return structuredClone(mockState.config);
+}
+
+/**
+ * Replaces the whole backend config. Kept for compatibility: prefer {@link updateConfig}, which
+ * cannot overwrite fields changed meanwhile by another writer.
+ */
+export async function saveConfig(config: AppConfig): Promise<AppConfig> {
+  if (!isTauriEnv()) return applyMockConfig(config);
   return invoke<AppConfig>('save_config', { config });
+}
+
+/** Applies only the given fields to the latest backend config and returns the result. */
+export async function updateConfig(patch: ConfigPatch): Promise<AppConfig> {
+  if (!isTauriEnv()) return applyMockConfig(applyConfigPatch(mockState.config, patch));
+  return invoke<AppConfig>('update_config', { patch });
 }
 
 export async function checkColabSetup(): Promise<ColabSetupStatus> {

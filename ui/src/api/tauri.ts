@@ -38,7 +38,9 @@ export {
   startServiceWithOptions,
   stopService,
   stopServices,
+  updateConfig,
 } from './services';
+export { diffConfig, type ConfigPatch } from './configPatch';
 export {
   getUsageHistory,
   listMachines,

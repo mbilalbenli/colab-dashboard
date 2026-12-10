@@ -37,6 +37,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 import { App, TOAST_DURATION_MS } from './App';
+import { applyConfigPatch, type ConfigPatch } from './api/configPatch';
 import { TUTORIAL_SHA } from './tour/tutorialSha';
 import { translations } from './i18n/translations';
 
@@ -193,6 +194,13 @@ describe('App Tauri IPC & Live Events Integration', () => {
           return currentSetupStatus ? structuredClone(currentSetupStatus) : null;
         case 'save_config': {
           const nextCfg = args?.config as AppConfig;
+          currentDashboard.config = structuredClone(nextCfg);
+          currentDashboard.drive_cache_path = nextCfg.drive_cache_path;
+          currentDashboard.drive_status = nextCfg.use_drive_cache ? 'configured' : 'disabled';
+          return structuredClone(nextCfg);
+        }
+        case 'update_config': {
+          const nextCfg = applyConfigPatch(currentDashboard.config, args?.patch as ConfigPatch);
           currentDashboard.config = structuredClone(nextCfg);
           currentDashboard.drive_cache_path = nextCfg.drive_cache_path;
           currentDashboard.drive_status = nextCfg.use_drive_cache ? 'configured' : 'disabled';
@@ -1099,12 +1107,12 @@ describe('App Tauri IPC & Live Events Integration', () => {
     await user.click(screen.getByTestId('onboarding-enable-drive'));
 
     await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith('save_config', {
-        config: expect.objectContaining({
+      expect(invokeMock).toHaveBeenCalledWith('update_config', {
+        patch: {
           use_drive_cache: true,
           drive_cache_path: '/content/drive/MyDrive/custom-onboarding',
           onboarding_dismissed: true,
-        }),
+        },
       });
       expect(screen.queryByTestId('onboarding-setup-card')).not.toBeInTheDocument();
     });
@@ -1183,7 +1191,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
     const generatedKey = (screen.getByTestId('settings-api-key-input') as HTMLInputElement).value;
     expect(generatedKey).toMatch(/^sk-colab-/);
 
-    // Note: save_config mock intentionally does NOT update currentDashboard.api_base_url;
+    // Note: update_config mock intentionally does NOT update currentDashboard.api_base_url;
     // handleSaveConfig must recompute api_base_url, openai_base_url, anthropic_base_url from saved.api_port!
     await user.click(screen.getAllByRole('button', { name: 'Save' })[0]);
 
@@ -1227,6 +1235,44 @@ describe('App Tauri IPC & Live Events Integration', () => {
     function tKeyOrRegex() {
       return /^Generate$/i;
     }
+  });
+
+  it('does not overwrite custom models added by another writer when Settings saves from a stale copy', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('topbar-api-pill')).toHaveTextContent('127.0.0.1:8765');
+    });
+
+    // The MCP add-model tool adds a custom model after the UI loaded its config copy.
+    const mcpModel = {
+      id: 'mcp-added',
+      service: 'qwen_vl',
+      name: 'MCP model',
+      description_en: 'added via MCP',
+      hf_repo: 'org/mcp-added',
+      recommended_gpu: 'T4',
+    } as unknown as AppConfig['custom_models'][number];
+    currentDashboard.config.custom_models = [mcpModel];
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    const apiCard = (await screen.findByTestId('settings-openai-url-row')).closest('div.card')!;
+    const portInput = apiCard.querySelector('input[type="number"]') as HTMLInputElement;
+    await user.clear(portInput);
+    await user.type(portInput, '9123');
+    await user.click(screen.getAllByRole('button', { name: 'Save' })[0]);
+
+    await waitFor(() => expect(currentDashboard.config.api_port).toBe(9123));
+    expect(currentDashboard.config.custom_models).toEqual([mcpModel]);
+    expect(currentDashboard.config.completed_tour_sections).toEqual(
+      buildDashboard().config.completed_tour_sections
+    );
+    const updateCalls = invokeMock.mock.calls.filter((c) => c[0] === 'update_config');
+    expect(updateCalls).toHaveLength(1);
+    expect((updateCalls[0][1] as { patch: Record<string, unknown> }).patch).toEqual({
+      api_port: 9123,
+    });
+    expect(invokeMock).not.toHaveBeenCalledWith('save_config', expect.anything());
   });
 
   it('displays live VM resources from service-state-changed and dispatches selective vs all VM shutdown via TopBar confirmation', async () => {
@@ -1390,18 +1436,18 @@ describe('App Tauri IPC & Live Events Integration', () => {
       expect(invokeMock.mock.calls.filter((c) => c[0] === 'check_colab_setup')).toHaveLength(1);
     });
   });
-  it('applies rapid service config edits cumulatively and in order while save_config is in flight', async () => {
+  it('applies rapid service config edits cumulatively and in order while update_config is in flight', async () => {
     const baseImpl = invokeMock.getMockImplementation()!;
-    const pendingSaves: Array<{ cfg: AppConfig; resolve: (c: AppConfig) => void }> = [];
+    const pendingSaves: Array<{ patch: ConfigPatch; resolve: () => void }> = [];
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === 'save_config') {
-        const cfg = structuredClone(args?.config as AppConfig);
+      if (cmd === 'update_config') {
+        const patch = structuredClone(args?.patch as ConfigPatch);
         return new Promise<AppConfig>((resolve) => {
           pendingSaves.push({
-            cfg,
-            resolve: (c) => {
-              currentDashboard.config = structuredClone(c);
-              resolve(structuredClone(c));
+            patch,
+            resolve: () => {
+              currentDashboard.config = applyConfigPatch(currentDashboard.config, patch);
+              resolve(structuredClone(currentDashboard.config));
             },
           });
         });
@@ -1417,17 +1463,18 @@ describe('App Tauri IPC & Live Events Integration', () => {
     await user.click(within(retryBox).getByRole('button', { name: 'L4' }));
     await user.click(within(retryBox).getByRole('button', { name: 'A100' }));
 
-    // Settle saves one by one, echoing what was sent.
+    // Settle saves one by one, applying each patch to the backend config.
     for (let i = 0; i < 10 && (pendingSaves.length > 0); i++) {
       const next = pendingSaves.shift()!;
       await act(async () => {
-        next.resolve(next.cfg);
+        next.resolve();
       });
     }
 
-    const saveCalls = invokeMock.mock.calls.filter((c) => c[0] === 'save_config');
-    const lastSent = (saveCalls[saveCalls.length - 1][1] as { config: AppConfig }).config;
-    expect(lastSent.services.qwen_vl.retry_gpus).toEqual(['L4', 'A100']);
+    const saveCalls = invokeMock.mock.calls.filter((c) => c[0] === 'update_config');
+    const lastSent = (saveCalls[saveCalls.length - 1][1] as { patch: ConfigPatch }).patch;
+    // Only the edited service field is sent, never the whole config.
+    expect(lastSent).toEqual({ services: { qwen_vl: { retry_gpus: ['L4', 'A100'] } } });
     expect(currentDashboard.config.services.qwen_vl.retry_gpus).toEqual(['L4', 'A100']);
     await waitFor(() => expect(retryBox).toHaveTextContent('L4, A100'));
   });
@@ -1435,7 +1482,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
   it('surfaces a toast and rolls back when a service config save fails', async () => {
     const baseImpl = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === 'save_config') throw new Error('config write failed: disk full');
+      if (cmd === 'update_config') throw new Error('config write failed: disk full');
       return baseImpl(cmd, args);
     });
 
@@ -1530,7 +1577,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
   it('keeps a repeated identical toast visible for its full duration', async () => {
     const baseImpl = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === 'save_config') throw new Error('config write failed: disk full');
+      if (cmd === 'update_config') throw new Error('config write failed: disk full');
       return baseImpl(cmd, args);
     });
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -1565,7 +1612,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
   it('announces error toasts in a persistent live region and lets the user dismiss them', async () => {
     const baseImpl = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === 'save_config') throw new Error('config write failed: disk full');
+      if (cmd === 'update_config') throw new Error('config write failed: disk full');
       return baseImpl(cmd, args);
     });
     const user = userEvent.setup();

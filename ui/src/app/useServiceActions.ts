@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { AppConfig, ServiceConfig, ServiceId } from '../types/api';
 import { formatUserError } from '../i18n/errorMessages';
-import { killAllVms, saveConfig, startService, stopService, stopServices } from '../api/tauri';
+import { killAllVms, startService, stopService, stopServices, updateConfig } from '../api/tauri';
 import { normalizeDashboardState } from './dashboardState';
 import type { DashboardData } from './useDashboardData';
 import type { ShowToast } from './useToast';
@@ -49,7 +49,11 @@ export function useServiceActions(
     mutationEpochRef.current += 1;
     setState((prev) => (prev ? { ...prev, config: nextConfig } : prev));
 
-    const run = configSaveChainRef.current.then(() => saveConfig(nextConfig));
+    // Send only this edit: the backend merges it into its latest config, so the save cannot
+    // overwrite fields (custom models, tour progress) changed elsewhere since the UI loaded.
+    const run = configSaveChainRef.current.then(() =>
+      updateConfig({ services: { [serviceId]: patch } })
+    );
     configSaveChainRef.current = run.catch(() => undefined);
     let failed = false;
     try {

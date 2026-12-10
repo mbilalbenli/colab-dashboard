@@ -5,10 +5,11 @@ import {
   addCustomModel,
   confirmDriveAuth,
   connectDrive,
+  diffConfig,
   getDashboardState,
   removeCustomModel,
-  saveConfig,
   setupPersistentDrive,
+  updateConfig,
 } from '../api/tauri';
 import { applyDriveState, buildRouterUrls, normalizeDashboardState } from './dashboardState';
 import type { DashboardData } from './useDashboardData';
@@ -18,10 +19,13 @@ import type { ShowToast } from './useToast';
 export function useConfigActions(dashboard: DashboardData, showToast: ShowToast) {
   const { state, setState, t, mutationEpochRef } = dashboard;
 
+  // Callers pass a full config built from the copy they rendered (`state.config`); only the
+  // fields that differ from it are sent, so a stale copy cannot overwrite custom models or tour
+  // progress another writer stored meanwhile.
   const handleSaveConfig = async (nextConfig: AppConfig) => {
     mutationEpochRef.current += 1;
     try {
-      const saved = await saveConfig(nextConfig);
+      const saved = await updateConfig(state ? diffConfig(state.config, nextConfig) : nextConfig);
       mutationEpochRef.current += 1;
       const urls = buildRouterUrls(saved.api_port);
       const portToken = `:${saved.api_port}/`;
