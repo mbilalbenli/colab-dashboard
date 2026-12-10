@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, List, Tuple
+import os
+import signal
+import socket
+import time
+from pathlib import Path
+from typing import Any, Callable, List, Optional, Tuple
 
 import httpx
 import pytest
 
-from harness.launcher import resolve_default_model_id
+from harness.launcher import find_lingering_pids, resolve_default_model_id
 
 
 def _parse_sse_events(body_text: str) -> List[Tuple[str, dict[str, Any]]]:
@@ -116,3 +121,87 @@ def test_t5_02_mcp_multibyte_turkish_prompt_and_reply_straddling_preview_offsets
     for run in runs_json["runs"]:
         if run["tool_name"] == "colab_chat":
             assert run["arguments_preview"].endswith("...")
+
+
+def _argv(pid: int) -> List[str]:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return []
+    return [a.decode("utf-8", errors="replace") for a in raw.split(b"\0") if a]
+
+
+def _alive(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return ") Z " not in stat
+
+
+def _display_server_pid(app_pid: int) -> Optional[int]:
+    """The Xvfb that xvfb-run started next to the app (same process group)."""
+    pgid = os.getpgid(app_pid)
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        argv = _argv(int(entry.name))
+        try:
+            if argv and Path(argv[0]).name == "Xvfb" and os.getpgid(int(entry.name)) == pgid:
+                return int(entry.name)
+        except OSError:
+            continue
+    return None
+
+
+@pytest.mark.tier5
+@pytest.mark.m1
+@pytest.mark.r1
+@pytest.mark.timeout(90)
+@pytest.mark.parametrize("death", ["display_lost", "sigkill"])
+def test_t5_03_abrupt_app_death_does_not_orphan_ssh_tunnel(
+    death: str,
+    start_worker: Callable[..., Any],
+    start_dashboard: Callable[..., Any],
+    ephemeral_ports: dict[str, int],
+) -> None:
+    """T5-03: When the app dies without running its shutdown cleanup (GTK `_exit`s on a lost
+    display connection; SIGKILL/crash/OOM), its ssh port-forward tunnel must die with it instead
+    of holding the local port open."""
+    start_worker("qwen_vl")
+    dash = start_dashboard()
+    res = dash.mcp_rpc("tools/call", {"name": "colab_start_service", "arguments": {"service": "qwen_vl"}})
+    assert res["result"].get("isError") is not True
+
+    marker = dash.env["COLAB_E2E_SANDBOX_MARKER"]
+    tunnels = [
+        p for p in find_lingering_pids(marker) if any(Path(a).name == "ssh" for a in _argv(p)[:2]) and "-N" in _argv(p)
+    ]
+    assert tunnels, "expected a running ssh -N tunnel after colab_start_service"
+    app_pids = dash.app_pids()
+    assert len(app_pids) == 1
+
+    if death == "display_lost":
+        xvfb = _display_server_pid(app_pids[0])
+        if xvfb is None:
+            pytest.skip("app is not running under xvfb-run")
+        os.kill(xvfb, signal.SIGTERM)
+    else:
+        os.kill(app_pids[0], signal.SIGKILL)
+
+    deadline = time.monotonic() + 5.0
+    while _alive(app_pids[0]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _alive(app_pids[0]), "the app should exit once it loses its display / is killed"
+
+    deadline = time.monotonic() + 3.0
+    while any(_alive(p) for p in tunnels) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    orphans = [p for p in tunnels if _alive(p)]
+    assert orphans == [], f"ssh tunnel outlived the app: {[_argv(p) for p in orphans]}"
+
+    # Nothing listens on the forwarded local port any more, so the next launch can bind it
+    # (SO_REUSEADDR, like ssh's own listener, only skips TIME_WAIT left by closed connections).
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", ephemeral_ports["qwen_local_port"]))
