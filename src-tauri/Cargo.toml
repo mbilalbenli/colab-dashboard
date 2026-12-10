@@ -8,7 +8,9 @@ edition = "2021"
 
 [lib]
 name = "colab_dashboard_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop-only: the binary links the rlib. staticlib/cdylib are only needed for
+# Tauri mobile targets and each added ~1.3 GB per debug build in target/.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -33,3 +35,9 @@ sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Dependencies are rarely stepped through in a debugger; dropping their debug
+# info keeps target/ small and speeds up linking. Our own crate keeps full
+# debug info for debugging and backtraces.
+[profile.dev.package."*"]
+debug = false

@@ -83,6 +83,8 @@ if [[ "$NO_BUILD" == "false" ]] && needs_rebuild; then
   mkdir -p "$(dirname "$FINGERPRINT_FILE")"
   compute_source_fingerprint > "$FINGERPRINT_FILE"
   DID_REBUILD=true
+  # Drop stale copies of our own crates so target/ does not grow unbounded.
+  "$ROOT_DIR/scripts/prune-target.sh" || true
 fi
 
 running_differs() {
