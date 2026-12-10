@@ -202,6 +202,10 @@ RUST_E2E_MAP: Dict[str, List[str]] = {
     "watchdog.rs": E2E_RESOURCES_SHUTDOWN_TESTS,
 }
 
+# Modules extracted from App.tsx; they select the same e2e tests as App.tsx.
+UI_APP_SHELL_PREFIXES = ("ui/src/app/",)
+UI_APP_SHELL_FILES = ("ui/src/store/valueStore.ts",)
+
 UI_E2E_MAP: Dict[str, List[str]] = {
     "ui/src/App.tsx": [
         "e2e/tests/test_tier1_f1_f3_drive_onboarding.py",
@@ -1018,6 +1022,9 @@ def plan_impact(
             if not is_ui_unit_test:
                 if path in UI_E2E_MAP:
                     e2e_files.update(UI_E2E_MAP[path])
+                elif path.startswith(UI_APP_SHELL_PREFIXES) or path in UI_APP_SHELL_FILES:
+                    # Code split out of App.tsx runs the same user flows.
+                    e2e_files.update(UI_E2E_MAP["ui/src/App.tsx"])
                 elif path.startswith("ui/src/components/"):
                     e2e_files.update(E2E_FEATURES_BOUNDARIES_TESTS)
 

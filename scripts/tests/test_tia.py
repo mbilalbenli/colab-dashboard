@@ -400,3 +400,15 @@ def test_no_full_suite_keeps_broad_module_strictly_targeted():
     rust_cmd = _cmd_by_suite(plan, "rust")[0]
     assert "--" in rust_cmd.argv
     assert "config::tests" in rust_cmd.argv
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["ui/src/app/useDashboardData.ts", "ui/src/app/Sidebar.tsx", "ui/src/store/valueStore.ts"],
+)
+def test_code_moved_out_of_app_tsx_selects_the_same_e2e_tests_as_app_tsx(path: str):
+    expected = set(tia.UI_E2E_MAP["ui/src/App.tsx"])
+    plan = tia.plan_impact(REPO_ROOT, files=[path])
+    e2e_cmds = _cmd_by_suite(plan, "e2e")
+    assert len(e2e_cmds) == 1
+    assert expected <= set(e2e_cmds[0].argv)
