@@ -6,7 +6,6 @@ import {
   Check,
   ChevronDown,
   Code2,
-  Copy,
   Cpu,
   Download,
   Flame,
@@ -30,6 +29,8 @@ import type { Translations } from '../i18n/translations';
 import { TOUR_SECTION_ORDER } from '../tour/tourSteps';
 import { formatClockTime } from '../lib/datetime';
 import { formatUserError } from '../i18n/errorMessages';
+import { useCopyFeedback } from '../lib/useCopyFeedback';
+import { CopyIcon } from './CopyIcon';
 
 const SERVICE_ORDER: ServiceId[] = ['qwen_vl', 'flux', 'tts_tr'];
 
@@ -91,7 +92,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSkipAllTips,
   onOpenOnboarding,
 }) => {
-  const [copiedId, setCopiedId] = useState<'openai' | 'anthropic' | 'v1' | null>(null);
+  const { copy, statusFor } = useCopyFeedback(1800);
   const [apiMenuOpen, setApiMenuOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [shutdownMenuOpen, setShutdownMenuOpen] = useState(false);
@@ -201,15 +202,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const resolvedCompatUrl = `${origin}/v1`;
   const hostPort = origin.replace(/^https?:\/\//, '');
 
-  const handleCopyUrl = async (id: 'openai' | 'anthropic' | 'v1', url: string) => {
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
+  const handleCopyUrl = (id: 'openai' | 'anthropic' | 'v1', url: string) => copy(url, id);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -427,11 +420,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span className="api-dropdown-label">{t.topbar.openaiRouter}</span>
                     <span className="api-dropdown-url">{resolvedOpenaiUrl}</span>
                   </div>
-                  {copiedId === 'openai' ? (
-                    <Check size={13} color="#10b981" />
-                  ) : (
-                    <Copy size={13} color="#94a3b8" />
-                  )}
+                  <CopyIcon status={statusFor('openai')} t={t} idleColor="#94a3b8" />
                 </button>
                 <button
                   type="button"
@@ -442,11 +431,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span className="api-dropdown-label">{t.topbar.anthropicRouter}</span>
                     <span className="api-dropdown-url">{resolvedAnthropicUrl}</span>
                   </div>
-                  {copiedId === 'anthropic' ? (
-                    <Check size={13} color="#10b981" />
-                  ) : (
-                    <Copy size={13} color="#94a3b8" />
-                  )}
+                  <CopyIcon status={statusFor('anthropic')} t={t} idleColor="#94a3b8" />
                 </button>
                 <button
                   type="button"
@@ -457,11 +442,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span className="api-dropdown-label">{t.topbar.compatRouter}</span>
                     <span className="api-dropdown-url">{resolvedCompatUrl}</span>
                   </div>
-                  {copiedId === 'v1' ? (
-                    <Check size={13} color="#10b981" />
-                  ) : (
-                    <Copy size={13} color="#94a3b8" />
-                  )}
+                  <CopyIcon status={statusFor('v1')} t={t} idleColor="#94a3b8" />
                 </button>
                 {onOpenSnippets && (
                   <>

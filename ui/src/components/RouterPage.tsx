@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { Check, Copy, Eye, EyeOff, KeyRound, RefreshCw, Route } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, RefreshCw, Route } from 'lucide-react';
 import type { AppConfig, ModelEntry } from '../types/api';
 import type { Translations } from '../i18n/translations';
+import { useCopyFeedback } from '../lib/useCopyFeedback';
+import { CopyIcon } from './CopyIcon';
 
 interface RouterPageProps {
   config: AppConfig;
@@ -36,22 +38,14 @@ export const RouterPage: React.FC<RouterPageProps> = ({
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const { copy, statusFor } = useCopyFeedback(1600);
 
   const defaultChatModel =
     config.services.qwen_vl.selected_model_id ||
     catalog.find((m) => m.service === 'qwen_vl')?.id ||
     'huihui-qwen38-27b-abliterated';
 
-  const copyText = async (id: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600);
-    } catch {
-      // ignore clipboard error
-    }
-  };
+  const copyText = (id: string, value: string) => copy(value, id);
 
   const handleSave = async () => {
     const parsedPort = Number(portDraft);
@@ -107,7 +101,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                   className="btn btn-sm"
                   onClick={() => void copyText(ep.id, ep.url)}
                 >
-                  {copiedId === ep.id ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+                  <CopyIcon status={statusFor(ep.id)} t={t} />
                 </button>
               </div>
             ))}
@@ -167,7 +161,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                 title={t.settings.copyKey}
                 onClick={() => void copyText('key', apiKeyDraft)}
               >
-                {copiedId === 'key' ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+                <CopyIcon status={statusFor('key')} t={t} />
               </button>
             </div>
           </div>
@@ -195,7 +189,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
               className="btn btn-sm"
               onClick={() => void copyText('claude', claudeCodeSnippet)}
             >
-              {copiedId === 'claude' ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+              <CopyIcon status={statusFor('claude')} t={t} />
             </button>
           </div>
           <pre className="code-block">{claudeCodeSnippet}</pre>
@@ -209,7 +203,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
               className="btn btn-sm"
               onClick={() => void copyText('codex', codexSnippet)}
             >
-              {copiedId === 'codex' ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
+              <CopyIcon status={statusFor('codex')} t={t} />
             </button>
           </div>
           <pre className="code-block">{codexSnippet}</pre>

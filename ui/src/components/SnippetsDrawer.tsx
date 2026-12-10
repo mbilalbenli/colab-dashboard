@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Code2, Copy, X } from 'lucide-react';
+import { Code2, X } from 'lucide-react';
 import type { Translations } from '../i18n/translations';
+import { useCopyFeedback } from '../lib/useCopyFeedback';
+import { CopyIcon, copyLabel } from './CopyIcon';
 
 interface SnippetsDrawerProps {
   open: boolean;
@@ -30,7 +32,7 @@ export const SnippetsDrawer: React.FC<SnippetsDrawerProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<SnippetTab>('chat');
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const { copy, statusFor } = useCopyFeedback(1600);
 
   useEffect(() => {
     if (!open) return;
@@ -182,15 +184,7 @@ print(msg.content[0].text)`,
     },
   };
 
-  const copyText = async (id: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 1600);
-    } catch {
-      // ignore
-    }
-  };
+  const copyText = (id: string, text: string) => copy(text, id);
 
   const active = snippets[tab];
 
@@ -266,12 +260,8 @@ print(msg.content[0].text)`,
                 className="btn btn-sm"
                 onClick={() => copyText(`${tab}-first`, active.first.code)}
               >
-                {copiedId === `${tab}-first` ? (
-                  <Check size={12} color="#10b981" />
-                ) : (
-                  <Copy size={12} />
-                )}
-                {copiedId === `${tab}-first` ? t.snippets.copied : t.snippets.copy}
+                <CopyIcon status={statusFor(`${tab}-first`)} t={t} size={12} />
+                {copyLabel(statusFor(`${tab}-first`), t.snippets.copy, t.snippets.copied, t)}
               </button>
             </div>
             <pre className="code-block">{active.first.code}</pre>
@@ -285,12 +275,8 @@ print(msg.content[0].text)`,
                 className="btn btn-sm"
                 onClick={() => copyText(`${tab}-second`, active.second.code)}
               >
-                {copiedId === `${tab}-second` ? (
-                  <Check size={12} color="#10b981" />
-                ) : (
-                  <Copy size={12} />
-                )}
-                {copiedId === `${tab}-second` ? t.snippets.copied : t.snippets.copy}
+                <CopyIcon status={statusFor(`${tab}-second`)} t={t} size={12} />
+                {copyLabel(statusFor(`${tab}-second`), t.snippets.copy, t.snippets.copied, t)}
               </button>
             </div>
             <pre className="code-block">{active.second.code}</pre>

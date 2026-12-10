@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { Check, Copy, ExternalLink, HardDrive } from 'lucide-react';
+import { Check, ExternalLink, HardDrive } from 'lucide-react';
 import { openExternalUrl } from '../api/tauri';
 import type { DriveConnectionState } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { formatUserError } from '../i18n/errorMessages';
+import { useCopyFeedback } from '../lib/useCopyFeedback';
+import { CopyIcon, copyLabel } from './CopyIcon';
 
 interface DriveAuthBannerProps {
   driveState: DriveConnectionState;
@@ -17,22 +19,16 @@ export const DriveAuthBanner: React.FC<DriveAuthBannerProps> = ({
   onConfirmDriveAuth,
 }) => {
   const [confirming, setConfirming] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copy, statusFor } = useCopyFeedback(1600);
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
   if (driveState.drive_status !== 'auth_required' || !driveState.drive_auth_url) {
     return null;
   }
 
-  const handleCopy = async () => {
+  const handleCopy = () => {
     if (!driveState.drive_auth_url) return;
-    try {
-      await navigator.clipboard.writeText(driveState.drive_auth_url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // ignore clipboard errors
-    }
+    void copy(driveState.drive_auth_url);
   };
 
   const handleConfirm = async () => {
@@ -81,8 +77,8 @@ export const DriveAuthBanner: React.FC<DriveAuthBannerProps> = ({
           {t.drive.openUrl}
         </a>
         <button type="button" className="btn btn-sm" onClick={handleCopy}>
-          {copied ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
-          {copied ? t.drive.copiedUrl : t.drive.copyUrl}
+          <CopyIcon status={statusFor()} t={t} />
+          {copyLabel(statusFor(), t.drive.copyUrl, t.drive.copiedUrl, t)}
         </button>
         <button
           type="button"

@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, ExternalLink, Loader2, Play } from 'lucide-react';
+import { Check, ExternalLink, Loader2, Play } from 'lucide-react';
 import { openExternalUrl } from '../api/tauri';
 import type { BootStage, DriveConnectionState, ServiceRuntimeState } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { formatUserError } from '../i18n/errorMessages';
+import { useCopyFeedback } from '../lib/useCopyFeedback';
+import { CopyIcon, copyLabel } from './CopyIcon';
 
 interface WakeStatusCardProps {
   runtime: ServiceRuntimeState;
@@ -43,7 +45,7 @@ export const WakeStatusCard: React.FC<WakeStatusCardProps> = ({
 }) => {
   const [elapsed, setElapsed] = useState(0);
   const [confirming, setConfirming] = useState(false);
-  const [copiedUrl, setCopiedUrl] = useState(false);
+  const { copy: copyUrl, statusFor: copyStatus } = useCopyFeedback(1600);
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const isBooting = runtime.status === 'starting' || (isWaiting && runtime.status !== 'running');
@@ -143,19 +145,12 @@ export const WakeStatusCard: React.FC<WakeStatusCardProps> = ({
             <button
               type="button"
               className="btn btn-sm"
-              onClick={async () => {
-                if (!driveState.drive_auth_url) return;
-                try {
-                  await navigator.clipboard.writeText(driveState.drive_auth_url);
-                  setCopiedUrl(true);
-                  setTimeout(() => setCopiedUrl(false), 1600);
-                } catch {
-                  // ignore
-                }
+              onClick={() => {
+                if (driveState.drive_auth_url) void copyUrl(driveState.drive_auth_url);
               }}
             >
-              {copiedUrl ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
-              {copiedUrl ? t.drive.copiedUrl : t.drive.copyUrl}
+              <CopyIcon status={copyStatus()} t={t} />
+              {copyLabel(copyStatus(), t.drive.copyUrl, t.drive.copiedUrl, t)}
             </button>
             {onConfirmDriveAuth && (
               <button
