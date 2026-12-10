@@ -626,6 +626,8 @@ export interface Translations {
     updateDownloadFailed: string;
     updateFileInvalid: string;
     updateNoAsset: string;
+    updateUnverified: string;
+    updateVerificationFailed: string;
     generic: string;
   };
 }
@@ -1296,6 +1298,8 @@ export const translations: Record<Language, Translations> = {
       updateDownloadFailed: 'Güncelleme indirilemedi. Bağlantınızı kontrol edip tekrar deneyin.',
       updateFileInvalid: 'İndirilen güncelleme dosyası eksik veya bozuk. Tekrar deneyin.',
       updateNoAsset: 'Bu platform için indirilebilir bir paket bulunamadı. GitHub Releases sayfasından elle güncelleyin.',
+      updateUnverified: 'Bu sürümde doğrulanacak bir sağlama toplamı veya imza yok, bu yüzden kurulmadı. GitHub Releases sayfasından elle indirin.',
+      updateVerificationFailed: 'İndirilen güncelleme doğrulamayı geçemedi ve kurulmadı. Daha sonra tekrar deneyin veya GitHub Releases sayfasından elle indirin.',
       generic: 'İşlem tamamlanamadı. Ayrıntılar için Günlükler sekmesini kontrol edin.',
     },
   },
@@ -1964,6 +1968,8 @@ export const translations: Record<Language, Translations> = {
       updateDownloadFailed: 'Could not download the update. Check your connection and try again.',
       updateFileInvalid: 'The downloaded update file is incomplete or corrupted. Try again.',
       updateNoAsset: 'No downloadable package was found for this platform. Update manually from the GitHub Releases page.',
+      updateUnverified: 'This release has no checksum or signature to verify, so it was not installed. Download it manually from the GitHub Releases page.',
+      updateVerificationFailed: 'The downloaded update did not pass verification and was not installed. Try again later, or download it manually from the GitHub Releases page.',
       generic: 'Action could not be completed. Check Logs for details.',
     },
   },

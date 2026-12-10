@@ -147,5 +147,20 @@ describe('translations parity & user error sanitization', () => {
     expect(formatUserError('No downloadable release asset matched this platform. Open https://x to update manually.', en)).toBe(
       en.errors.updateNoAsset
     );
+    expect(
+      formatUserError(
+        'Release publishes no SHA-256 checksum for a.AppImage (a.AppImage.sha256, SHA256SUMS or GitHub digest); refusing to install an unverified update. Download it manually from GitHub Releases.',
+        en
+      )
+    ).toBe(en.errors.updateUnverified);
+    expect(
+      formatUserError('Release is missing the signature a.sha256.sig; refusing to install an unsigned update', en)
+    ).toBe(en.errors.updateUnverified);
+    expect(formatUserError('Update signature verification FAILED; refusing to install', en)).toBe(
+      en.errors.updateVerificationFailed
+    );
+    expect(
+      formatUserError('Downloaded update failed SHA-256 verification (got a, expected b); refusing to install', en)
+    ).toBe(en.errors.updateVerificationFailed);
   });
 });

@@ -26,6 +26,27 @@ export function formatUserError(err: unknown, t: Translations): string {
   if (lower.startsWith('failed to stop colab vm')) return t.errors.stopMayRun;
   if (lower.startsWith('kill all vms could not stop')) return t.errors.killAllPartial;
   if (lower.startsWith('could not stop existing session')) return t.errors.duplicateGuard;
+  // Updater integrity errors. These must precede the generic GitHub Releases check because the
+  // "no checksum" message points users at the GitHub Releases page.
+  if (
+    lower.includes('publishes no sha-256 checksum') ||
+    lower.includes('has no signed checksum file') ||
+    lower.includes('is missing the signature') ||
+    lower.includes('checksum file has no sha-256 entry') ||
+    lower.includes('malformed sha-256 entry') ||
+    lower.includes('malformed update signature')
+  ) {
+    return t.errors.updateUnverified;
+  }
+  if (
+    lower.includes('failed sha-256 verification') ||
+    lower.includes('checksum mismatch between') ||
+    lower.includes('signature verification failed') ||
+    lower.includes('refusing to download update from untrusted location') ||
+    lower.includes('does not carry the release version')
+  ) {
+    return t.errors.updateVerificationFailed;
+  }
   if (
     lower.includes('github releases') ||
     lower.includes('github release json')
