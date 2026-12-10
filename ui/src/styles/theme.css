@@ -18,6 +18,9 @@
   --accent: #6366f1;
   --accent-hover: #818cf8;
   --accent-soft: rgba(99, 102, 241, 0.14);
+  /* Brand indigo, one step deeper, for fills carrying white text (WCAG AA >= 4.5:1). */
+  --accent-fill: #5558e8;
+  --accent-fill-hover: #4f46e5;
 
   --emerald: #10b981;
   --emerald-soft: rgba(16, 185, 129, 0.14);
@@ -36,8 +39,10 @@
   --radius-lg: 14px;
   --radius-xl: 18px;
 
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: 'IBM Plex Sans Variable', 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI',
+    sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo,
+    monospace;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
@@ -156,19 +161,29 @@ body,
   margin: 8px 6px;
 }
 
+.nav-group-label {
+  margin: 14px 11px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 11px;
-  border-radius: var(--radius-md);
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
   width: 100%;
   text-align: left;
   font-family: inherit;
@@ -179,10 +194,31 @@ body,
   color: var(--text-primary);
 }
 
+.nav-item svg {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
 .nav-item.active {
-  background: var(--accent-soft);
-  color: #c7d2fe;
-  border-color: rgba(99, 102, 241, 0.3);
+  background: linear-gradient(90deg, rgba(99, 102, 241, 0.2), rgba(99, 102, 241, 0.06));
+  color: #e0e7ff;
+}
+
+.nav-item.active svg {
+  opacity: 1;
+  color: #a5b4fc;
+}
+
+/* Brand-gradient rail marks the current page without boxing it in. */
+.nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: -10px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, #818cf8, #a855f7);
 }
 
 .nav-dot {
@@ -206,7 +242,8 @@ body,
   background: var(--rose);
 }
 .nav-dot.sleeping {
-  background: #334155;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px #64748b;
 }
 
 .sidebar-footer {
@@ -479,6 +516,20 @@ body,
   background: var(--bg-surface-hover);
 }
 
+.tour-dropdown-item.menu-action {
+  justify-content: flex-start;
+  color: var(--text-secondary);
+}
+
+.tour-dropdown-item.menu-action:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.tour-dropdown-item:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
 .tour-dropdown-item.reset {
   justify-content: flex-start;
   color: #a5b4fc;
@@ -494,7 +545,11 @@ body,
 .content-area {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 22px;
+  padding: 22px 24px 28px;
+  /* A faint brand-indigo wash at the top gives the canvas depth without competing with content. */
+  background:
+    radial-gradient(1100px 380px at 18% -140px, rgba(99, 102, 241, 0.075), transparent 70%),
+    var(--bg-app);
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -530,13 +585,13 @@ body,
 }
 
 .btn-primary {
-  background: var(--accent);
+  background: var(--accent-fill);
   border-color: var(--accent);
   color: white;
 }
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background: var(--accent-fill-hover);
+  border-color: var(--accent-fill-hover);
 }
 
 .btn-success {
@@ -551,14 +606,21 @@ body,
 }
 
 .btn-danger {
-  background: var(--rose);
-  border-color: var(--rose);
+  background: var(--rose-hover);
+  border-color: var(--rose-hover);
   color: white;
   font-weight: 600;
 }
+.btn-danger:disabled {
+  /* Nothing to stop: keep the control discoverable without shouting red. */
+  background: transparent;
+  border-color: rgba(239, 68, 68, 0.28);
+  color: #fca5a5;
+  opacity: 0.6;
+}
 .btn-danger:hover:not(:disabled) {
-  background: var(--rose-hover);
-  border-color: var(--rose-hover);
+  background: #b91c1c;
+  border-color: #b91c1c;
 }
 
 .btn-danger-soft {
@@ -613,7 +675,7 @@ body,
 }
 
 .lang-switch button.active {
-  background: var(--accent);
+  background: var(--accent-fill);
   color: white;
 }
 
@@ -749,9 +811,11 @@ body,
 }
 
 .section-header h2 {
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  color: var(--text-primary);
 }
 
 .services-grid {
@@ -780,7 +844,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 13px;
-  box-shadow: var(--shadow-sm);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035), var(--shadow-sm);
   min-width: 0;
 }
 
@@ -1251,7 +1315,7 @@ body,
 }
 
 .tab-btn.active {
-  background: var(--accent);
+  background: var(--accent-fill);
   color: white;
 }
 
@@ -1313,7 +1377,7 @@ body,
 
 .chat-bubble.user {
   align-self: flex-end;
-  background: var(--accent);
+  background: var(--accent-fill);
   color: white;
   border-bottom-right-radius: 3px;
 }
@@ -1599,7 +1663,7 @@ body,
 }
 
 .tour-sec-pill.active {
-  background: var(--accent);
+  background: var(--accent-fill);
   border-color: var(--accent);
   color: white;
 }
@@ -1781,11 +1845,17 @@ body,
 }
 
 /* Settings grid */
+/* Masonry-style columns: cards differ a lot in height, so a strict grid left large dead gaps. */
 .settings-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-  gap: 14px;
+  columns: 3 340px;
+  column-gap: 14px;
 }
+
+.settings-grid > * {
+  break-inside: avoid;
+  margin-bottom: 14px;
+}
+
 
 .custom-model-row {
   display: flex;

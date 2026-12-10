@@ -1076,6 +1076,9 @@ export const App: React.FC = () => {
             <span>{t.nav.dashboard}</span>
           </button>
 
+          <div className="nav-group-label" aria-hidden="true">
+            {t.nav.groupStudios}
+          </div>
           <button
             type="button"
             className={`nav-item ${view === 'chat' ? 'active' : ''}`}
@@ -1121,7 +1124,9 @@ export const App: React.FC = () => {
             <span className="sr-only">{t.status[state.services.tts_tr.status]}</span>
           </button>
 
-          <div className="sidebar-sep" />
+          <div className="nav-group-label" aria-hidden="true">
+            {t.nav.groupSystem}
+          </div>
 
           <button
             type="button"

@@ -612,7 +612,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     {onAddAccountShortcut && (
                       <button
                         type="button"
-                        className="tour-dropdown-item"
+                        className="tour-dropdown-item menu-action"
                         data-testid="topbar-add-account-btn"
                         onClick={() => {
                           setAccountMenuOpen(false);
@@ -626,7 +626,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     {onRefreshAllAccountsUsage && (
                       <button
                         type="button"
-                        className="tour-dropdown-item"
+                        className="tour-dropdown-item menu-action"
                         data-testid="topbar-refresh-accounts-btn"
                         disabled={refreshingAccounts}
                         onClick={() => void handleRefreshAllAccounts()}

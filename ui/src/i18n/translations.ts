@@ -19,6 +19,8 @@ export interface Translations {
     logs: string;
     settings: string;
     machines: string;
+    groupStudios: string;
+    groupSystem: string;
   };
   machines: {
     title: string;
@@ -556,6 +558,8 @@ export const translations: Record<Language, Translations> = {
       logs: 'Günlükler',
       settings: 'Ayarlar',
       machines: 'Makineler & Kredi',
+      groupStudios: 'Stüdyolar',
+      groupSystem: 'Altyapı',
     },
     machines: {
       title: 'Makineler & Kredi',
@@ -1140,6 +1144,8 @@ export const translations: Record<Language, Translations> = {
       logs: 'Logs',
       settings: 'Settings',
       machines: 'Machines & Credits',
+      groupStudios: 'Studios',
+      groupSystem: 'Infrastructure',
     },
     machines: {
       title: 'Machines & Credits',
