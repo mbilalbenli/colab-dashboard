@@ -534,4 +534,79 @@ describe('chatManager multi-turn persistence and error/abort handling', () => {
     expect(assistants[1].content).toBe('Turn 2 succeeded');
     expect(assistants[1].error).toBeNull();
   });
+  it('does not resurrect a deleted thread when its aborted stream persists in finally', async () => {
+    const keep = await chatManager.createNewThread('qwen25-vl-7b-abliterated', 'Keep me');
+    const doomed = await chatManager.createNewThread('qwen25-vl-7b-abliterated', 'Delete me');
+
+    const fetchMock = vi.fn().mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const pending = chatManager.sendMessage({
+      threadId: doomed.id,
+      text: 'Streaming when deleted',
+      apiBaseUrl: 'http://127.0.0.1:8765/v1',
+      fallbackModelId: 'qwen25-vl-7b-abliterated',
+    });
+
+    await chatManager.deleteThread(doomed.id, 'qwen25-vl-7b-abliterated', 'Untitled');
+    await pending;
+
+    // Persisted store (what list_chats returns on next launch) must not contain the deleted chat.
+    expect(mockThreads.map((t) => t.id)).not.toContain(doomed.id);
+    expect(tauriApiMock.saveChat.mock.calls.map(([c]) => c.id)).not.toContain(doomed.id);
+    expect(chatManager.getSnapshot().threads.map((t) => t.id)).not.toContain(doomed.id);
+    expect(chatManager.getSnapshot().threads.map((t) => t.id)).toContain(keep.id);
+  });
+
+  it('keeps streamed reasoning when the stream is aborted mid-read', async () => {
+    const thread = await chatManager.createNewThread('qwen25-vl-7b-abliterated', 'Abort reasoning');
+    const encoder = new TextEncoder();
+    let streamCtrl!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        streamCtrl = c;
+        c.enqueue(
+          encoder.encode(
+            'data: {"choices":[{"delta":{"reasoning_content":"thinking hard"}}]}\n\n' +
+              'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+          )
+        );
+      },
+    });
+    const fetchMock = vi.fn().mockImplementationOnce((_url: string, init: RequestInit) => {
+      init.signal?.addEventListener('abort', () => {
+        streamCtrl.error(new DOMException('Aborted', 'AbortError'));
+      });
+      return Promise.resolve(
+        new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const pending = chatManager.sendMessage({
+      threadId: thread.id,
+      text: 'Think then abort',
+      apiBaseUrl: 'http://127.0.0.1:8765/v1',
+      fallbackModelId: 'qwen25-vl-7b-abliterated',
+    });
+    await vi.waitFor(() => {
+      const t = chatManager.getSnapshot().threads.find((x) => x.id === thread.id)!;
+      expect(t.messages[t.messages.length - 1].content).toBe('partial');
+    });
+    chatManager.abortStream(thread.id);
+    await pending;
+
+    const updated = chatManager.getSnapshot().threads.find((t) => t.id === thread.id)!;
+    const last = updated.messages[updated.messages.length - 1];
+    expect(last.error).toBe('Stream aborted by user');
+    expect(last.content).toBe('partial');
+    expect(last.reasoning).toBe('thinking hard');
+  });
 });

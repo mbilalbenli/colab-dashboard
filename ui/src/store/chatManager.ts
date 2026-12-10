@@ -149,6 +149,8 @@ class ChatManager {
   private activeThreadId: string | null = null;
   private streamingIds = new Set<string>();
   private controllers = new Map<string, AbortController>();
+  /** Threads deleted locally; in-flight streams must not persist (and thereby resurrect) them. */
+  private deletedIds = new Set<string>();
   private initialized = false;
   private initPromise: Promise<void> | null = null;
   private listeners = new Set<Listener>();
@@ -253,8 +255,15 @@ class ChatManager {
     defaultModelId: string,
     untitledLabel: string
   ): Promise<void> {
+    this.deletedIds.add(threadId);
     this.abortStream(threadId);
-    const remaining = await deleteChat(threadId);
+    let remaining: ChatThread[];
+    try {
+      remaining = await deleteChat(threadId);
+    } catch (err) {
+      this.deletedIds.delete(threadId);
+      throw err;
+    }
     if (remaining.length > 0) {
       this.threads = remaining;
       if (this.activeThreadId === threadId) {
@@ -547,11 +556,14 @@ class ChatManager {
       }
     } catch (e) {
       if (controller.signal.aborted) {
-        const existingContent =
-          this.threads
-            .find((t) => t.id === threadId)
-            ?.messages.find((m) => m.id === assistantId)?.content ?? '';
-        updateAssistant(existingContent, 'Stream aborted by user');
+        const existing = this.threads
+          .find((t) => t.id === threadId)
+          ?.messages.find((m) => m.id === assistantId);
+        updateAssistant(
+          existing?.content ?? '',
+          'Stream aborted by user',
+          existing?.reasoning ?? null
+        );
       } else {
         const errMsg = e instanceof Error ? e.message : String(e);
         updateAssistant(`Error: ${errMsg}`, errMsg);
@@ -561,7 +573,9 @@ class ChatManager {
         this.controllers.delete(threadId);
         this.streamingIds.delete(threadId);
       }
-      const finalThread = this.threads.find((t) => t.id === threadId);
+      const finalThread = this.deletedIds.has(threadId)
+        ? undefined
+        : this.threads.find((t) => t.id === threadId);
       if (finalThread) {
         try {
           await saveChat(finalThread);
