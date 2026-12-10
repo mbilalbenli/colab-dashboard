@@ -187,4 +187,69 @@ describe('McpPage empty audit guidance', () => {
     );
     expect(screen.getByTestId('mcp-empty')).toHaveTextContent(t.mcp.emptyAuditDisabled);
   });
+
+  it('shows a localized error when toggling MCP or approval mode fails to save', async () => {
+    const user = userEvent.setup();
+    const onSaveConfig = vi.fn().mockRejectedValue(new Error('disk full'));
+    render(
+      <McpPage
+        config={config}
+        records={[]}
+        t={t}
+        onSaveConfig={onSaveConfig}
+        onRecordsChange={vi.fn()}
+      />
+    );
+    await user.click(screen.getByRole('switch', { name: t.mcp.enabledLabel }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/disk full/);
+    await user.click(screen.getByRole('button', { name: t.mcp.modeApproval }));
+    await waitFor(() => expect(onSaveConfig).toHaveBeenCalledTimes(2));
+    // An unhandled rejection would fail the whole vitest run, so reaching here means both were handled.
+  });
+
+  it('shows an error when clearing the audit log fails and keeps the records', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'clearMcpActivity').mockRejectedValue(new Error('locked'));
+    const onRecordsChange = vi.fn();
+    render(
+      <McpPage
+        config={config}
+        records={[record('a', 'completed')]}
+        t={t}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        onRecordsChange={onRecordsChange}
+      />
+    );
+    await user.click(screen.getByRole('button', { name: t.mcp.clearAudit }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/locked/);
+    expect(onRecordsChange).not.toHaveBeenCalled();
+  });
+
+  it('reports a clipboard failure instead of silently ignoring it', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, 'getMcpConnectionInfo').mockResolvedValue({
+      http_url: 'http://127.0.0.1:8766/mcp',
+      stdio_command: 'colab-dashboard',
+      stdio_args: ['--mcp'],
+      config_snippet_json: '{}',
+    } as never);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+      configurable: true,
+    });
+    render(
+      <McpPage
+        config={config}
+        records={[]}
+        t={t}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        onRecordsChange={vi.fn()}
+      />
+    );
+    const btn = await screen.findByRole('button', { name: new RegExp(t.mcp.copySnippet) });
+    await waitFor(() => expect(btn).toBeEnabled());
+    await user.click(btn);
+    await waitFor(() => expect(btn).toHaveTextContent(t.common.copyFailed));
+    expect(screen.getByTestId('copy-failed-icon')).toBeInTheDocument();
+  });
 });

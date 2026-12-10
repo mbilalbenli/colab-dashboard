@@ -4,7 +4,6 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
-  Copy,
   ShieldAlert,
   Trash2,
   X,
@@ -25,6 +24,8 @@ import {
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { formatUserError } from '../i18n/errorMessages';
 import { formatClockTime } from '../lib/datetime';
+import { useCopyFeedback } from '../lib/useCopyFeedback';
+import { CopyIcon, copyLabel } from './CopyIcon';
 
 interface McpPageProps {
   config: AppConfig;
@@ -61,7 +62,7 @@ export const McpPage: React.FC<McpPageProps> = ({
 }) => {
   const [connInfo, setConnInfo] = useState<McpConnectionInfo | null>(null);
   const [showSnippet, setShowSnippet] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const { copy: copyText, statusFor } = useCopyFeedback(1600);
   const [toolFilter, setToolFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | McpCallStatus>('all');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -115,23 +116,22 @@ export const McpPage: React.FC<McpPageProps> = ({
     });
   }, [records, toolFilter, statusFilter]);
 
-  const copyText = async (id: string, text: string) => {
+  // Config toggles and Clear are fire-and-forget from the UI; surface a failure as the same
+  // localized error box approve/reject use instead of an unhandled rejection.
+  const runAction = async (action: () => Promise<void>) => {
+    setCallError(null);
     try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 1600);
-    } catch {
-      // ignore
+      await action();
+    } catch (err) {
+      setCallError(formatUserError(err, t));
     }
   };
 
-  const handleToggleEnabled = async () => {
-    await onSaveConfig({ ...config, mcp_enabled: !mcpEnabled });
-  };
+  const handleToggleEnabled = () =>
+    runAction(() => onSaveConfig({ ...config, mcp_enabled: !mcpEnabled }));
 
-  const handleToggleApproval = async (nextReq: boolean) => {
-    await onSaveConfig({ ...config, mcp_require_approval: nextReq });
-  };
+  const handleToggleApproval = (nextReq: boolean) =>
+    runAction(() => onSaveConfig({ ...config, mcp_require_approval: nextReq }));
 
   const handleApplyPort = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -184,10 +184,11 @@ export const McpPage: React.FC<McpPageProps> = ({
   const handleReject = (callId: string) =>
     decideCall(callId, (id) => rejectMcpCall(id, 'Rejected from UI'));
 
-  const handleClear = async () => {
-    await clearMcpActivity();
-    onRecordsChange(() => []);
-  };
+  const handleClear = () =>
+    runAction(async () => {
+      await clearMcpActivity();
+      onRecordsChange(() => []);
+    });
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -282,10 +283,10 @@ export const McpPage: React.FC<McpPageProps> = ({
               type="button"
               className="btn btn-sm btn-primary"
               disabled={!connInfo}
-              onClick={() => connInfo && void copyText('snippet', connInfo.config_snippet_json)}
+              onClick={() => connInfo && void copyText(connInfo.config_snippet_json, 'snippet')}
             >
-              {copiedId === 'snippet' ? <Check size={13} /> : <Copy size={13} />}
-              {copiedId === 'snippet' ? t.mcp.snippetCopied : t.mcp.copySnippet}
+              <CopyIcon status={statusFor('snippet')} t={t} />
+              {copyLabel(statusFor('snippet'), t.mcp.copySnippet, t.mcp.snippetCopied, t)}
             </button>
           </div>
         </div>
@@ -299,10 +300,10 @@ export const McpPage: React.FC<McpPageProps> = ({
               type="button"
               className="btn btn-ghost btn-sm"
               style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}
-              onClick={() => connInfo && void copyText('http', connInfo.http_url)}
+              onClick={() => connInfo && void copyText(connInfo.http_url, 'http')}
             >
               <span>{connInfo?.http_url ?? `http://127.0.0.1:${mcpPort}/mcp`}</span>
-              {copiedId === 'http' ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
+              <CopyIcon status={statusFor('http')} t={t} size={12} />
             </button>
           </div>
 
@@ -312,10 +313,10 @@ export const McpPage: React.FC<McpPageProps> = ({
               type="button"
               className="btn btn-ghost btn-sm"
               style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, maxWidth: 320 }}
-              onClick={() => void copyText('stdio', stdioCmd)}
+              onClick={() => void copyText(stdioCmd, 'stdio')}
             >
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{stdioCmd}</span>
-              {copiedId === 'stdio' ? <Check size={12} color="#10b981" /> : <Copy size={12} />}
+              <CopyIcon status={statusFor('stdio')} t={t} size={12} />
             </button>
           </div>
         </div>
@@ -501,17 +502,18 @@ export const McpPage: React.FC<McpPageProps> = ({
                               className="btn btn-sm"
                               onClick={() =>
                                 void copyText(
-                                  `replay-${rec.id}`,
-                                  JSON.stringify(rec.replay_recipe, null, 2)
+                                  JSON.stringify(rec.replay_recipe, null, 2),
+                                  `replay-${rec.id}`
                                 )
                               }
                             >
-                              {copiedId === `replay-${rec.id}` ? (
-                                <Check size={12} color="#10b981" />
-                              ) : (
-                                <Copy size={12} />
+                              <CopyIcon status={statusFor(`replay-${rec.id}`)} t={t} size={12} />
+                              {copyLabel(
+                                statusFor(`replay-${rec.id}`),
+                                t.snippets.copy,
+                                t.snippets.copied,
+                                t
                               )}
-                              {copiedId === `replay-${rec.id}` ? t.snippets.copied : t.snippets.copy}
                             </button>
                           </label>
                           <pre className="code-block" style={{ fontSize: 11.5 }}>

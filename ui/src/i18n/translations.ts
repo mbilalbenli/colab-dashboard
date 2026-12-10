@@ -8,6 +8,8 @@ export interface Translations {
   appName: string;
   common: {
     loading: string;
+    copied: string;
+    copyFailed: string;
   };
   nav: {
     dashboard: string;
@@ -598,6 +600,8 @@ export const translations: Record<Language, Translations> = {
     appName: 'Colab GPU',
     common: {
       loading: 'Yükleniyor…',
+      copied: 'Kopyalandı',
+      copyFailed: 'Kopyalanamadı',
     },
     nav: {
       dashboard: 'Kontrol Paneli',
@@ -1234,6 +1238,8 @@ export const translations: Record<Language, Translations> = {
     appName: 'Colab GPU',
     common: {
       loading: 'Loading…',
+      copied: 'Copied',
+      copyFailed: 'Copy failed',
     },
     nav: {
       dashboard: 'Dashboard',

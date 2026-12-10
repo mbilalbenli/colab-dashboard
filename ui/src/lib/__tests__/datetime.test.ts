@@ -51,19 +51,17 @@ describe('formatClockTime', () => {
 });
 
 describe('formatClockTime time zone changes', () => {
-  const originalTz = process.env.TZ;
   afterEach(() => {
-    if (originalTz === undefined) delete process.env.TZ;
-    else process.env.TZ = originalTz;
+    vi.unstubAllEnvs();
   });
 
   it('rebuilds the cached formatter when the system time zone changes', () => {
     const iso = '2026-11-28T12:00:00Z';
-    process.env.TZ = 'UTC';
+    vi.stubEnv('TZ', 'UTC');
     expect(formatClockTime(iso, 'en-GB', { seconds: false })).toBe('12:00');
-    process.env.TZ = 'Asia/Tokyo';
+    vi.stubEnv('TZ', 'Asia/Tokyo');
     expect(formatClockTime(iso, 'en-GB', { seconds: false })).toBe('21:00');
-    process.env.TZ = 'America/New_York';
+    vi.stubEnv('TZ', 'America/New_York');
     expect(formatClockTime(iso, 'en-GB', { seconds: false })).toBe('07:00');
   });
 });
