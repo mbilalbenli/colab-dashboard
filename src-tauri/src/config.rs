@@ -328,6 +328,10 @@ pub struct AppConfig {
     pub services: HashMap<ServiceId, ServiceConfig>,
     #[serde(default)]
     pub custom_models: Vec<ModelEntry>,
+    /// Keys this build does not know about (written by a newer version). Preserved on save so a
+    /// rollback followed by a roll-forward does not silently drop the newer version's settings.
+    #[serde(flatten)]
+    pub unknown_fields: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for AppConfig {
@@ -362,6 +366,7 @@ impl Default for AppConfig {
             mcp_require_approval: false,
             services,
             custom_models: Vec::new(),
+            unknown_fields: serde_json::Map::new(),
         }
     }
 }
@@ -514,10 +519,13 @@ impl AppConfig {
         let mut cfg = match std::fs::read_to_string(path) {
             Ok(raw) => match serde_json::from_str::<AppConfig>(&raw) {
                 Ok(parsed) => parsed,
-                Err(e) => {
-                    quarantine_corrupt_json(path, &format!("config.json parse error: {e}"));
-                    AppConfig::default()
-                }
+                Err(e) => match salvage_config(path, &raw) {
+                    Some(salvaged) => salvaged,
+                    None => {
+                        quarantine_corrupt_json(path, &format!("config.json parse error: {e}"));
+                        AppConfig::default()
+                    }
+                },
             },
             Err(_) => AppConfig::default(),
         };
@@ -558,6 +566,70 @@ pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String>
         let _ = std::fs::remove_file(&tmp);
         format!("Failed to write `{}`: {e}", path.display())
     })
+}
+
+/// Rollback safety: a config written by a newer build may hold values this build cannot parse
+/// (e.g. a GPU type added later). Instead of discarding the whole file, keep every key/service/
+/// custom model that still parses, fall back to defaults for the rest, and keep a verbatim copy
+/// of the original next to it. Returns `None` when the file is not a JSON object at all.
+fn salvage_config(path: &Path, raw: &str) -> Option<AppConfig> {
+    let serde_json::Value::Object(obj) = serde_json::from_str::<serde_json::Value>(raw).ok()?
+    else {
+        return None;
+    };
+    let parses = |k: &str, v: &serde_json::Value| -> bool {
+        let mut m = serde_json::Map::new();
+        m.insert(k.to_string(), v.clone());
+        serde_json::from_value::<AppConfig>(serde_json::Value::Object(m)).is_ok()
+    };
+    let mut kept = serde_json::Map::new();
+    let mut dropped: Vec<String> = Vec::new();
+    for (k, v) in &obj {
+        if parses(k, v) {
+            kept.insert(k.clone(), v.clone());
+            continue;
+        }
+        match (k.as_str(), v) {
+            ("services", serde_json::Value::Object(map)) => {
+                let mut ok = serde_json::Map::new();
+                for (sk, sv) in map {
+                    let mut probe = serde_json::Map::new();
+                    probe.insert(sk.clone(), sv.clone());
+                    if parses(k, &serde_json::Value::Object(probe)) {
+                        ok.insert(sk.clone(), sv.clone());
+                    } else {
+                        dropped.push(format!("services.{sk}"));
+                    }
+                }
+                kept.insert(k.clone(), serde_json::Value::Object(ok));
+            }
+            ("custom_models", serde_json::Value::Array(items)) => {
+                let ok: Vec<_> = items
+                    .iter()
+                    .filter(|it| parses(k, &serde_json::Value::Array(vec![(*it).clone()])))
+                    .cloned()
+                    .collect();
+                if ok.len() != items.len() {
+                    dropped.push(format!("custom_models ({} entries)", items.len() - ok.len()));
+                }
+                kept.insert(k.clone(), serde_json::Value::Array(ok));
+            }
+            _ => dropped.push(k.clone()),
+        }
+    }
+    let cfg = serde_json::from_value::<AppConfig>(serde_json::Value::Object(kept)).ok()?;
+    let ts = chrono::Utc::now().timestamp_millis();
+    let backup = path.with_file_name(format!(
+        "{}.unreadable.{ts}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("config.json")
+    ));
+    let backup_ok = std::fs::write(&backup, raw).is_ok();
+    tracing::warn!(
+        dropped = ?dropped,
+        backup_saved = backup_ok,
+        "config.salvaged_unreadable_values: kept parsable settings, reset the rest to defaults"
+    );
+    Some(cfg)
 }
 
 pub(crate) fn quarantine_corrupt_json(path: &Path, reason: &str) {
@@ -1062,6 +1134,50 @@ mod tests {
         );
         assert_eq!(GpuType::from_str_loose("g4"), Some(GpuType::G4));
         assert_eq!(GpuType::G4.vram_gb(), 96);
+    }
+
+    #[test]
+    fn newer_version_config_with_unknown_values_is_salvaged_not_discarded() {
+        let dir = std::env::temp_dir().join(format!("cd-cfg-salvage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.json");
+        // A future build: unknown GPU type on one service, a new top-level key, user settings.
+        std::fs::write(
+            &p,
+            r#"{"api_port":19999,"api_key":"sk-keep-me","language":"en","new_future_flag":{"a":1},
+               "services":{"flux":{"selected_model_id":"x","gpu":"B200","high_mem":false,
+               "idle_timeout_minutes":5,"local_port":18002,"retry_gpus":[]},
+               "tts_tr":{"selected_model_id":"y","gpu":"L4","high_mem":false,
+               "idle_timeout_minutes":7,"local_port":18003,"retry_gpus":[]}}}"#,
+        )
+        .unwrap();
+        let loaded = AppConfig::load_from_path(&p);
+        assert_eq!(loaded.api_port, 19999);
+        assert_eq!(loaded.api_key.as_deref(), Some("sk-keep-me"));
+        assert_eq!(loaded.language, "en");
+        assert_eq!(loaded.services[&ServiceId::TtsTr].idle_timeout_minutes, 7);
+        assert_eq!(loaded.services[&ServiceId::Flux].gpu, GpuType::A100, "bad service resets to default");
+        assert!(loaded.unknown_fields.contains_key("new_future_flag"));
+        let backups = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".unreadable."))
+            .count();
+        assert_eq!(backups, 1, "original must be kept verbatim");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_config_keys_survive_load_and_save_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("cd-cfg-unk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("config.json");
+        std::fs::write(&p, r#"{"api_port":18080,"future_setting":"on"}"#).unwrap();
+        let loaded = AppConfig::load_from_path(&p);
+        loaded.save_to_path(&p).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["future_setting"], "on");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
