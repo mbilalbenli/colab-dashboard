@@ -1405,6 +1405,32 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// Updater integrity errors keep their UI error codes (see `crate::errors`), so rewording
+    /// one of these messages cannot silently turn it into `UNKNOWN`.
+    #[test]
+    fn integrity_errors_carry_stable_error_codes() {
+        use crate::errors::{CommandError, ErrorCode};
+        let code = |r: Result<(), String>| CommandError::from(r.unwrap_err()).code;
+        assert_eq!(
+            code(parse_checksum_file("", "a.AppImage").map(|_| ())),
+            ErrorCode::UpdateUnverified
+        );
+        assert_eq!(
+            code(parse_checksum_file("zz  a.AppImage\n", "a.AppImage").map(|_| ())),
+            ErrorCode::UpdateUnverified
+        );
+        let key = [7u8; 32];
+        assert_eq!(code(verify_ed25519(&key, b"m", b"short")), ErrorCode::UpdateUnverified);
+        assert_eq!(
+            code(verify_ed25519(&key, b"m", &[0u8; 64])),
+            ErrorCode::UpdateVerificationFailed
+        );
+        assert_eq!(
+            code(ensure_asset_matches_tag("colab-dashboard_0.1.0_amd64.AppImage", "v0.2.0")),
+            ErrorCode::UpdateVerificationFailed
+        );
+    }
+
     fn asset(name: &str, url: &str, size: u64, digest: Option<&str>) -> GitHubAsset {
         GitHubAsset {
             name: name.to_string(),
