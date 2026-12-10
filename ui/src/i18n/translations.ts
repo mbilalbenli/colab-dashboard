@@ -516,6 +516,15 @@ export interface Translations {
     lastChecked: string;
     installModeLabel: string;
     topbarPillTitle: string;
+    stages: {
+      downloading: string;
+      verifying: string;
+      installing: string;
+      restarting: string;
+      completed: string;
+    };
+    installedRestarting: string;
+    installedManual: string;
   };
   quickLaunch: {
     title: string;
@@ -569,6 +578,13 @@ export interface Translations {
     streamError: string;
     rateLimited: string;
     httpServer: string;
+    stopMayRun: string;
+    killAllPartial: string;
+    duplicateGuard: string;
+    updateCheckFailed: string;
+    updateDownloadFailed: string;
+    updateFileInvalid: string;
+    updateNoAsset: string;
     generic: string;
   };
 }
@@ -1135,6 +1151,15 @@ export const translations: Record<Language, Translations> = {
       lastChecked: 'Son kontrol',
       installModeLabel: 'Kurulum Tipi',
       topbarPillTitle: 'Yeni sürüm mevcut — güncellemek için tıklayın',
+      stages: {
+        downloading: 'Güncelleme indiriliyor',
+        verifying: 'İndirilen paket doğrulanıyor',
+        installing: 'Güncelleme kuruluyor',
+        restarting: 'Uygulama yeniden başlatılıyor',
+        completed: 'Güncelleme indirildi',
+      },
+      installedRestarting: 'Güncelleme kuruldu. Uygulama yeniden başlatılıyor.',
+      installedManual: 'Güncelleme paketi indirildi: {path}. Elle kurmanız gerekiyor.',
     },
     quickLaunch: {
       title: 'Tek Tıkla Başlat & Çalıştır',
@@ -1188,6 +1213,13 @@ export const translations: Record<Language, Translations> = {
       streamError: 'Model sunucusu hata döndürdü. Tekrar deneyin.',
       rateLimited: 'Çok fazla istek gönderildi. Biraz bekleyip tekrar deneyin.',
       httpServer: 'Servis hata döndürdü (HTTP {status}). Ayrıntılar için Günlükler sekmesine bakın.',
+      stopMayRun: 'Colab VM durdurulamadı. Hâlâ çalışıyor ve CU harcıyor olabilir; Durdur\'u tekrar deneyin.',
+      killAllPartial: 'Bazı VM\'ler durdurulamadı ve CU harcamaya devam ediyor olabilir. Durdur\'u tekrar deneyin.',
+      duplicateGuard: 'Bu servisin mevcut oturumu durdurulamadı. Yinelenen VM oluşturmamak için işlem iptal edildi; önce durdurup tekrar deneyin.',
+      updateCheckFailed: 'Güncellemeler kontrol edilemedi. Bağlantınızı kontrol edip tekrar deneyin.',
+      updateDownloadFailed: 'Güncelleme indirilemedi. Bağlantınızı kontrol edip tekrar deneyin.',
+      updateFileInvalid: 'İndirilen güncelleme dosyası eksik veya bozuk. Tekrar deneyin.',
+      updateNoAsset: 'Bu platform için indirilebilir bir paket bulunamadı. GitHub Releases sayfasından elle güncelleyin.',
       generic: 'İşlem tamamlanamadı. Ayrıntılar için Günlükler sekmesini kontrol edin.',
     },
   },
@@ -1752,6 +1784,15 @@ export const translations: Record<Language, Translations> = {
       lastChecked: 'Last checked',
       installModeLabel: 'Install Mode',
       topbarPillTitle: 'New update available — click to update',
+      stages: {
+        downloading: 'Downloading update',
+        verifying: 'Verifying downloaded package',
+        installing: 'Installing update',
+        restarting: 'Restarting the app',
+        completed: 'Update downloaded',
+      },
+      installedRestarting: 'Update installed. Restarting the app.',
+      installedManual: 'Update package downloaded to {path}. Install it manually.',
     },
     quickLaunch: {
       title: '1-Click Launch & Run',
@@ -1805,6 +1846,13 @@ export const translations: Record<Language, Translations> = {
       streamError: 'The model server returned an error. Try again.',
       rateLimited: 'Too many requests. Wait a moment and try again.',
       httpServer: 'The service returned an error (HTTP {status}). Check Logs for details.',
+      stopMayRun: 'Could not stop the Colab VM. It may still be running and using CU; try Stop again.',
+      killAllPartial: 'Some VMs could not be stopped and may still be using CU. Try Stop again.',
+      duplicateGuard: 'The existing session for this service could not be stopped. Start was cancelled to avoid a duplicate VM; stop it first, then retry.',
+      updateCheckFailed: 'Could not check for updates. Check your connection and try again.',
+      updateDownloadFailed: 'Could not download the update. Check your connection and try again.',
+      updateFileInvalid: 'The downloaded update file is incomplete or corrupted. Try again.',
+      updateNoAsset: 'No downloadable package was found for this platform. Update manually from the GitHub Releases page.',
       generic: 'Action could not be completed. Check Logs for details.',
     },
   },

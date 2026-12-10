@@ -126,4 +126,26 @@ describe('translations parity & user error sanitization', () => {
     );
     expect(formatUserError(new Error('Error: Something odd happened'), en)).toBe('Something odd happened');
   });
+  it('maps stop-failure and updater errors, even when their details mention auth or timeouts', () => {
+    const en = translations.en;
+    const tr = translations.tr;
+    expect(
+      formatUserError('Failed to stop Colab VM `qwen`: HTTP 401 timed out. It may still be running; retry Stop.', en)
+    ).toBe(en.errors.stopMayRun);
+    expect(formatUserError('Kill All VMs could not stop every VM: qwen: boom', tr)).toBe(tr.errors.killAllPartial);
+    expect(
+      formatUserError('Could not stop existing session `s` (hardware A100) before reprovisioning: x. Refusing to create a duplicate VM', en)
+    ).toBe(en.errors.duplicateGuard);
+    expect(formatUserError('GitHub Releases API returned HTTP 403: rate limit /home/u/x', en)).toBe(
+      en.errors.updateCheckFailed
+    );
+    expect(formatUserError('Failed to reach GitHub Releases API: connection refused', tr)).toBe(
+      tr.errors.updateCheckFailed
+    );
+    expect(formatUserError('Download interrupted: reset by peer', en)).toBe(en.errors.updateDownloadFailed);
+    expect(formatUserError('Downloaded update file is empty', en)).toBe(en.errors.updateFileInvalid);
+    expect(formatUserError('No downloadable release asset matched this platform. Open https://x to update manually.', en)).toBe(
+      en.errors.updateNoAsset
+    );
+  });
 });

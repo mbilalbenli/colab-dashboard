@@ -8,6 +8,7 @@ import type {
 } from '../../types/api';
 import type { Translations } from '../../i18n/translations';
 import { checkForUpdates, installUpdate, openExternalUrl } from '../../api/tauri';
+import { formatUserError } from '../../i18n/errorMessages';
 import { formatAccountTime } from './shared';
 
 interface UpdatesSectionProps {
@@ -17,6 +18,17 @@ interface UpdatesSectionProps {
   updateProgress: UpdateProgressEvent | null;
   onUpdateInfoChange?: (info: UpdateCheckResult | null) => void;
   t: Translations;
+}
+
+function updateStageLabel(p: UpdateProgressEvent, t: Translations): string {
+  const stages = t.updates.stages as Record<string, string>;
+  return stages[p.stage] ?? p.message;
+}
+
+function updateResultLabel(r: UpdateInstallResult, t: Translations): string {
+  if (r.restarting) return t.updates.installedRestarting;
+  if (r.downloaded_path) return t.updates.installedManual.replace('{path}', r.downloaded_path);
+  return r.message;
 }
 
 export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
@@ -50,7 +62,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
       setLocalUpdateInfo(res);
       onUpdateInfoChange?.(res);
     } catch (e) {
-      setUpdateError(String(e));
+      setUpdateError(formatUserError(e, t));
     } finally {
       setCheckingUpdate(false);
     }
@@ -63,7 +75,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
       const res = await installUpdate();
       setUpdateInstallResult(res);
     } catch (e) {
-      setUpdateError(String(e));
+      setUpdateError(formatUserError(e, t));
     } finally {
       setInstallingUpdate(false);
     }
@@ -173,7 +185,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
       {installingUpdate && updateProgress && (
         <div style={{ marginTop: 12 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
-            <span>{updateProgress.message}</span>
+            <span>{updateStageLabel(updateProgress, t)}</span>
             {updateProgress.percent != null && <span>{updateProgress.percent}%</span>}
           </div>
           <div
@@ -213,7 +225,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
             fontSize: 12.5,
           }}
         >
-          {updateInstallResult.message}
+          {updateResultLabel(updateInstallResult, t)}
         </div>
       )}
 

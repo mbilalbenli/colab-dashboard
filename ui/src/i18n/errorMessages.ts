@@ -21,6 +21,28 @@ export function formatUserError(err: unknown, t: Translations): string {
   if (!trimmed) return t.errors.generic;
 
   const lower = trimmed.toLowerCase();
+  // Stop/provision failures first: their details can mention auth or timeouts, but the
+  // important news is that a VM may still be running.
+  if (lower.startsWith('failed to stop colab vm')) return t.errors.stopMayRun;
+  if (lower.startsWith('kill all vms could not stop')) return t.errors.killAllPartial;
+  if (lower.startsWith('could not stop existing session')) return t.errors.duplicateGuard;
+  if (
+    lower.includes('github releases') ||
+    lower.includes('github release json')
+  ) {
+    return t.errors.updateCheckFailed;
+  }
+  if (
+    lower.startsWith('failed to download update') ||
+    lower.startsWith('download interrupted') ||
+    lower.startsWith('failed to build download client')
+  ) {
+    return t.errors.updateDownloadFailed;
+  }
+  if (lower.includes('downloaded update file is empty') || lower.includes('downloaded file size mismatch')) {
+    return t.errors.updateFileInvalid;
+  }
+  if (lower.startsWith('no downloadable release asset')) return t.errors.updateNoAsset;
   // Bounded so ports like `:18401` or fields like `idle_timeout_minutes` do not match.
   if (lower.includes('invalid_grant') || lower.includes('token expired') || /\b401\b/.test(lower)) {
     return t.errors.authExpired;
