@@ -611,11 +611,24 @@ async fn run_helper(
         .map_err(|e| format!("Failed to start colab helper: {e}"))?;
     let pid = child.id();
     state.register_child_pgid(pid);
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(HELPER_PY.as_bytes()).await;
-        let _ = stdin.shutdown().await;
+    // Feeding stdin and collecting output both sit under the timeout: a helper that never reads
+    // stdin or a descendant holding its pipes must not block past it.
+    let stdin = child.stdin.take();
+    let io = async move {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(HELPER_PY.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+        child.wait_with_output().await
+    };
+    let out = tokio::time::timeout(Duration::from_secs(timeout_secs), io).await;
+    if out.is_err() {
+        // kill_on_drop only reaches the direct child; take down its whole session so nothing
+        // it spawned keeps running (e.g. a half-finished unassign) after we gave up on it.
+        if let Some(p) = pid {
+            crate::state::kill_process_group_sync(p);
+        }
     }
-    let out = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output()).await;
     state.unregister_child_pgid(pid);
     match out {
         Ok(Ok(o)) => Ok((
@@ -1347,5 +1360,58 @@ srv.shutdown()
             .map_err(|_| ())?;
         let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if p.is_empty() { Err(()) } else { Ok(p) }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn helper_timeout_kills_its_whole_process_group() {
+        use crate::test_support::{MockColabPathGuard, COLAB_PATH_LOCK};
+        use std::os::unix::fs::PermissionsExt;
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        // `colab` resolves to a mock whose shebang interpreter is a hanging shell script that
+        // leaves a descendant behind; the real CLI and its Python are never touched.
+        let guard = MockColabPathGuard::new("#!/bin/sh\nexit 0\n");
+        let fake_py = guard.dir.join("python3");
+        let pid_file = guard.dir.join("descendant.pid");
+        std::fs::write(
+            &fake_py,
+            format!(
+                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nsleep 30\n",
+                pid_file.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_py, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            guard.dir.join("colab"),
+            format!("#!{}\n", fake_py.display()),
+        )
+        .unwrap();
+
+        let state = AppState::new(crate::config::AppConfig::default());
+        let res = tokio::time::timeout(
+            Duration::from_secs(10),
+            run_helper(&state, &["dash-unassign", "ep-1"], 1),
+        )
+        .await
+        .expect("helper call must be bounded by its timeout");
+        assert!(res.unwrap_err().contains("timed out"));
+
+        let descendant: u32 = std::fs::read_to_string(&pid_file)
+            .expect("fake interpreter should have started")
+            .trim()
+            .parse()
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &descendant.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if alive {
+            let _ = std::process::Command::new("kill").arg(descendant.to_string()).status();
+        }
+        assert!(!alive, "timed-out helper left descendant {descendant} running");
     }
 }
