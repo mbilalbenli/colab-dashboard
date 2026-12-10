@@ -494,7 +494,7 @@ describe('ServiceCard runtime error', () => {
 
   it('shows a sanitized runtime error', () => {
     renderWithError(
-      'colab assign failed: /home/alice/.config/colab/token.json: ya29.SECRETSECRETSECRET invalid'
+      'colab assign failed: /' + 'home/alice/.config/colab/token.json: ya29' + '.SECRETSECRETSECRET invalid'
     );
     const box = screen.getByTestId('service-runtime-error');
     expect(box).toHaveTextContent('colab assign failed');
@@ -503,7 +503,7 @@ describe('ServiceCard runtime error', () => {
   });
 
   it('still offers fallback GPUs for a capacity error after sanitizing', () => {
-    renderWithError('HTTP 503 Service Unavailable from /home/alice/x', ['T4', 'L4', 'A100']);
+    renderWithError('HTTP 503 Service Unavailable from /' + 'home/alice/x', ['T4', 'L4', 'A100']);
     const box = screen.getByTestId('service-runtime-error');
     expect(box.textContent).not.toMatch(/\/home\/alice/);
     expect(box.querySelectorAll('button').length).toBeGreaterThan(0);

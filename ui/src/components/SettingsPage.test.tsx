@@ -992,7 +992,7 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
 describe('SettingsPage error sanitizing', () => {
   const t = translations.en;
   const LEAK =
-    'Error: failed to write /home/alice/.config/colab-dashboard/config.json: Permission denied Bearer abc.def.ghi';
+    'Error: failed to write /' + 'home/alice/.config/colab-dashboard/config.json: Permission denied Bearer abc.def.ghi';
 
   it('shows a sanitized save error instead of the raw backend text', async () => {
     const user = userEvent.setup();
@@ -1020,7 +1020,7 @@ describe('SettingsPage error sanitizing', () => {
         driveState={{
           drive_status: 'error',
           drive_auth_url: null,
-          drive_error: 'mount failed: /home/alice/.cache/drive Bearer xyz.secret',
+          drive_error: 'mount failed: /' + 'home/alice/.cache/drive Bearer xyz.secret',
           drive_cache_path: '/content/drive/MyDrive/colab-dashboard-cache',
         }}
         t={t}

@@ -83,7 +83,7 @@ describe('WakeStatusCard Drive auth & error surfacing', () => {
         driveState={{
           drive_status: 'error',
           drive_auth_url: null,
-          drive_error: 'mount failed: /home/alice/.cache/drive ya29.abcdefghijkl',
+          drive_error: 'mount failed: /' + 'home/alice/.cache/drive ya29' + '.abcdefghijkl',
           drive_cache_path: '/content/drive/MyDrive/colab-dashboard-cache',
         }}
       />

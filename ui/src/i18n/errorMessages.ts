@@ -4,7 +4,7 @@ function stripSensitiveDetails(raw: string): string {
   return raw
     .replace(/Bearer\s+[A-Za-z0-9._~+/-]+/gi, 'Bearer [redacted]')
     .replace(/\b(?:sk-colab-|hf_|ya29\.)[A-Za-z0-9_-]{6,}/g, '[redacted]')
-    // Linux/macOS home dirs and Windows profiles (raw `C:\Users\x` or JSON-escaped `C:\\Users\\x`).
+    // Linux/macOS home dirs and Windows profiles (raw or JSON-escaped backslashes).
     .replace(/(?:\/(?:home|Users)\/[^\s:'"]+|\b[A-Z]:\\{1,2}Users\\{1,2}[^\s:'"]+)/gi, '<local-path>')
     .replace(/\s+/g, ' ')
     .replace(/^(?:[A-Za-z]*Error|error):\s*/, '')

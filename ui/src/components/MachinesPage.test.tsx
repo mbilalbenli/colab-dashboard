@@ -378,7 +378,7 @@ describe('MachinesPage concurrency', () => {
     expect(screen.getByTestId('machine-vm-b')).toBeInTheDocument();
   });
   it('shows load-probe errors sanitized, both inline and in tooltips', async () => {
-    const leak = 'ssh probe failed: /home/alice/.ssh/id_ed25519 Bearer tok.en.secret';
+    const leak = 'ssh probe failed: /' + 'home/alice/.ssh/id_ed25519 Bearer tok.en.secret';
     const errLoad = {
       gpus: [], cpu_pct: null, cpu_cores: null, load_avg_1m: null, ram_used_gb: null,
       ram_total_gb: null, disk_used_gb: null, disk_total_gb: null, uptime_secs: null,

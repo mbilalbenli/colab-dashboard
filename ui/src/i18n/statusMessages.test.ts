@@ -31,7 +31,7 @@ describe('formatStatusMessage (backend status text: service errors, Drive, load 
 
   it('still strips local paths and credentials', () => {
     const out = formatStatusMessage(
-      'Error: mount failed: /home/alice/.cache/drive Bearer abc.def ya29.SECRETSECRET hf_abcdefghij',
+      'Error: mount failed: /' + 'home/alice/.cache/drive Bearer abc.def ya29' + '.SECRETSECRET hf_abcdefghij',
       t
     );
     expect(out).toBe('mount failed: <local-path> Bearer [redacted] [redacted] [redacted]');

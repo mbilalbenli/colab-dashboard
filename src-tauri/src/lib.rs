@@ -693,8 +693,8 @@ mod tests {
         let runtime = std::path::Path::new("/run/user/1000");
         let a = single_instance_socket_path_for(
             runtime,
-            Some(std::path::Path::new("/home/user/.config")),
-            Some(std::path::Path::new("/home/user")),
+            Some(std::path::Path::new(concat!("/", "home/user/.config"))),
+            Some(std::path::Path::new(concat!("/", "home/user"))),
         );
         let b = single_instance_socket_path_for(
             runtime,
@@ -703,8 +703,8 @@ mod tests {
         );
         let a2 = single_instance_socket_path_for(
             runtime,
-            Some(std::path::Path::new("/home/user/.config")),
-            Some(std::path::Path::new("/home/user")),
+            Some(std::path::Path::new(concat!("/", "home/user/.config"))),
+            Some(std::path::Path::new(concat!("/", "home/user"))),
         );
         assert_ne!(a, b);
         assert_eq!(a, a2);

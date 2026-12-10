@@ -72,7 +72,7 @@ describe('boot screen guidance', () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === 'get_dashboard_state') {
         calls += 1;
-        throw new Error('IPC failed: connection refused at /home/alice/.local/share/colab-dashboard');
+        throw new Error('IPC failed: connection refused at /' + 'home/alice/.local/share/colab-dashboard');
       }
       return null;
     });

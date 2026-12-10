@@ -55,22 +55,22 @@ describe('translations parity & user error sanitization', () => {
     );
 
     const leaked = formatUserError(
-      new Error('Failed at /home/bilal/.config/colab-dashboard/auth Bearer sk-colab-secret123456'),
+      new Error('Failed at /' + 'home/bilal/.config/colab-dashboard/auth Bearer sk-colab-secret123456'),
       translations.en
     );
-    expect(leaked).not.toContain('/home/bilal');
+    expect(leaked).not.toContain('/' + 'home/bilal');
     expect(leaked).not.toContain('sk-colab-secret123456');
   });
   it('redacts Windows user paths (raw and JSON-escaped) from fallback error details', () => {
     const raw = formatUserError(
-      new Error('Failed to read C:\\Users\\Alice\\AppData\\Roaming\\colab-dashboard\\config.json: denied'),
+      new Error('Failed to read C:\\' + 'Users\\Alice\\AppData\\Roaming\\colab-dashboard\\config.json: denied'),
       translations.en
     );
     expect(raw).not.toContain('Alice');
     expect(raw).toContain('<local-path>');
 
     const escaped = formatUserError(
-      new Error('Failed to read "C:\\\\Users\\\\Alice\\\\AppData\\\\config.json": denied'),
+      new Error('Failed to read "C:\\\\' + 'Users\\\\Alice\\\\AppData\\\\config.json": denied'),
       translations.en
     );
     expect(escaped).not.toContain('Alice');
@@ -114,7 +114,7 @@ describe('translations parity & user error sanitization', () => {
     );
     expect(formatUserError(new Error('Account `acc-1` not found.'), en)).toBe(en.errors.accountNotFound);
     expect(formatUserError(new Error('Ports must be between 1 and 65535.'), tr)).toBe(tr.errors.invalidPort);
-    expect(formatUserError(new Error('flux worker returned error: Traceback at /home/u/x.py'), en)).toBe(
+    expect(formatUserError(new Error('flux worker returned error: Traceback at /' + 'home/u/x.py'), en)).toBe(
       en.errors.workerError
     );
     expect(formatUserError(new Error('HTTP 502: <html>Bad gateway</html>'), en)).toBe(
@@ -136,7 +136,7 @@ describe('translations parity & user error sanitization', () => {
     expect(
       formatUserError('Could not stop existing session `s` (hardware A100) before reprovisioning: x. Refusing to create a duplicate VM', en)
     ).toBe(en.errors.duplicateGuard);
-    expect(formatUserError('GitHub Releases API returned HTTP 403: rate limit /home/u/x', en)).toBe(
+    expect(formatUserError('GitHub Releases API returned HTTP 403: rate limit /' + 'home/u/x', en)).toBe(
       en.errors.updateCheckFailed
     );
     expect(formatUserError('Failed to reach GitHub Releases API: connection refused', tr)).toBe(

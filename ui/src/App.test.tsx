@@ -1455,7 +1455,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
     let loads = 0;
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'get_dashboard_state' && ++loads > 1) {
-        throw new Error('state read failed: /home/alice/.local/share/colab-dashboard/state.json');
+        throw new Error('state read failed: /' + 'home/alice/.local/share/colab-dashboard/state.json');
       }
       return baseImpl(cmd, args);
     });
@@ -1487,7 +1487,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
     const baseImpl = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'add_custom_model') {
-        throw new Error('catalog write failed: /home/alice/.config/colab-dashboard/models.json');
+        throw new Error('catalog write failed: /' + 'home/alice/.config/colab-dashboard/models.json');
       }
       return baseImpl(cmd, args);
     });

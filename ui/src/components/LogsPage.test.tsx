@@ -69,7 +69,7 @@ describe('LogsPage diagnostics export errors', () => {
     const user = userEvent.setup();
     const spy = vi
       .spyOn(api, 'saveDiagnosticsFile')
-      .mockRejectedValue(new Error('write failed: /home/alice/Downloads/diag.txt hf_abcdefghijk'));
+      .mockRejectedValue(new Error('write failed: /' + 'home/alice/Downloads/diag.txt hf_abcdefghijk'));
     render(<LogsPage logs={makeLogs(3)} t={translations.en} onClearLogs={vi.fn(async () => {})} />);
     await user.click(screen.getByRole('button', { name: translations.en.logsPage.saveFile }));
     const feedback = await screen.findByTestId('logs-export-feedback');

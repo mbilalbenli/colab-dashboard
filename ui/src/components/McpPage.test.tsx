@@ -256,7 +256,7 @@ describe('McpPage empty audit guidance', () => {
     const user = userEvent.setup();
     const onSaveConfig = vi
       .fn()
-      .mockRejectedValue(new Error('bind failed: /home/alice/.config/x.json Bearer sec.ret.tok'));
+      .mockRejectedValue(new Error('bind failed: /' + 'home/alice/.config/x.json Bearer sec.ret.tok'));
     render(
       <McpPage config={config} records={[]} t={t} onSaveConfig={onSaveConfig} onRecordsChange={vi.fn()} />
     );

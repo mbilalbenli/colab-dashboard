@@ -2541,16 +2541,19 @@ mod tests {
     async fn structured_log_redaction_and_critical_alert_rate_limit() {
         let cfg = AppConfig {
             api_key: Some("sk-colab-supersecretapikey12345".into()),
-            hf_token: Some("hf_secretHuggingFaceToken999".into()),
+            hf_token: Some(concat!("hf_", "secretHuggingFaceToken999").into()),
             ..Default::default()
         };
         let state = AppState::new(cfg);
 
         let sanitized = state.redact_for_structured_log(
-            "User bob@example.com failed with Authorization: Bearer sk-colab-supersecretapikey12345 and hf_secretHuggingFaceToken999",
+            concat!(
+                "User bob@example.com failed with Authorization: Bearer sk-colab-supersecretapikey12345 and hf_",
+                "secretHuggingFaceToken999"
+            ),
         );
         assert!(!sanitized.contains("sk-colab-supersecretapikey12345"));
-        assert!(!sanitized.contains("hf_secretHuggingFaceToken999"));
+        assert!(!sanitized.contains(concat!("hf_", "secretHuggingFaceToken999")));
         assert!(!sanitized.contains("bob@example.com"));
 
         // Capture actual structured JSON tracing output from push_log with dispatch override

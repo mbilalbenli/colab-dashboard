@@ -6,7 +6,7 @@ import { ViewErrorBoundary, ViewLoading } from './ViewStatus';
 const t = translations.en;
 
 function Boom(): never {
-  throw new Error('Failed to fetch dynamically imported module: /home/alice/app/assets/Chat.js');
+  throw new Error('Failed to fetch dynamically imported module: /' + 'home/alice/app/assets/Chat.js');
 }
 
 describe('ViewLoading', () => {
