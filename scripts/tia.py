@@ -195,7 +195,9 @@ RUST_E2E_MAP: Dict[str, List[str]] = {
     "commands.rs": E2E_DRIVE_AUTOWAKE_TESTS,
     "config.rs": E2E_DRIVE_AUTOWAKE_TESTS,
     "diagnostics.rs": E2E_FEATURES_BOUNDARIES_TESTS,
+    "gateway.rs": E2E_ROUTERS_AUTH_TESTS,
     "mcp.rs": E2E_FEATURES_BOUNDARIES_TESTS,
+    "process.rs": E2E_RESOURCES_SHUTDOWN_TESTS,
     "state.rs": E2E_DRIVE_AUTOWAKE_TESTS,
     "watchdog.rs": E2E_RESOURCES_SHUTDOWN_TESTS,
 }

@@ -39,6 +39,22 @@ def test_rust_anthropic_maps_to_api_tests_and_targeted_e2e():
     assert "e2e/tests/test_tier2_f6_f7_routers_auth.py" in e2e_cmds[0].argv
 
 
+@pytest.mark.parametrize(
+    ("module", "e2e_file"),
+    [
+        # Shared HTTP/MCP plumbing extracted from api.rs/anthropic.rs.
+        ("gateway.rs", "e2e/tests/test_tier1_f6_f7_routers_auth.py"),
+        # Child process-group lifecycle (shutdown reaping) extracted from state.rs.
+        ("process.rs", "e2e/tests/test_tier1_f13_f14_resources_shutdown.py"),
+    ],
+)
+def test_extracted_rust_modules_run_full_cargo_suite_and_their_e2e(module: str, e2e_file: str):
+    plan = tia.plan_impact(REPO_ROOT, files=[f"src-tauri/src/{module}"], skip_e2e=True)
+    rust_cmds = _cmd_by_suite(plan, "rust")
+    assert rust_cmds[0].argv == ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml"]
+    assert e2e_file in plan.impacted_e2e_files
+
+
 def test_rust_multi_module_passes_multiple_filters_after_double_dash():
     plan = tia.plan_impact(
         REPO_ROOT,
