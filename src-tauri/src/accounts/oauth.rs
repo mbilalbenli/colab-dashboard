@@ -21,6 +21,11 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+/// Per-request timeout for Google OAuth token endpoint calls (code exchange and refresh).
+const OAUTH_TOKEN_TIMEOUT: Duration = Duration::from_secs(20);
+/// Per-request timeout for the Google userinfo lookup.
+const OAUTH_USERINFO_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[derive(Debug, Clone)]
 pub struct OAuthClientConfig {
     pub client_id: String,
@@ -385,7 +390,7 @@ async fn exchange_authorization_code(
     let token_endpoint = oauth_token_url(&client.token_uri);
     let resp = http
         .post(&token_endpoint)
-        .timeout(Duration::from_secs(20))
+        .timeout(OAUTH_TOKEN_TIMEOUT)
         .form(&[
             ("client_id", client.client_id.as_str()),
             ("client_secret", client.client_secret.as_str()),
@@ -418,7 +423,7 @@ pub(crate) async fn refresh_oauth_access_token(
     let token_endpoint = oauth_token_url(default_uri);
     let resp = http
         .post(&token_endpoint)
-        .timeout(Duration::from_secs(20))
+        .timeout(OAUTH_TOKEN_TIMEOUT)
         .form(&[
             ("client_id", creds.client_id.as_str()),
             ("client_secret", creds.client_secret.as_str()),
@@ -445,7 +450,7 @@ pub(crate) async fn fetch_userinfo(
     let url = oauth_userinfo_url();
     let resp = http
         .get(&url)
-        .timeout(Duration::from_secs(15))
+        .timeout(OAUTH_USERINFO_TIMEOUT)
         .bearer_auth(access_token)
         .send()
         .await

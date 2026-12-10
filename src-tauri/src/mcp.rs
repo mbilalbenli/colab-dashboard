@@ -13,6 +13,10 @@ use uuid::Uuid;
 const PROTOCOL_LATEST: &str = "2025-03-26";
 const PROTOCOL_COMPAT: &str = "2024-11-05";
 const APPROVAL_TIMEOUT_SECS: u64 = 120;
+/// Upstream timeout for LLM chat and image generation calls made by MCP tools.
+const MCP_GENERATION_TIMEOUT: Duration = Duration::from_secs(300);
+/// Upstream timeout for text-to-speech calls made by MCP tools.
+const MCP_TTS_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct JsonRpcRequest {
@@ -793,7 +797,7 @@ async fn dispatch_tool(
             let resp = match state
                 .http_client
                 .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
-                .timeout(std::time::Duration::from_secs(300))
+                .timeout(MCP_GENERATION_TIMEOUT)
                 .json(&payload)
                 .send()
                 .await
@@ -875,7 +879,7 @@ async fn dispatch_tool(
             let resp = match state
                 .http_client
                 .post(format!("http://127.0.0.1:{port}/v1/images/generations"))
-                .timeout(std::time::Duration::from_secs(300))
+                .timeout(MCP_GENERATION_TIMEOUT)
                 .json(&payload)
                 .send()
                 .await
@@ -992,7 +996,7 @@ async fn dispatch_tool(
             let resp = match state
                 .http_client
                 .post(format!("http://127.0.0.1:{port}/v1/audio/speech"))
-                .timeout(std::time::Duration::from_secs(180))
+                .timeout(MCP_TTS_TIMEOUT)
                 .json(&payload)
                 .send()
                 .await

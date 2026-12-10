@@ -727,7 +727,7 @@ async fn proxy_post_json(
             use futures_util::StreamExt;
             let wake_fut = ensure_service_ready(&wake_state, service);
             tokio::pin!(wake_fut);
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+            let mut interval = tokio::time::interval(crate::SSE_WAKE_KEEPALIVE_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             // Send initial keepalive immediately so HTTP clients stay alive during cold boot
             let _ = tx.send(Ok(Bytes::from_static(b": waking\n\n"))).await;

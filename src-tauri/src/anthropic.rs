@@ -146,7 +146,7 @@ async fn forward_messages(
         tokio::spawn(scope_request_id(current_request_id(), async move {
             let wake_fut = ensure_service_ready(&wake_state, ServiceId::QwenVl);
             tokio::pin!(wake_fut);
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+            let mut interval = tokio::time::interval(crate::SSE_WAKE_KEEPALIVE_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let _ = tx.send(Ok(Bytes::from_static(b": waking\n\n"))).await;
             let local_port = loop {

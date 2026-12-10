@@ -30,6 +30,10 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Emitter, Manager, WindowEvent};
 
 static EXIT_CLEANUP_STATE: OnceLock<Arc<AppState>> = OnceLock::new();
+/// Interval of `: waking` SSE comments sent to API clients while a stopped service cold-boots,
+/// so HTTP clients and proxies do not time out the idle connection.
+pub(crate) const SSE_WAKE_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
 const APP_ICON_PNG_512: &[u8] = include_bytes!("../icons/icon.png");
 const APP_ICON_PNG_256: &[u8] = include_bytes!("../icons/128x128@2x.png");
 const APP_ICON_PNG_128: &[u8] = include_bytes!("../icons/128x128.png");
@@ -241,6 +245,7 @@ fn open_external_url(url: String) -> Result<(), errors::CommandError> {
             .map_err(|e| format!("Failed to open browser via start: {e}"))?;
         return Ok(());
     }
+    // Only reachable on platforms other than Linux/macOS/Windows, where every branch above returns.
     #[allow(unreachable_code)]
     Err("Unsupported operating system for opening external URLs.".into())
 }

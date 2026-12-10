@@ -14,6 +14,8 @@ use std::time::Duration;
 const DEFAULT_WATCHDOG_TICK_SECS: u64 = 15;
 const DEFAULT_USAGE_POLL_INTERVAL_SECS: u64 = 60;
 const HEALTH_FAILURE_THRESHOLD: u8 = 2;
+/// Minimum gap between repeated "CU guardrail" critical notifications.
+const CU_GUARDRAIL_ALERT_COOLDOWN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WatchdogCadenceConfig {
@@ -1034,7 +1036,7 @@ async fn check_cu_guardrails(state: &Arc<AppState>) -> Option<UsageSnapshot> {
         }
 
         if let Some(reason) = kill_reason {
-            if state.should_emit_critical_alert("cu_guardrail", Duration::from_secs(60)) {
+            if state.should_emit_critical_alert("cu_guardrail", CU_GUARDRAIL_ALERT_COOLDOWN) {
                 state
                     .push_log(
                         None,
@@ -1097,7 +1099,7 @@ async fn check_cu_guardrails(state: &Arc<AppState>) -> Option<UsageSnapshot> {
             state.emit_usage(&updated_usage).await;
         }
         if !was_triggered || has_managed_vm || guardrail_kill_retry_due(state) {
-            if state.should_emit_critical_alert("cu_guardrail", Duration::from_secs(60)) {
+            if state.should_emit_critical_alert("cu_guardrail", CU_GUARDRAIL_ALERT_COOLDOWN) {
                 state
                     .push_log(
                         None,
