@@ -32,10 +32,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          node-version: 22
+          bun-version: latest
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -60,14 +60,14 @@ jobs:
       - name: Install frontend dependencies, test, and build ui/dist
         working-directory: ui
         run: |
-          npm install
-          npm run test -- --run
-          npm run build
+          bun install --frozen-lockfile
+          bun run test -- --run
+          bun run build
 
       - name: Run Rust unit tests
         if: matrix.platform == 'ubuntu-22.04'
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build and publish Tauri bundles
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
@@ -80,9 +80,10 @@ jobs:
           releaseBody: "Ready-to-download Linux (.AppImage, .deb) and Windows (.exe NSIS, .msi) installers for Colab Dashboard."
           releaseDraft: false
           prerelease: false
-          args: ${{ matrix.args }}
+          # `tauri build` embeds ui/dist (custom-protocol), see AGENTS.md
+          args: ${{ matrix.args }} -- --locked
 
       - name: Build release binary (dry run, no publish)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
         working-directory: src-tauri
-        run: cargo build --release --features custom-protocol
+        run: cargo build --release --locked --features custom-protocol
