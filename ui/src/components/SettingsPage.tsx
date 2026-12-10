@@ -68,6 +68,14 @@ function generateRandomApiKey(): string {
   return `sk-colab-${hex}`;
 }
 
+/**
+ * The backend guardrail only enforces limits > 0 (see `evaluate_cu_guardrail`), so a 0, negative
+ * or non-numeric limit is effectively "unlimited". Persist it as null so the UI says so.
+ */
+function normalizeCuLimit(v: number | null | undefined): number | null {
+  return v != null && Number.isFinite(v) && v > 0 ? v : null;
+}
+
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   config,
   openaiBaseUrl,
@@ -138,9 +146,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const handleSave = async () => {
     setSaving(true);
     setSaveError(null);
+    const dailyLimit = normalizeCuLimit(draft.daily_cu_limit);
+    const sessionLimit = normalizeCuLimit(draft.session_cu_limit);
+    if (dailyLimit !== draft.daily_cu_limit || sessionLimit !== draft.session_cu_limit) {
+      setDraft((p) => ({ ...p, daily_cu_limit: dailyLimit, session_cu_limit: sessionLimit }));
+    }
     try {
       await onSaveConfig({
         ...draft,
+        daily_cu_limit: dailyLimit,
+        session_cu_limit: sessionLimit,
         api_port: Math.max(1024, Math.min(65535, Number(draft.api_port) || 8765)),
         mcp_port: Math.max(1024, Math.min(65535, Number(draft.mcp_port ?? 8766) || 8766)),
         api_key: draft.api_key && draft.api_key.trim() ? draft.api_key.trim() : null,

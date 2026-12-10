@@ -875,4 +875,54 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
       );
     });
   });
+  it('saves non-positive CU guardrail limits as unlimited (null) instead of a silently ignored number', async () => {
+    const user = userEvent.setup();
+    const onSaveConfig = vi.fn().mockResolvedValue(undefined);
+    render(
+      <SettingsPage
+        config={makeConfig({ daily_cu_limit: 50, session_cu_limit: 20 })}
+        t={t}
+        onSaveConfig={onSaveConfig}
+        onAddCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onRemoveCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    const [dailyInput, sessionInput] = screen.getAllByPlaceholderText(
+      t.settings.unlimitedPlaceholder
+    ) as HTMLInputElement[];
+    await user.clear(dailyInput);
+    await user.type(dailyInput, '-5');
+    await user.clear(sessionInput);
+    await user.type(sessionInput, '0');
+    await user.click(screen.getByRole('button', { name: t.settings.save }));
+
+    await waitFor(() => expect(onSaveConfig).toHaveBeenCalledTimes(1));
+    const saved = onSaveConfig.mock.calls[0][0] as AppConfig;
+    // The backend guardrail only enforces limits > 0; anything else must be shown as unlimited.
+    expect(saved.daily_cu_limit).toBeNull();
+    expect(saved.session_cu_limit).toBeNull();
+    expect(dailyInput.value).toBe('');
+    expect(sessionInput.value).toBe('');
+  });
+
+  it('keeps a valid fractional CU limit as-is', async () => {
+    const user = userEvent.setup();
+    const onSaveConfig = vi.fn().mockResolvedValue(undefined);
+    render(
+      <SettingsPage
+        config={makeConfig({ daily_cu_limit: null, session_cu_limit: null })}
+        t={t}
+        onSaveConfig={onSaveConfig}
+        onAddCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onRemoveCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    const [dailyInput] = screen.getAllByPlaceholderText(t.settings.unlimitedPlaceholder) as HTMLInputElement[];
+    await user.type(dailyInput, '12.5');
+    await user.click(screen.getByRole('button', { name: t.settings.save }));
+    await waitFor(() => expect(onSaveConfig).toHaveBeenCalledTimes(1));
+    expect((onSaveConfig.mock.calls[0][0] as AppConfig).daily_cu_limit).toBe(12.5);
+  });
 });
