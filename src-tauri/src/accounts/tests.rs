@@ -731,6 +731,94 @@ mod inner_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Transient failures (OAuth endpoint unreachable, Google 5xx) must not be
+    /// mistaken for revoked credentials: flagging reauth_required on a network
+    /// blip shows a bogus "sign in again" prompt and marks the CLI unauthenticated.
+    #[tokio::test]
+    async fn transient_token_refresh_failures_do_not_flag_reauth_required() {
+        let _env_guard = ACCOUNTS_TEST_ENV_LOCK.lock().await;
+        let root = make_temp_root("colab-reauth-transient");
+
+        let app = Router::new().route(
+            "/token",
+            post(|| async move {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error": "internal_failure", "error_description": "Backend unavailable"})),
+                )
+                    .into_response()
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let dead_port = crate::test_support::unique_free_port();
+
+        let store = AccountsStore::load_from_dir(root.clone());
+        let state = AppState::new_with_accounts(AppConfig::default(), store);
+        state
+            .upsert_account_record(
+                AccountRecord {
+                    id: "acc_t".to_string(),
+                    email: "t@example.com".to_string(),
+                    label: "T".to_string(),
+                    added_at: "2026-12-09T00:00:00Z".to_string(),
+                    ..Default::default()
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        state
+            .accounts
+            .read()
+            .await
+            .write_authorized_user(
+                "acc_t",
+                &AuthorizedUserCredentials {
+                    cred_type: "authorized_user".into(),
+                    client_id: "cid".into(),
+                    client_secret: "csec".into(),
+                    refresh_token: "rt-fine".into(),
+                    token: None,
+                    token_uri: None,
+                    scopes: None,
+                    expiry: None,
+                    account: Some("t@example.com".into()),
+                    universe_domain: None,
+                },
+            )
+            .unwrap();
+
+        let cases = [
+            ("unreachable", format!("http://127.0.0.1:{dead_port}/token")),
+            ("http 503", format!("http://{addr}/token")),
+        ];
+        for (label, tok_url) in cases {
+            let _vars = EnvVarGuard::set(&[
+                ("OAUTH_TOKEN_URL", Some(&tok_url)),
+                ("COLAB_API_BASE_URL", Some(&format!("http://{addr}"))),
+            ]);
+            let err = refresh_account_usage(&state, "acc_t").await.unwrap_err();
+            let acct = state
+                .list_account_summaries()
+                .await
+                .into_iter()
+                .find(|a| a.id == "acc_t")
+                .unwrap();
+            assert!(
+                !acct.reauth_required,
+                "{label}: transient error `{err}` must not flag reauth_required"
+            );
+            assert_ne!(state.cli_authenticated().await, Some(false), "{label}: {err}");
+        }
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn load_from_dir_quarantines_corrupt_accounts_json_and_writes_atomically() {
         let root = make_temp_root("colab-accts-corrupt");

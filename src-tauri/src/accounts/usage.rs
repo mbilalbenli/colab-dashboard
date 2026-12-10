@@ -76,7 +76,7 @@ pub async fn ensure_valid_access_token(
             r
         }
         Err(err) => {
-            if is_reauth_error(&err) {
+            if !is_transient_account_error(&err) && is_reauth_error(&err) {
                 state.set_account_reauth_required(account_id, true).await;
             }
             return Err(err);
@@ -153,6 +153,38 @@ async fn fetch_ccu_info_for_account(
     Err("Colab /tun/m/ccu-info failed after token refresh retry".to_string())
 }
 
+/// Extracts the HTTP status code from our own error strings
+/// (`... HTTP 503 Service Unavailable ...` / `OAuth error (503 Service Unavailable): ...`).
+fn http_status_in_error(err: &str) -> Option<u16> {
+    for marker in ["HTTP ", "OAuth error ("] {
+        if let Some(idx) = err.find(marker) {
+            let digits: String = err[idx + marker.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if digits.len() == 3 {
+                return digits.parse().ok();
+            }
+        }
+    }
+    None
+}
+
+/// Network failures and server-side/rate-limit responses say nothing about the
+/// validity of the account's credentials and must never flag re-auth.
+pub(crate) fn is_transient_account_error(err: &str) -> bool {
+    if err.starts_with("Failed to reach ") {
+        return true;
+    }
+    matches!(http_status_in_error(err), Some(s) if s >= 500 || s == 429 || s == 408)
+}
+
+/// True when an account usage/token error means the stored credentials need the
+/// user to sign in again.
+pub(crate) fn is_account_auth_failure(err: &str) -> bool {
+    !is_transient_account_error(err) && (is_reauth_error(err) || colab::is_usage_auth_error(err))
+}
+
 pub fn is_reauth_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("invalid_grant")
@@ -170,7 +202,7 @@ async fn refresh_account_usage_unlocked(
     let (ccu, raw_json) = match fetch_ccu_info_for_account(state, account_id).await {
         Ok(res) => res,
         Err(err) => {
-            if is_reauth_error(&err) || colab::is_usage_auth_error(&err) {
+            if is_account_auth_failure(&err) {
                 state.set_account_reauth_required(account_id, true).await;
                 if is_active {
                     state.set_cli_authenticated(Some(false)).await;
