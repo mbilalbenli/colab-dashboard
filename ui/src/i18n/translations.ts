@@ -380,6 +380,9 @@ export interface Translations {
     testNotification: string;
     retryRoundsLabel: string;
     retryCooldownLabel: string;
+    numberRange: string;
+    numberClamped: string;
+    numberReverted: string;
     secondsUnit: string;
     driveAccountLabel: string;
     driveStorageLabel: string;
@@ -1003,6 +1006,9 @@ export const translations: Record<Language, Translations> = {
       testNotification: 'Test Et',
       retryRoundsLabel: 'GPU Tekrar Deneme Turu',
       retryCooldownLabel: 'Turlar Arası Bekleme',
+      numberRange: '{min} ile {max} arasında bir tam sayı girin.',
+      numberClamped: '{value} olarak düzeltildi (izin verilen: {min}–{max}).',
+      numberReverted: 'Değer boş bırakılamaz; {value} korundu.',
       secondsUnit: 'sn',
       driveAccountLabel: 'Drive Hesabı',
       driveStorageLabel: 'Kullanılan Depolama',
@@ -1636,6 +1642,9 @@ export const translations: Record<Language, Translations> = {
       testNotification: 'Test',
       retryRoundsLabel: 'GPU Retry Rounds',
       retryCooldownLabel: 'Wait Between Rounds',
+      numberRange: 'Enter a whole number between {min} and {max}.',
+      numberClamped: 'Adjusted to {value} (allowed: {min}–{max}).',
+      numberReverted: 'A value is required; kept {value}.',
       secondsUnit: 'sec',
       driveAccountLabel: 'Drive Account',
       driveStorageLabel: 'Storage Used',

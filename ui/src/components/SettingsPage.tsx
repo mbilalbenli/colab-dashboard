@@ -32,6 +32,7 @@ import { DriveCacheSection } from './settings/DriveCacheSection';
 import { AccountsSection } from './settings/AccountsSection';
 import { ModelsSection } from './settings/ModelsSection';
 import { UpdatesSection } from './settings/UpdatesSection';
+import { NumberField } from './settings/NumberField';
 
 interface SettingsPageProps {
   config: AppConfig;
@@ -107,7 +108,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 }) => {
   const tourSeen = tourProgress(config.completed_tour_sections ?? []);
   const [draft, setDraft] = useState<AppConfig>(() => structuredClone(config));
-  const [apiPortDraft, setApiPortDraft] = useState<string>(() => String(config.api_port));
   const lastSyncedConfigJsonRef = useRef<string>(JSON.stringify(config));
   const [saving, setSaving] = useState(false);
   const [savedFlag, setSavedFlag] = useState(false);
@@ -121,7 +121,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (nextJson !== lastSyncedConfigJsonRef.current) {
       lastSyncedConfigJsonRef.current = nextJson;
       setDraft(structuredClone(config));
-      setApiPortDraft(String(config.api_port));
     }
   }, [config]);
 
@@ -132,14 +131,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   ];
 
   const updateServiceTimeout = (serviceId: ServiceId, minutes: number) => {
-    const safeMin = Math.max(1, Math.min(240, Number.isFinite(minutes) ? minutes : 15));
     setDraft((prev) => ({
       ...prev,
       services: {
         ...prev.services,
         [serviceId]: {
           ...prev.services[serviceId],
-          idle_timeout_minutes: safeMin,
+          idle_timeout_minutes: minutes,
         },
       },
     }));
@@ -231,14 +229,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 {t.services[sid].title}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <input
-                  className="input"
-                  type="number"
+                <NumberField
+                  t={t}
                   min={1}
                   max={240}
-                  style={{ width: 76, textAlign: 'right' }}
+                  ariaLabel={`${t.services[sid].title} — ${t.settings.idleSection}`}
                   value={draft.services[sid].idle_timeout_minutes}
-                  onChange={(e) => updateServiceTimeout(sid, Number(e.target.value))}
+                  onCommit={(v) => updateServiceTimeout(sid, v)}
                 />
                 <span style={{ fontSize: 12, color: 'var(--text-muted)', minWidth: 24 }}>
                   {t.settings.minutesUnit}
@@ -328,21 +325,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               {t.settings.retryRoundsLabel}
             </span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <input
-                className="input"
-                type="number"
+              <NumberField
+                t={t}
                 min={0}
                 max={500}
                 title="0 = ∞ (unlimited)"
-                style={{ width: 76, textAlign: 'right' }}
+                ariaLabel={t.settings.retryRoundsLabel}
                 value={draft.provision_retry_rounds ?? 12}
-                onChange={(e) => {
-                  const parsed = Number(e.target.value);
-                  const val = Number.isFinite(parsed)
-                    ? Math.max(0, Math.min(500, Math.floor(parsed)))
-                    : 12;
-                  setDraft((p) => ({ ...p, provision_retry_rounds: val }));
-                }}
+                onCommit={(v) => setDraft((p) => ({ ...p, provision_retry_rounds: v }))}
               />
             </div>
           </div>
@@ -352,17 +342,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               {t.settings.retryCooldownLabel}
             </span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <input
-                className="input"
-                type="number"
+              <NumberField
+                t={t}
                 min={5}
                 max={300}
-                style={{ width: 76, textAlign: 'right' }}
+                ariaLabel={t.settings.retryCooldownLabel}
                 value={draft.provision_retry_cooldown_secs ?? 30}
-                onChange={(e) => {
-                  const val = Math.max(5, Math.min(300, Number(e.target.value) || 30));
-                  setDraft((p) => ({ ...p, provision_retry_cooldown_secs: val }));
-                }}
+                onCommit={(v) => setDraft((p) => ({ ...p, provision_retry_cooldown_secs: v }))}
               />
               <span style={{ fontSize: 12, color: 'var(--text-muted)', minWidth: 24 }}>
                 {t.settings.secondsUnit}
@@ -381,43 +367,27 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <div className="row-2">
             <div className="field">
               <label>{t.settings.apiPort}</label>
-              <input
-                className="input"
-                type="number"
+              <NumberField
+                t={t}
                 min={1024}
                 max={65535}
-                value={apiPortDraft}
-                onChange={(e) => {
-                  const raw = e.target.value;
-                  setApiPortDraft(raw);
-                  const parsed = Number(raw);
-                  if (raw.trim() !== '' && Number.isFinite(parsed) && parsed > 0) {
-                    setDraft((p) => ({ ...p, api_port: Math.round(parsed) }));
-                  }
-                }}
-                onBlur={() => {
-                  const parsed = Number(apiPortDraft);
-                  const clamped =
-                    apiPortDraft.trim() !== '' && Number.isFinite(parsed) && parsed > 0
-                      ? Math.max(1024, Math.min(65535, Math.round(parsed)))
-                      : 8765;
-                  setApiPortDraft(String(clamped));
-                  setDraft((p) => ({ ...p, api_port: clamped }));
-                }}
+                ariaLabel={t.settings.apiPort}
+                style={{ width: '100%', textAlign: 'left' }}
+                value={draft.api_port}
+                onCommit={(v) => setDraft((p) => ({ ...p, api_port: v }))}
               />
             </div>
 
             <div className="field">
               <label>{t.settings.mcpPort}</label>
-              <input
-                className="input"
-                type="number"
+              <NumberField
+                t={t}
                 min={1024}
                 max={65535}
+                ariaLabel={t.settings.mcpPort}
+                style={{ width: '100%', textAlign: 'left' }}
                 value={draft.mcp_port ?? 8766}
-                onChange={(e) =>
-                  setDraft((p) => ({ ...p, mcp_port: Number(e.target.value) || 8766 }))
-                }
+                onCommit={(v) => setDraft((p) => ({ ...p, mcp_port: v }))}
               />
             </div>
           </div>

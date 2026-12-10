@@ -947,4 +947,44 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
     await waitFor(() => expect(onSaveConfig).toHaveBeenCalledTimes(1));
     expect((onSaveConfig.mock.calls[0][0] as AppConfig).daily_cu_limit).toBe(12.5);
   });
+
+  it('lets numeric settings be cleared and retyped, then saves the clamped values', async () => {
+    const user = userEvent.setup();
+    const onSaveConfig = vi.fn().mockResolvedValue(undefined);
+    render(
+      <SettingsPage
+        config={makeConfig()}
+        t={t}
+        onSaveConfig={onSaveConfig}
+        onAddCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onRemoveCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    const idle = screen.getByLabelText(`${t.services.qwen_vl.title} — ${t.settings.idleSection}`) as HTMLInputElement;
+    expect(idle.value).toBe('15');
+    await user.click(idle);
+    await user.keyboard('{Backspace}{Backspace}');
+    expect(idle.value).toBe('');
+    await user.keyboard('30');
+    expect(idle.value).toBe('30');
+
+    const cooldown = screen.getByLabelText(t.settings.retryCooldownLabel) as HTMLInputElement;
+    await user.clear(cooldown);
+    await user.type(cooldown, '1');
+    expect(cooldown.value).toBe('1');
+    expect(screen.getByRole('alert')).toHaveTextContent('5');
+    await user.tab();
+    expect(cooldown.value).toBe('5');
+
+    const mcp = screen.getByLabelText(t.settings.mcpPort) as HTMLInputElement;
+    await user.clear(mcp);
+    await user.type(mcp, '99999');
+    await user.click(screen.getByRole('button', { name: t.settings.save }));
+    await waitFor(() => expect(onSaveConfig).toHaveBeenCalledTimes(1));
+    const saved = onSaveConfig.mock.calls[0][0] as AppConfig;
+    expect(saved.services.qwen_vl.idle_timeout_minutes).toBe(30);
+    expect(saved.provision_retry_cooldown_secs).toBe(5);
+    expect(saved.mcp_port).toBe(65535);
+  });
 });
