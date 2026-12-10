@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Check, CheckCircle2, Copy, HardDrive, RefreshCw, Terminal, Users, X } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  HardDrive,
+  RefreshCw,
+  Sparkles,
+  Terminal,
+  Users,
+  X,
+} from 'lucide-react';
 import type { ColabSetupStatus } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { formatUserError } from '../i18n/errorMessages';
@@ -16,6 +26,11 @@ interface OnboardingSetupCardProps {
   onOpenAccountsSettings: () => void;
   onEnableDriveCache: (cachePath: string) => Promise<void>;
   onSkip: () => Promise<void> | void;
+  /**
+   * Starts the dashboard tour. When given, the card offers it once the required steps (CLI and
+   * account) are done, so a user who never dismisses the card still gets the tour.
+   */
+  onStartTour?: () => void;
 }
 
 export const OnboardingSetupCard: React.FC<OnboardingSetupCardProps> = ({
@@ -29,6 +44,7 @@ export const OnboardingSetupCard: React.FC<OnboardingSetupCardProps> = ({
   onOpenAccountsSettings,
   onEnableDriveCache,
   onSkip,
+  onStartTour,
 }) => {
   const [pathDraft, setPathDraft] = useState(driveCachePath);
   const [enabling, setEnabling] = useState(false);
@@ -42,6 +58,8 @@ export const OnboardingSetupCard: React.FC<OnboardingSetupCardProps> = ({
   const cliOk = setupStatus ? setupStatus.cli_found : null;
   const authOk = setupStatus ? accountsCount > 0 || setupStatus.authenticated : accountsCount > 0;
   const progress = setupProgress([cliOk, authOk, useDriveCache]);
+  // Drive is recommended, not required: CLI + account are enough to run a first GPU job.
+  const requiredReady = cliOk === true && authOk;
 
   const handleCopyInstall = async () => {
     try {
@@ -106,6 +124,16 @@ export const OnboardingSetupCard: React.FC<OnboardingSetupCardProps> = ({
           </button>
         </div>
       </div>
+
+      {requiredReady && onStartTour && (
+        <div className="onboarding-tour-prompt" data-testid="onboarding-tour-prompt" role="status">
+          <Sparkles size={14} aria-hidden="true" />
+          <span>{t.onboarding.tourPrompt}</span>
+          <button type="button" className="btn btn-sm" onClick={onStartTour}>
+            {t.onboarding.tourStart}
+          </button>
+        </div>
+      )}
 
       <div className="onboarding-steps">
         {/* 1. Colab CLI */}

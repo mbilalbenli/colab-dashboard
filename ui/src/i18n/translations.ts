@@ -510,6 +510,8 @@ export interface Translations {
     copyCmd: string;
     copied: string;
     copyFailed: string;
+    tourPrompt: string;
+    tourStart: string;
   };
   updates: {
     title: string;
@@ -1157,6 +1159,8 @@ export const translations: Record<Language, Translations> = {
       copyCmd: 'Komutu kopyala',
       copied: 'Kopyalandı',
       copyFailed: 'Kopyalanamadı. Komutu seçip elle kopyalayın.',
+      tourPrompt: 'CLI ve hesap hazır; ilk GPU çalıştırması için gerekenler tamam. Panelde neyin nerede olduğunu 1 dakikalık turla görün.',
+      tourStart: 'Turu Başlat',
     },
     updates: {
       title: 'Uygulama Güncellemeleri',
@@ -1802,6 +1806,8 @@ export const translations: Record<Language, Translations> = {
       copyCmd: 'Copy command',
       copied: 'Copied',
       copyFailed: 'Could not copy. Select the command and copy it manually.',
+      tourPrompt: 'CLI and account are ready, so you can run your first GPU job. Take a 1-minute tour to see where everything is on the dashboard.',
+      tourStart: 'Start tour',
     },
     updates: {
       title: 'App Updates',

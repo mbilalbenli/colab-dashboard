@@ -338,6 +338,13 @@ export const App: React.FC = () => {
     setView(service === 'qwen_vl' ? 'chat' : service === 'flux' ? 'flux' : 'tts');
   };
 
+  // Offered by the setup card once the required steps are done: the auto-start waits for the card
+  // to go away, which never happens for a user who leaves it open.
+  const handleStartDashboardTourFromSetup = () => {
+    promptedSectionsRef.current.add('dashboard');
+    setActiveTour('dashboard');
+  };
+
   const handleStartTourSection = (section: TourSectionId) => {
     setView(section);
     setTimeout(() => {
@@ -500,6 +507,11 @@ export const App: React.FC = () => {
                   onOpenAccountsSettings={() => setView('settings')}
                   onEnableDriveCache={handleEnableDriveFromOnboarding}
                   onSkip={handleDismissOnboarding}
+                  onStartTour={
+                    activeTour == null && !completedSections.includes('dashboard')
+                      ? handleStartDashboardTourFromSetup
+                      : undefined
+                  }
                 />
               )}
 

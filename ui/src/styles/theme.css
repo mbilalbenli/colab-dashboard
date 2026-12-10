@@ -1844,6 +1844,32 @@ body,
   font-family: var(--font-sans);
 }
 
+/* Setup card: gentle offer to start the dashboard tour once setup is usable. */
+.onboarding-tour-prompt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid rgba(99, 102, 241, 0.22);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.onboarding-tour-prompt > svg {
+  flex-shrink: 0;
+  color: #a5b4fc;
+}
+
+.onboarding-tour-prompt > span {
+  flex: 1;
+  min-width: 220px;
+}
+
 /* Boot + lazy view loading */
 .app-boot {
   height: 100vh;

@@ -1628,6 +1628,61 @@ describe('App Tauri IPC & Live Events Integration', () => {
     expect(dialog).toHaveTextContent(translationsEn.tour.sections.dashboard);
   });
 
+  it('offers the dashboard tour from the setup card once CLI and account are ready, without auto-opening it', async () => {
+    currentDashboard.config.use_drive_cache = false;
+    currentDashboard.config.onboarding_dismissed = false;
+    currentDashboard.config.completed_tour_sections = ['chat', 'flux', 'tts', 'mcp', 'logs', 'settings'];
+    currentSetupStatus = {
+      cli_found: true,
+      cli_path: '/usr/bin/colab',
+      cli_version: '1.0.0',
+      authenticated: true,
+      error: null,
+    };
+    const user = userEvent.setup();
+    render(<App />);
+    const card = await screen.findByTestId('onboarding-setup-card');
+    const prompt = await within(card).findByTestId('onboarding-tour-prompt');
+    expect(prompt).toHaveTextContent(translationsEn.onboarding.tourPrompt);
+    // Non-blocking: the tour does not open on its own while the card is up.
+    await new Promise((r) => setTimeout(r, 700));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    await user.click(within(prompt).getByRole('button', { name: translationsEn.onboarding.tourStart }));
+    const dialog = await screen.findByRole('dialog', {}, { timeout: 3000 });
+    expect(dialog).toHaveTextContent(translationsEn.tour.sections.dashboard);
+    // Starting the tour does not dismiss the checklist on the user's behalf.
+    expect(invokeMock).not.toHaveBeenCalledWith('dismiss_onboarding', expect.anything());
+    expect(screen.getByTestId('onboarding-setup-card')).toBeInTheDocument();
+    // While the tour is open the prompt steps aside.
+    expect(screen.queryByTestId('onboarding-tour-prompt')).toBeNull();
+  });
+
+  it('does not offer the tour while setup is incomplete or after the dashboard tour was seen', async () => {
+    currentDashboard.config.use_drive_cache = false;
+    currentDashboard.config.onboarding_dismissed = false;
+    currentDashboard.config.completed_tour_sections = ['chat', 'flux', 'tts', 'mcp', 'logs', 'settings'];
+    currentSetupStatus = {
+      cli_found: false,
+      cli_path: null,
+      cli_version: null,
+      authenticated: true,
+      error: 'colab not found',
+    };
+    const { unmount } = render(<App />);
+    await screen.findByTestId('onboarding-setup-card');
+    await screen.findByText(translationsEn.onboarding.cliMissing);
+    expect(screen.queryByTestId('onboarding-tour-prompt')).toBeNull();
+    unmount();
+
+    currentDashboard.config.completed_tour_sections = ['dashboard', 'chat', 'flux', 'tts', 'mcp', 'logs', 'settings'];
+    currentSetupStatus = { ...currentSetupStatus, cli_found: true, cli_version: '1.0.0', error: null };
+    render(<App />);
+    await screen.findByTestId('onboarding-setup-card');
+    await screen.findByText('1.0.0');
+    expect(screen.queryByTestId('onboarding-tour-prompt')).toBeNull();
+  });
+
   it('does not start the dashboard tour while the first-run setup probe is still running', async () => {
     currentDashboard.config.use_drive_cache = true;
     currentDashboard.config.onboarding_dismissed = false;
