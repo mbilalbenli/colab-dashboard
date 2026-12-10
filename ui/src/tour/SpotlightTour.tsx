@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Check, X } from 'lucide-react';
 import type { LanguageCode, TourSectionId } from '../types/api';
 import type { Translations } from '../i18n/translations';
@@ -34,6 +34,11 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
 }) => {
   const [stepIdx, setStepIdx] = useState(0);
   const [rect, setRect] = useState<TargetRect | null>(null);
+  const [cardHeight, setCardHeight] = useState(195);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const primaryRef = useRef<HTMLButtonElement | null>(null);
+  const titleId = useId();
+  const bodyId = useId();
 
   const steps = activeSection ? TOUR_STEPS[activeSection] : [];
   const currentStep = steps[stepIdx] ?? null;
@@ -82,12 +87,57 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
     };
   }, [currentStep, measure]);
 
+  // Return focus to whatever the user was on before the tour took over.
+  const isOpen = activeSection != null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const previous = document.activeElement as HTMLElement | null;
+    return () => {
+      if (previous && previous.isConnected && typeof previous.focus === 'function') {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [isOpen]);
+
+  // Move focus into the coachmark on every step so keyboard and screen-reader users land on it.
+  useEffect(() => {
+    if (!currentStep) return;
+    primaryRef.current?.focus({ preventScroll: true });
+  }, [currentStep]);
+
+  // Place the card using its real height rather than a guess, so it never overlaps the target.
+  useLayoutEffect(() => {
+    const h = cardRef.current?.offsetHeight;
+    if (h && Math.abs(h - cardHeight) > 1) setCardHeight(h);
+  });
+
   useEffect(() => {
     if (!activeSection) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onCompleteSection(activeSection);
         onClose();
+        return;
+      }
+      if (e.key === 'Tab' && cardRef.current) {
+        // aria-modal: keep Tab cycling inside the coachmark.
+        const focusables = Array.from(
+          cardRef.current.querySelectorAll<HTMLElement>('button:not(:disabled)')
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (!cardRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        } else if (e.shiftKey && active === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -114,7 +164,7 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
 
   // Compute floating popover coordinates within viewport
   const cardWidth = 340;
-  const cardHeightEst = 195;
+  const cardHeightEst = cardHeight;
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
 
@@ -141,7 +191,13 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
   }
 
   return (
-    <div className="tour-overlay" role="dialog" aria-modal="true">
+    <div
+      className="tour-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
+      aria-describedby={bodyId}
+    >
       {/* Darkened backdrop with spotlight cutout */}
       {rect ? (
         <div
@@ -159,6 +215,7 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
 
       {/* Floating Coachmark Card */}
       <div
+        ref={cardRef}
         className="tour-card"
         style={{
           top: cardTop,
@@ -172,17 +229,20 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
           </span>
           <button
             type="button"
-            className="btn btn-ghost btn-icon"
-            style={{ width: 24, height: 24 }}
+            className="btn btn-ghost btn-icon tour-close"
             onClick={handleSkip}
             aria-label={t.tour.skip}
           >
-            <X size={14} />
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
 
-        <h4 className="tour-card-title">{currentStep.title[language]}</h4>
-        <p className="tour-card-body">{currentStep.body[language]}</p>
+        <h4 id={titleId} className="tour-card-title">
+          {currentStep.title[language]}
+        </h4>
+        <p id={bodyId} className="tour-card-body">
+          {currentStep.body[language]}
+        </p>
 
         {/* Section switcher pills */}
         <div className="tour-sections-bar">
@@ -194,6 +254,7 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
                 key={sec}
                 type="button"
                 className={`tour-sec-pill ${isCur ? 'active' : ''} ${done ? 'done' : ''}`}
+                aria-current={isCur ? 'step' : undefined}
                 onClick={() => onSelectSection(sec)}
               >
                 {done && <Check size={10} />}
@@ -207,7 +268,7 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
           <button type="button" className="btn btn-ghost btn-sm" onClick={handleSkip}>
             {t.tour.skip}
           </button>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div className="tour-card-nav">
             <button
               type="button"
               className="btn btn-sm"
@@ -217,7 +278,12 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
               <ChevronLeft size={13} />
               {t.tour.back}
             </button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={handleNext}>
+            <button
+              ref={primaryRef}
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleNext}
+            >
               {isLast ? t.tour.gotIt : t.tour.next}
               {isLast ? <Check size={13} /> : <ChevronRight size={13} />}
             </button>

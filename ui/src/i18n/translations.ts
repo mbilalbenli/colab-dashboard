@@ -6,6 +6,9 @@ export interface Translations {
   /** BCP 47 locale used for date/time formatting in this language. */
   locale: string;
   appName: string;
+  common: {
+    loading: string;
+  };
   nav: {
     dashboard: string;
     chat: string;
@@ -514,6 +517,7 @@ export interface Translations {
     customModelAdded: string;
     customModelRemoved: string;
     syncFailed: string;
+    dismiss: string;
   };
   errors: {
     authExpired: string;
@@ -539,6 +543,9 @@ export const translations: Record<Language, Translations> = {
   tr: {
     locale: 'tr-TR',
     appName: 'Colab GPU',
+    common: {
+      loading: 'Yükleniyor…',
+    },
     nav: {
       dashboard: 'Kontrol Paneli',
       chat: 'Sohbet & Görüş',
@@ -1096,6 +1103,7 @@ export const translations: Record<Language, Translations> = {
       customModelAdded: 'Özel model eklendi.',
       customModelRemoved: 'Özel model silindi.',
       syncFailed: 'Uygulama durumu yenilenemedi.',
+      dismiss: 'Bildirimi kapat',
     },
     errors: {
       authExpired: 'Oturum süresi doldu. Ayarlardan Google hesabınızı yeniden bağlayın.',
@@ -1119,6 +1127,9 @@ export const translations: Record<Language, Translations> = {
   en: {
     locale: 'en-US',
     appName: 'Colab GPU',
+    common: {
+      loading: 'Loading…',
+    },
     nav: {
       dashboard: 'Dashboard',
       chat: 'Chat & Vision',
@@ -1676,6 +1687,7 @@ export const translations: Record<Language, Translations> = {
       customModelAdded: 'Custom model added.',
       customModelRemoved: 'Custom model removed.',
       syncFailed: 'Could not refresh app state.',
+      dismiss: 'Dismiss notification',
     },
     errors: {
       authExpired: 'Authentication expired. Reconnect your Google account in Settings.',

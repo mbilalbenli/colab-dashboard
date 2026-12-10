@@ -1,16 +1,20 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
   Code2,
   FileText,
   Image as ImageIcon,
   Info,
   LayoutDashboard,
+  Loader2,
   MessageSquare,
   Plug,
   Route,
   Server,
   Settings,
   Volume2,
+  X,
 } from 'lucide-react';
 import type {
   AppConfig,
@@ -101,6 +105,11 @@ const SettingsPage = React.lazy(() =>
 );
 
 type ViewId = TourSectionId | 'router' | 'machines';
+
+type ToastTone = 'info' | 'error';
+
+/** Errors carry longer, actionable text, so they stay up longer than confirmations. */
+export const TOAST_DURATION_MS: Record<ToastTone, number> = { info: 3000, error: 7000 };
 
 function usageTimestampMs(u: UsageSnapshot | null | undefined): number {
   if (!u) return 0;
@@ -198,7 +207,7 @@ export const App: React.FC = () => {
   });
   const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [activeTour, setActiveTour] = useState<TourSectionId | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; tone: ToastTone } | null>(null);
   const [pendingPrompts, setPendingPrompts] = useState<
     Partial<Record<ServiceId, { text: string; token: number } | null>>
   >({});
@@ -226,15 +235,20 @@ export const App: React.FC = () => {
   const configSavesInFlightRef = useRef(0);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = null;
+    setToast(null);
+  }, []);
+  const showToast = useCallback((msg: string, tone: ToastTone = 'info') => {
+    setToast({ text: msg, tone });
     // One timer for the single toast slot: an older timer must not dismiss a newer toast that
     // happens to carry the same text.
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
       toastTimerRef.current = null;
       setToast(null);
-    }, 3000);
+    }, TOAST_DURATION_MS[tone]);
   }, []);
   useEffect(
     () => () => {
@@ -261,6 +275,12 @@ export const App: React.FC = () => {
   const t = translations[language];
   const tRef = useRef(t);
   tRef.current = t;
+
+  // Keep the document language in step with the UI so screen readers pick the right voice and
+  // CSS `text-transform: uppercase` follows Turkish casing rules (i → İ) only for Turkish.
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
 
   const syncState = useCallback(async () => {
     const startEpoch = mutationEpochRef.current;
@@ -293,7 +313,7 @@ export const App: React.FC = () => {
       }
     } catch (e) {
       if (startEpoch === mutationEpochRef.current) {
-        showToast(`${tRef.current.toasts.syncFailed} ${formatUserError(e, tRef.current)}`);
+        showToast(`${tRef.current.toasts.syncFailed} ${formatUserError(e, tRef.current)}`, 'error');
       }
     }
   }, [showToast, syncSetup]);
@@ -550,7 +570,7 @@ export const App: React.FC = () => {
       }
       showToast(translations[saved.language].settings.saved);
     } catch (err) {
-      showToast(formatUserError(err, t));
+      showToast(formatUserError(err, t), 'error');
       throw err;
     }
   };
@@ -587,7 +607,7 @@ export const App: React.FC = () => {
       }
     } catch (e) {
       failed = true;
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
     } finally {
       configSavesInFlightRef.current -= 1;
       if (configSavesInFlightRef.current === 0) {
@@ -607,7 +627,7 @@ export const App: React.FC = () => {
       setState(normalizeDashboardState(next));
       void syncLogs();
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
     } finally {
       setBusyService((b) => ({ ...b, [serviceId]: false }));
     }
@@ -622,7 +642,7 @@ export const App: React.FC = () => {
       setState(normalizeDashboardState(next));
       void syncLogs();
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
     } finally {
       setBusyService((b) => ({ ...b, [serviceId]: false }));
     }
@@ -646,7 +666,7 @@ export const App: React.FC = () => {
           : t.toasts.vmsStoppedCount.replace('{count}', String(ids.length))
       );
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
     }
   };
 
@@ -671,7 +691,7 @@ export const App: React.FC = () => {
         };
       });
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
     } finally {
       setUsageLoading(false);
     }
@@ -699,7 +719,7 @@ export const App: React.FC = () => {
       );
       return drive;
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
       throw e;
     }
   };
@@ -773,7 +793,7 @@ export const App: React.FC = () => {
       );
       return drive;
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
       throw e;
     }
   };
@@ -809,7 +829,7 @@ export const App: React.FC = () => {
           : prev
       );
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
     }
   };
 
@@ -838,7 +858,7 @@ export const App: React.FC = () => {
       setState(normalizeDashboardState(fresh));
       showToast(t.toasts.accountSwitched);
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
       throw e;
     }
   };
@@ -851,7 +871,7 @@ export const App: React.FC = () => {
       setState(normalizeDashboardState(fresh));
       showToast(t.toasts.accountSwitched);
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
       throw e;
     }
   };
@@ -865,7 +885,7 @@ export const App: React.FC = () => {
       setState(normalizeDashboardState(fresh));
       showToast(t.toasts.accountRemoved);
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
       throw e;
     }
   };
@@ -881,7 +901,7 @@ export const App: React.FC = () => {
       return await startAddAccount();
     } catch (e) {
       if (attemptEpoch === oauthAttemptEpochRef.current) {
-        showToast(formatUserError(e, t));
+        showToast(formatUserError(e, t), 'error');
       }
       throw e;
     }
@@ -909,7 +929,7 @@ export const App: React.FC = () => {
       if (attemptEpoch !== oauthAttemptEpochRef.current) {
         return undefined as unknown as ColabAccountSummary;
       }
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
       throw e;
     }
   };
@@ -924,7 +944,7 @@ export const App: React.FC = () => {
       showToast(t.toasts.cliAccountImported.replace('{email}', imported.email));
       return imported;
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
       throw e;
     }
   };
@@ -943,7 +963,7 @@ export const App: React.FC = () => {
       });
       return list;
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
       throw e;
     }
   };
@@ -975,7 +995,7 @@ export const App: React.FC = () => {
         setActiveTour('dashboard');
       }, 160);
     } catch (e) {
-      showToast(formatUserError(e, t));
+      showToast(formatUserError(e, t), 'error');
     }
   };
 
@@ -1004,16 +1024,10 @@ export const App: React.FC = () => {
 
   if (!state) {
     return (
-      <div
-        style={{
-          height: '100vh',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          color: 'var(--text-secondary)',
-        }}
-      >
-        Loading...
+      <div className="app-boot" role="status" aria-live="polite">
+        <img className="app-boot-logo" src="/app-icon.png" alt="" />
+        <span className="app-boot-label">{t.common.loading}</span>
+        <span className="app-boot-track" aria-hidden="true" />
       </div>
     );
   }
@@ -1045,12 +1059,8 @@ export const App: React.FC = () => {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="sidebar-brand">
-          <div className="brand-icon" style={{ padding: 0, overflow: 'hidden', background: 'transparent' }}>
-            <img
-              src="/app-icon.png"
-              alt="Colab Dashboard"
-              style={{ width: '100%', height: '100%', display: 'block', objectFit: 'cover' }}
-            />
+          <div className="brand-icon">
+            <img src="/app-icon.png" alt="" />
           </div>
           <h1>{t.appName}</h1>
         </div>
@@ -1074,7 +1084,11 @@ export const App: React.FC = () => {
           >
             <MessageSquare size={16} />
             <span>{t.nav.chat}</span>
-            <span className={`nav-dot ${state.services.qwen_vl.status}`} />
+            <span
+              className={`nav-dot ${state.services.qwen_vl.status}`}
+              title={t.status[state.services.qwen_vl.status]}
+            />
+            <span className="sr-only">{t.status[state.services.qwen_vl.status]}</span>
           </button>
 
           <button
@@ -1085,7 +1099,11 @@ export const App: React.FC = () => {
           >
             <ImageIcon size={16} />
             <span>{t.nav.flux}</span>
-            <span className={`nav-dot ${state.services.flux.status}`} />
+            <span
+              className={`nav-dot ${state.services.flux.status}`}
+              title={t.status[state.services.flux.status]}
+            />
+            <span className="sr-only">{t.status[state.services.flux.status]}</span>
           </button>
 
           <button
@@ -1096,7 +1114,11 @@ export const App: React.FC = () => {
           >
             <Volume2 size={16} />
             <span>{t.nav.tts}</span>
-            <span className={`nav-dot ${state.services.tts_tr.status}`} />
+            <span
+              className={`nav-dot ${state.services.tts_tr.status}`}
+              title={t.status[state.services.tts_tr.status]}
+            />
+            <span className="sr-only">{t.status[state.services.tts_tr.status]}</span>
           </button>
 
           <div className="sidebar-sep" />
@@ -1295,7 +1317,14 @@ export const App: React.FC = () => {
             </>
           )}
 
-          <Suspense fallback={<div style={{ padding: 24, color: 'var(--text-muted)', fontSize: 13 }}>...</div>}>
+          <Suspense
+            fallback={
+              <div className="view-loading" role="status" aria-live="polite">
+                <Loader2 size={16} className="spin" aria-hidden="true" />
+                <span>{t.common.loading}</span>
+              </div>
+            }
+          >
             {view === 'chat' && (
               <ChatPlayground
                 apiBaseUrl={state.openai_base_url ?? state.api_base_url}
@@ -1450,7 +1479,27 @@ export const App: React.FC = () => {
         onClose={() => setActiveTour(null)}
       />
 
-      {toast && <div className="toast">{toast}</div>}
+      {/* The live region stays mounted so screen readers announce each new toast reliably. */}
+      <div className="toast-region" role="status" aria-live="polite">
+        {toast && (
+          <div className={`toast toast-${toast.tone}`}>
+            {toast.tone === 'error' ? (
+              <AlertTriangle size={15} className="toast-icon" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 size={15} className="toast-icon" aria-hidden="true" />
+            )}
+            <span className="toast-text">{toast.text}</span>
+            <button
+              type="button"
+              className="toast-close"
+              aria-label={t.toasts.dismiss}
+              onClick={dismissToast}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

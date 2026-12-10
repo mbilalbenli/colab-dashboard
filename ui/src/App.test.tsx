@@ -31,7 +31,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   }),
 }));
 
-import { App } from './App';
+import { App, TOAST_DURATION_MS } from './App';
 import { TUTORIAL_SHA } from './tour/tutorialSha';
 import { translations } from './i18n/translations';
 
@@ -1472,20 +1472,106 @@ describe('App Tauri IPC & Live Events Integration', () => {
     expect(await screen.findByText(/config write failed/)).toBeInTheDocument();
     await waitFor(() => expect(retryBox).toHaveTextContent(translationsEn.services.retryAuto));
 
+    // Error toasts last TOAST_DURATION_MS.error; re-trigger shortly before the first one expires.
+    const errorMs = TOAST_DURATION_MS.error;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(errorMs - 1000);
     });
     // Same failure again: a fresh toast with the same text.
     await user.click(within(retryBox).getByRole('button', { name: 'L4' }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1500);
     });
-    // ~3.5s after the first toast but only ~1.5s after the second one: still visible.
+    // Past the first toast's lifetime but only ~1.5s into the second one: still visible.
     expect(document.querySelector('.toast')).toHaveTextContent(/config write failed/);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(errorMs);
     });
     expect(document.querySelector('.toast')).toBeNull();
+  });
+
+  it('announces error toasts in a persistent live region and lets the user dismiss them', async () => {
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'save_config') throw new Error('config write failed: disk full');
+      return baseImpl(cmd, args);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const card = await screen.findByTestId('service-card-qwen_vl');
+    const region = document.querySelector('.toast-region') as HTMLElement;
+    expect(region).toHaveAttribute('role', 'status');
+    expect(region).toHaveAttribute('aria-live', 'polite');
+
+    const retryBox = within(card).getByTestId('service-retry-gpus-qwen_vl');
+    await user.click(within(retryBox).getByRole('button', { name: 'L4' }));
+
+    const toast = await within(region).findByText(/config write failed: disk full/);
+    expect(toast.closest('.toast')).toHaveClass('toast-error');
+    await user.click(
+      within(region).getByRole('button', { name: translationsEn.toasts.dismiss })
+    );
+    expect(document.querySelector('.toast')).toBeNull();
+  });
+
+  it('keeps <html lang> in sync with the UI language', async () => {
+    document.documentElement.lang = 'tr';
+    render(<App />);
+    await screen.findByTestId('service-card-qwen_vl');
+    expect(document.documentElement.lang).toBe('en');
+  });
+
+  it('exposes each service status in the sidebar as text, not colour alone', async () => {
+    currentDashboard.services.flux = { ...currentDashboard.services.flux, status: 'running' };
+    render(<App />);
+    const nav = await screen.findByRole('navigation');
+    const fluxItem = within(nav).getByRole('button', {
+      name: new RegExp(`${translationsEn.nav.flux}.*${translationsEn.status.running}`),
+    });
+    expect(fluxItem).toBeInTheDocument();
+    expect(
+      within(nav).getByRole('button', {
+        name: new RegExp(`${translationsEn.nav.chat}.*${translationsEn.status.sleeping}`),
+      })
+    ).toBeInTheDocument();
+  });
+
+  it('names the tour dialog, moves focus into it and restores focus when it closes', async () => {
+    currentDashboard.config.completed_tour_sections = ['dashboard', 'flux', 'tts', 'mcp', 'logs', 'settings'];
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'complete_tour_section') {
+        currentDashboard.config.completed_tour_sections = [
+          ...(currentDashboard.config.completed_tour_sections ?? []),
+          String(args?.section),
+        ];
+        return structuredClone(currentDashboard.config);
+      }
+      return baseImpl(cmd, args);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole('navigation');
+    const chatBtn = within(nav).getByRole('button', { name: new RegExp(translationsEn.nav.chat) });
+    await user.click(chatBtn);
+
+    const dialog = await screen.findByRole('dialog', {}, { timeout: 3000 });
+    expect(dialog).toHaveAccessibleName();
+    expect(dialog).toHaveAccessibleDescription();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(dialog).getByRole('button', {
+          name: new RegExp(`${translationsEn.tour.next}|${translationsEn.tour.gotIt}`),
+        })
+      )
+    );
+    // Tab from the last control wraps to the first one inside the dialog.
+    await user.tab();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(chatBtn);
   });
 });
