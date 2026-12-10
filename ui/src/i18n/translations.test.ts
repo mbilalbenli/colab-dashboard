@@ -61,4 +61,45 @@ describe('translations parity & user error sanitization', () => {
     expect(leaked).not.toContain('/home/bilal');
     expect(leaked).not.toContain('sk-colab-secret123456');
   });
+  it('redacts Windows user paths (raw and JSON-escaped) from fallback error details', () => {
+    const raw = formatUserError(
+      new Error('Failed to read C:\\Users\\Alice\\AppData\\Roaming\\colab-dashboard\\config.json: denied'),
+      translations.en
+    );
+    expect(raw).not.toContain('Alice');
+    expect(raw).toContain('<local-path>');
+
+    const escaped = formatUserError(
+      new Error('Failed to read "C:\\\\Users\\\\Alice\\\\AppData\\\\config.json": denied'),
+      translations.en
+    );
+    expect(escaped).not.toContain('Alice');
+  });
+
+  it('does not misclassify errors that merely contain 401 or timeout as substrings', () => {
+    const portErr = formatUserError(
+      new Error('Address already in use: 127.0.0.1:18401'),
+      translations.en
+    );
+    expect(portErr).not.toBe(translations.en.errors.authExpired);
+    expect(portErr).toContain('18401');
+
+    const validation = formatUserError(
+      new Error('idle_timeout_minutes must be between 1 and 240'),
+      translations.en
+    );
+    expect(validation).not.toBe(translations.en.errors.timeout);
+    expect(validation).toContain('idle_timeout_minutes');
+
+    // Genuine cases keep mapping.
+    expect(formatUserError(new Error('HTTP 401: Unauthorized'), translations.en)).toBe(
+      translations.en.errors.authExpired
+    );
+    expect(formatUserError(new Error('request timeout after 30s'), translations.en)).toBe(
+      translations.en.errors.timeout
+    );
+    expect(formatUserError(new Error('operation timed out'), translations.en)).toBe(
+      translations.en.errors.timeout
+    );
+  });
 });

@@ -4,7 +4,8 @@ function stripSensitiveDetails(raw: string): string {
   return raw
     .replace(/Bearer\s+[A-Za-z0-9._~+/-]+/gi, 'Bearer [redacted]')
     .replace(/\b(?:sk-colab-|hf_|ya29\.)[A-Za-z0-9_-]{6,}/g, '[redacted]')
-    .replace(/(?:\/home\/[^\s:'"]+|C:\\\\Users\\\\[^\s:'"]+)/gi, '<local-path>')
+    // Linux/macOS home dirs and Windows profiles (raw `C:\Users\x` or JSON-escaped `C:\\Users\\x`).
+    .replace(/(?:\/(?:home|Users)\/[^\s:'"]+|\b[A-Z]:\\{1,2}Users\\{1,2}[^\s:'"]+)/gi, '<local-path>')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -19,7 +20,8 @@ export function formatUserError(err: unknown, t: Translations): string {
   if (!trimmed) return t.errors.generic;
 
   const lower = trimmed.toLowerCase();
-  if (lower.includes('invalid_grant') || lower.includes('token expired') || lower.includes('401')) {
+  // Word-bounded so ports like `:18401` or fields like `idle_timeout_minutes` don't match.
+  if (lower.includes('invalid_grant') || lower.includes('token expired') || /\b401\b/.test(lower)) {
     return t.errors.authExpired;
   }
   if (
@@ -40,7 +42,7 @@ export function formatUserError(err: unknown, t: Translations): string {
   if (lower.includes('econnrefused') || lower.includes('connection refused') || lower.includes('failed to fetch')) {
     return t.errors.connectionRefused;
   }
-  if (lower.includes('timed out') || lower.includes('timeout')) {
+  if (lower.includes('timed out') || /\btimeout\b/.test(lower)) {
     return t.errors.timeout;
   }
 
