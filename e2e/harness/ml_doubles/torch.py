@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from contextlib import contextmanager
+from contextlib import ContextDecorator, contextmanager
 from typing import Any, Iterator, Optional
 
 import numpy as np
@@ -122,3 +122,13 @@ class Generator:
 @contextmanager
 def inference_mode() -> Iterator[None]:
     yield
+
+
+class no_grad(ContextDecorator):
+    """Stand-in for torch.no_grad: usable as `with no_grad():` and as `@no_grad()`."""
+
+    def __enter__(self) -> "no_grad":
+        return self
+
+    def __exit__(self, *exc: Any) -> bool:
+        return False
