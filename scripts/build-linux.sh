@@ -55,4 +55,8 @@ BUNDLE_DIR="$TAURI_DIR/target/release/bundle"
 ok "Linux bundles created under: $BUNDLE_DIR"
 if [[ -d "$BUNDLE_DIR" ]]; then
   find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name "*.AppImage" -o -name "*.deb" \) -print || true
+  # SHA-256 sidecars (+ Ed25519 signatures when COLAB_DASHBOARD_UPDATE_SIGNING_KEY
+  # is set) that the in-app updater verifies. Upload them with the bundles.
+  info "Writing update checksum sidecars..."
+  "$ROOT_DIR/scripts/release-checksums.sh" "$BUNDLE_DIR"
 fi
