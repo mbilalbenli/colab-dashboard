@@ -13,7 +13,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, Locator, Page, Playwright, sync_playwright
 
 from harness.launcher import load_models_catalog, resolve_default_model_id
 
@@ -32,6 +32,30 @@ def _read_current_tutorial_sha() -> Optional[str]:
 
 
 _CURRENT_TUTORIAL_SHA = _read_current_tutorial_sha()
+
+
+def _install_nav_click_waits_for_lazy_view() -> None:
+    """Pages load on demand (React.lazy), so right after a sidebar click the previous or a
+    "Opening <page>..." placeholder is still on screen. Wait for the placeholder to go away
+    after every sidebar nav click so tests can read the page they navigated to."""
+    original_click = Locator.click
+
+    def click(self: Locator, *args: Any, **kwargs: Any) -> Any:
+        result = original_click(self, *args, **kwargs)
+        if "nav button.nav-item" in str(self):
+            page = self.page
+            try:
+                # Let React commit the click (placeholder mounts) before checking for it.
+                page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                page.wait_for_function("() => !document.querySelector('.view-loading')", timeout=5000)
+            except Exception:
+                pass
+        return result
+
+    Locator.click = click  # type: ignore[method-assign]
+
+
+_install_nav_click_waits_for_lazy_view()
 
 
 def _pick_free_port() -> int:
