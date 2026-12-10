@@ -193,6 +193,44 @@ impl ServiceRuntimeState {
     }
 }
 
+/// Defines which calendar day the daily CU window belongs to. Production uses
+/// the machine's local timezone (the window resets at local midnight); tests
+/// inject a fixed UTC offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DayClock {
+    Local,
+    FixedOffsetSecs(i32),
+}
+
+impl DayClock {
+    pub fn date_of(self, t: DateTime<Utc>) -> String {
+        match self {
+            DayClock::Local => t.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string(),
+            DayClock::FixedOffsetSecs(secs) => {
+                let off = chrono::FixedOffset::east_opt(secs)
+                    .unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
+                t.with_timezone(&off).format("%Y-%m-%d").to_string()
+            }
+        }
+    }
+}
+
+/// Local calendar date (YYYY-MM-DD) for the current instant.
+pub fn local_today() -> String {
+    DayClock::Local.date_of(Utc::now())
+}
+
+/// Calendar day a persisted snapshot's daily window really belongs to.
+/// Snapshots written before the local-midnight switch carry a UTC-dated
+/// `daily_date`; `last_updated_at` is an absolute instant, so deriving the day
+/// from it migrates them correctly. Falls back to the stored label.
+fn snapshot_effective_day(snap: &UsageSnapshot, clock: DayClock) -> String {
+    match snap.last_updated_at {
+        Some(t) => clock.date_of(t),
+        None => snap.daily_date.clone(),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageSnapshot {
     pub balance_cu: Option<f64>,
@@ -239,7 +277,7 @@ impl Default for UsageSnapshot {
             active_assignments: 0,
             session_cu_spent: 0.0,
             daily_cu_spent: 0.0,
-            daily_date: Utc::now().format("%Y-%m-%d").to_string(),
+            daily_date: local_today(),
             last_updated_at: None,
             guardrail_triggered: false,
             guardrail_reason: None,
@@ -443,6 +481,7 @@ pub struct AppState {
     pub accounts: RwLock<AccountsStore>,
     pub usage_by_account: RwLock<HashMap<String, UsageSnapshot>>,
     last_known_balance_by_account: Mutex<HashMap<String, Option<f64>>>,
+    day_clock: DayClock,
     pub pending_oauth: Mutex<Option<PendingOAuthSession>>,
     pub account_token_cache: Mutex<HashMap<String, CachedAccessToken>>,
     pub switch_account_lock: Mutex<()>,
@@ -523,6 +562,14 @@ impl AppState {
     }
 
     pub fn new_with_accounts(config: AppConfig, accounts_store: AccountsStore) -> Arc<Self> {
+        Self::new_with_accounts_clock(config, accounts_store, DayClock::Local)
+    }
+
+    pub fn new_with_accounts_clock(
+        config: AppConfig,
+        accounts_store: AccountsStore,
+        day_clock: DayClock,
+    ) -> Arc<Self> {
         let mut services = HashMap::new();
         let mut start_locks = HashMap::new();
         let mut service_cancel_tx = HashMap::new();
@@ -540,14 +587,14 @@ impl AppState {
             service_status_notify.insert(svc, Arc::new(tokio::sync::Notify::new()));
         }
 
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let today = day_clock.date_of(Utc::now());
         let mut usage_by_account = HashMap::new();
         let mut last_known_balance_by_account = HashMap::new();
         for acct in &accounts_store.accounts {
             if let Some(mut snap) = acct.last_usage.clone() {
                 snap.account_id = Some(acct.id.clone());
                 snap.session_cu_spent = 0.0;
-                if snap.daily_date != today {
+                if snapshot_effective_day(&snap, day_clock) != today {
                     snap.daily_date = today.clone();
                     snap.daily_cu_spent = 0.0;
                     snap.guardrail_triggered = false;
@@ -556,6 +603,8 @@ impl AppState {
                     // then belongs to previous days, so the first poll after this restart must
                     // establish a fresh baseline instead of booking it all as today's spend.
                 } else {
+                    // Same local day (also migrates legacy UTC-dated labels).
+                    snap.daily_date = today.clone();
                     last_known_balance_by_account.insert(acct.id.clone(), snap.balance_cu);
                 }
                 usage_by_account.insert(acct.id.clone(), snap);
@@ -616,6 +665,7 @@ impl AppState {
             last_known_balance: Mutex::new(None),
             accounts: RwLock::new(accounts_store),
             usage_by_account: RwLock::new(usage_by_account),
+            day_clock,
             last_known_balance_by_account: Mutex::new(last_known_balance_by_account),
             pending_oauth: Mutex::new(None),
             account_token_cache: Mutex::new(HashMap::new()),
@@ -1340,10 +1390,30 @@ impl AppState {
         active_assignments: u32,
         raw_output: String,
     ) -> UsageSnapshot {
+        self.record_usage_sample_at(
+            account_id,
+            balance_cu,
+            usage_rate_per_hour,
+            active_assignments,
+            raw_output,
+            Utc::now(),
+        )
+        .await
+    }
+
+    /// Same as `record_usage_sample_for_account` with an injectable clock instant.
+    pub async fn record_usage_sample_at(
+        &self,
+        account_id: Option<&str>,
+        balance_cu: Option<f64>,
+        usage_rate_per_hour: Option<f64>,
+        active_assignments: u32,
+        raw_output: String,
+        now: DateTime<Utc>,
+    ) -> UsageSnapshot {
         let balance_cu = balance_cu.filter(|v| v.is_finite() && *v >= 0.0);
         let usage_rate_per_hour = usage_rate_per_hour.filter(|v| v.is_finite() && *v >= 0.0);
-        let today = Utc::now().format("%Y-%m-%d").to_string();
-        let now = Utc::now();
+        let today = self.day_clock.date_of(now);
 
         let known_account = match account_id {
             Some(id) => self
@@ -2121,7 +2191,7 @@ mod tests {
     /// daily guardrail still sees CU burned earlier today.
     #[tokio::test]
     async fn restart_on_same_day_keeps_daily_total_and_baseline() {
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let today = local_today();
         let state = AppState::new_with_accounts(
             AppConfig::default(),
             store_with_persisted_usage(&today, 500.0, 3.0),
@@ -2130,6 +2200,115 @@ mod tests {
             .record_usage_sample_for_account(Some("acc_p"), Some(498.0), Some(0.0), 0, "r".into())
             .await;
         assert!((snap.daily_cu_spent - 5.0).abs() < 1e-9);
+    }
+
+    const UTC3: DayClock = DayClock::FixedOffsetSecs(3 * 3600);
+
+    fn at(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    #[test]
+    fn day_clock_rolls_at_local_midnight_not_utc() {
+        // 20:59 UTC = 23:59 local (Dec 10); 21:00 UTC = 00:00 local (Dec 11).
+        assert_eq!(UTC3.date_of(at("2026-12-10T20:59:59Z")), "2026-12-10");
+        assert_eq!(UTC3.date_of(at("2026-12-10T21:00:00Z")), "2026-12-11");
+        // UTC midnight (03:00 local) is not a boundary.
+        assert_eq!(UTC3.date_of(at("2026-12-11T00:00:00Z")), "2026-12-11");
+        assert_eq!(
+            DayClock::FixedOffsetSecs(0).date_of(at("2026-12-10T21:00:00Z")),
+            "2026-12-10"
+        );
+        assert_eq!(
+            DayClock::FixedOffsetSecs(-5 * 3600).date_of(at("2026-12-11T04:59:00Z")),
+            "2026-12-10"
+        );
+    }
+
+    #[tokio::test]
+    async fn daily_spend_resets_at_local_midnight_and_not_at_utc_midnight() {
+        let state = AppState::new_with_accounts_clock(
+            AppConfig::default(),
+            store_with_persisted_usage("2020-01-01", 100.0, 0.0),
+            UTC3,
+        );
+        let rec = |bal: f64, t: &str| {
+            let state = state.clone();
+            let t = at(t);
+            async move {
+                state
+                    .record_usage_sample_at(Some("acc_p"), Some(bal), Some(0.0), 0, "r".into(), t)
+                    .await
+            }
+        };
+        // Baseline (load reset the stale day), then spend 4 CU on local Dec 10.
+        rec(100.0, "2026-12-10T10:00:00Z").await;
+        let a = rec(96.0, "2026-12-10T20:59:00Z").await;
+        assert_eq!(a.daily_date, "2026-12-10");
+        assert!((a.daily_cu_spent - 4.0).abs() < 1e-9);
+        // Crossing UTC midnight (03:00 local Dec 11) is after local midnight, so we
+        // are on Dec 11 already; the window must have reset at 21:00 UTC.
+        let b = rec(95.0, "2026-12-10T21:01:00Z").await;
+        assert_eq!(b.daily_date, "2026-12-11");
+        assert!((b.daily_cu_spent - 1.0).abs() < 1e-9);
+        // Crossing UTC midnight does NOT reset again.
+        let c = rec(94.0, "2026-12-11T00:30:00Z").await;
+        assert_eq!(c.daily_date, "2026-12-11");
+        assert!((c.daily_cu_spent - 2.0).abs() < 1e-9);
+    }
+
+    /// A snapshot persisted by the old UTC-dated build: label "2026-12-10"
+    /// (UTC) but written at 22:00 UTC = 01:00 local Dec 11. Loaded at 02:00 local
+    /// Dec 11 it is the same local day, so the daily total and baseline are kept
+    /// and the label migrates to the local date.
+    #[tokio::test]
+    async fn legacy_utc_dated_snapshot_migrates_by_instant_on_load() {
+        use chrono::Timelike;
+        let now = Utc::now();
+        // Pick an offset that puts "now" at local noon so +-10 min / -2 days are deterministic.
+        let secs_utc = now.num_seconds_from_midnight() as i32;
+        let mut off = 12 * 3600 - secs_utc;
+        if off > 14 * 3600 {
+            off -= 24 * 3600;
+        } else if off < -12 * 3600 {
+            off += 24 * 3600;
+        }
+        let clock = DayClock::FixedOffsetSecs(off);
+        let today = clock.date_of(now);
+
+        // Written 10 minutes ago with a stale legacy label: same local day, so the
+        // daily total is kept and the label migrates.
+        let mut store = store_with_persisted_usage("1999-12-31", 500.0, 3.0);
+        store.accounts[0]
+            .last_usage
+            .as_mut()
+            .unwrap()
+            .last_updated_at = Some(now - chrono::Duration::minutes(10));
+        let state = AppState::new_with_accounts_clock(AppConfig::default(), store, clock);
+        let snap = state
+            .usage_by_account
+            .read()
+            .await
+            .get("acc_p")
+            .cloned()
+            .unwrap();
+        assert_eq!(snap.daily_date, today);
+        assert!((snap.daily_cu_spent - 3.0).abs() < 1e-9);
+
+        // Written two days ago (label claims today): reset on load.
+        let mut old = store_with_persisted_usage(&today, 500.0, 9.0);
+        old.accounts[0].last_usage.as_mut().unwrap().last_updated_at =
+            Some(now - chrono::Duration::days(2));
+        let state = AppState::new_with_accounts_clock(AppConfig::default(), old, clock);
+        let snap = state
+            .usage_by_account
+            .read()
+            .await
+            .get("acc_p")
+            .cloned()
+            .unwrap();
+        assert_eq!(snap.daily_date, today);
+        assert_eq!(snap.daily_cu_spent, 0.0);
     }
 
     #[tokio::test]

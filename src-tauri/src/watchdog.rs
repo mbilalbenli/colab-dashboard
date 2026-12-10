@@ -2011,7 +2011,7 @@ sys.exit(0)
         let state = AppState::new(cfg);
         {
             let mut usage = state.usage.write().await;
-            usage.daily_date = Utc::now().format("%Y-%m-%d").to_string();
+            usage.daily_date = crate::state::local_today();
             usage.daily_cu_spent = 50.0;
         }
         let stops = || std::fs::read_to_string(&counter).map(|s| s.len()).unwrap_or(0);
