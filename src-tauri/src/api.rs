@@ -233,7 +233,9 @@ async fn bind_localhost_listener(
     addr: SocketAddr,
     retry_on_addr_in_use: bool,
 ) -> std::io::Result<tokio::net::TcpListener> {
-    let attempts = if retry_on_addr_in_use { 12 } else { 1 };
+    // ~1s total: a port we just released may still be held by a child process
+    // that inherited the fd and has not exec'd yet (fork/exec window).
+    let attempts = if retry_on_addr_in_use { 40 } else { 1 };
     for attempt in 0..attempts {
         let socket = tokio::net::TcpSocket::new_v4()?;
         socket.set_reuseaddr(true)?;
@@ -424,6 +426,13 @@ pub async fn reconcile_servers(
     Ok(())
 }
 
+/// Re-binds whichever previous listeners were torn down by a failed reconcile.
+///
+/// The ports were ours a moment ago, but they can stay bound briefly after we
+/// closed them (e.g. a child process spawned concurrently still holds the
+/// inherited fd until it execs), so bind with the same AddrInUse retry used for
+/// self-rebinds and log if the restore ultimately fails instead of leaving the
+/// API silently offline.
 async fn restore_previous_servers(
     state: &Arc<AppState>,
     servers: &mut crate::state::ManagedHttpServers,
@@ -434,35 +443,57 @@ async fn restore_previous_servers(
     if servers.api_port.is_none() {
         if let Some(p) = prev_api_port {
             let addr = SocketAddr::from(([127, 0, 0, 1], p));
-            if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
-                let router = build_api_router(Arc::clone(state), prev_api_includes_mcp);
-                let (tx, handle) = spawn_bound_server(
-                    Arc::clone(state),
-                    listener,
-                    router,
-                    "Embedded API server",
-                );
-                servers.api_port = Some(p);
-                servers.api_includes_mcp = prev_api_includes_mcp;
-                servers.api_shutdown = Some(tx);
-                servers.api_task = Some(handle);
+            match bind_localhost_listener(addr, true).await {
+                Ok(listener) => {
+                    let router = build_api_router(Arc::clone(state), prev_api_includes_mcp);
+                    let (tx, handle) = spawn_bound_server(
+                        Arc::clone(state),
+                        listener,
+                        router,
+                        "Embedded API server",
+                    );
+                    servers.api_port = Some(p);
+                    servers.api_includes_mcp = prev_api_includes_mcp;
+                    servers.api_shutdown = Some(tx);
+                    servers.api_task = Some(handle);
+                }
+                Err(e) => {
+                    state
+                        .push_log(
+                            None,
+                            LogLevel::Error,
+                            format!("Failed to restore previous API server on http://{addr}: {e}"),
+                        )
+                        .await;
+                }
             }
         }
     }
     if servers.mcp_port.is_none() {
         if let Some(p) = prev_mcp_port {
             let addr = SocketAddr::from(([127, 0, 0, 1], p));
-            if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
-                let router = build_mcp_router(Arc::clone(state));
-                let (tx, handle) = spawn_bound_server(
-                    Arc::clone(state),
-                    listener,
-                    router,
-                    "Embedded MCP server",
-                );
-                servers.mcp_port = Some(p);
-                servers.mcp_shutdown = Some(tx);
-                servers.mcp_task = Some(handle);
+            match bind_localhost_listener(addr, true).await {
+                Ok(listener) => {
+                    let router = build_mcp_router(Arc::clone(state));
+                    let (tx, handle) = spawn_bound_server(
+                        Arc::clone(state),
+                        listener,
+                        router,
+                        "Embedded MCP server",
+                    );
+                    servers.mcp_port = Some(p);
+                    servers.mcp_shutdown = Some(tx);
+                    servers.mcp_task = Some(handle);
+                }
+                Err(e) => {
+                    state
+                        .push_log(
+                            None,
+                            LogLevel::Error,
+                            format!("Failed to restore previous MCP server on http://{addr}/mcp: {e}"),
+                        )
+                        .await;
+                }
             }
         }
     }
@@ -1662,6 +1693,47 @@ mod tests {
         let client = reqwest::Client::new();
         let health = client
             .get(format!("http://127.0.0.1:{api_port}/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(health.status(), 200);
+    }
+
+    /// A port we just stopped listening on can stay bound for a moment when a
+    /// concurrently spawned child process (colab CLI, ssh tunnel, ...) inherited
+    /// the listener fd between fork and exec. Restoring the previous listener
+    /// after a failed rebind must retry instead of silently leaving the API down.
+    #[tokio::test]
+    async fn restore_previous_servers_retries_while_port_is_briefly_held() {
+        let api_port = crate::test_support::unique_free_port();
+        let addr = SocketAddr::from(([127, 0, 0, 1], api_port));
+        let state = AppState::new(AppConfig {
+            api_port,
+            mcp_port: api_port,
+            ..Default::default()
+        });
+
+        // Simulate the inherited fd: another socket keeps listening on the port
+        // for ~100ms, then goes away.
+        let holder = std::net::TcpListener::bind(addr).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(holder);
+        });
+
+        {
+            let mut guard = state.http_servers.lock().await;
+            restore_previous_servers(&state, &mut guard, Some(api_port), true, None).await;
+            assert_eq!(
+                guard.api_port,
+                Some(api_port),
+                "previous API listener must be restored once the port frees up"
+            );
+        }
+        release.join().unwrap();
+
+        let health = reqwest::Client::new()
+            .get(format!("http://{addr}/health"))
             .send()
             .await
             .unwrap();
