@@ -86,4 +86,29 @@ describe('useToastAvoidance', () => {
     act(() => rerender(<Harness show={false} />));
     expect(getByTestId('region').style.getPropertyValue('--toast-lift')).toBe('0px');
   });
+
+  it('keeps the same lift when re-measured mid-transition (live DOM churn)', () => {
+    let toastRect = { left: 564, top: 620, right: 1004, bottom: 680, width: 440, height: 60 } as DOMRect;
+    const send = { left: 894, top: 617, right: 983, bottom: 659, width: 89, height: 42 } as DOMRect;
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.classList.contains('toast')) return toastRect;
+      if (this.getAttribute('data-testid') === 'send') return send;
+      return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 } as DOMRect;
+    });
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(700);
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+
+    const { getByTestId } = render(<Harness show={true} />);
+    const expected = `${680 - (617 - 8)}px`;
+    expect(getByTestId('region').style.getPropertyValue('--toast-lift')).toBe(expected);
+    // The `bottom` transition is half way: the toast is only partly lifted when a log line lands.
+    toastRect = { ...toastRect, top: 585, bottom: 645 } as DOMRect;
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(getByTestId('region').style.getPropertyValue('--toast-lift')).toBe(expected);
+  });
 });

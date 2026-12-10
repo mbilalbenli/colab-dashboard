@@ -10,6 +10,9 @@ export interface Box {
 /** Buttons a toast must never sit on top of (Send, Generate, Synthesize, Start, Save, ...). */
 export const PRIMARY_ACTION_SELECTOR = '.btn-primary, .btn-success, [data-primary-action]';
 
+/** The region's resting `bottom` offset; keep in sync with `.toast-region` in theme.css. */
+const REGION_BOTTOM_PX = 20;
+
 /** Clearance kept between a lifted toast and the action below it. */
 const GAP_PX = 8;
 
@@ -62,10 +65,12 @@ export function useToastAvoidance(regionRef: RefObject<HTMLElement | null>, toas
       const toastEl = region.querySelector('.toast');
       if (!toastEl) return;
       const r = toastEl.getBoundingClientRect();
-      // Measure from the un-lifted position so a stale lift never compounds.
-      const current = liftRef.current;
-      const base: Box = { left: r.left, right: r.right, top: r.top + current, bottom: r.bottom + current };
       const viewportHeight = window.innerHeight;
+      // Derive the un-lifted box from layout, not from the on-screen rect: while the `bottom`
+      // transition (or the entry animation) runs, the rect is somewhere in between.
+      const height = (toastEl as HTMLElement).offsetHeight || r.height;
+      const bottom = viewportHeight - REGION_BOTTOM_PX;
+      const base: Box = { left: r.left, right: r.right, top: bottom - height, bottom };
       const obstacles: Box[] = [];
       for (const el of Array.from(document.querySelectorAll(PRIMARY_ACTION_SELECTOR))) {
         if (region.contains(el)) continue;
