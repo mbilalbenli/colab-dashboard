@@ -587,21 +587,91 @@ enum CatalogFileFormat {
     Wrapped { models: Vec<ModelEntry> },
 }
 
-/// Searches standard relative paths for the `colab-workers` directory.
+/// Files from `colab-workers/` that the app reads locally or uploads to Colab VMs.
+///
+/// Installed bundles (deb/AppImage/NSIS/MSI) do not ship the `colab-workers/` directory, so
+/// they are compiled into the binary and materialised on disk when no checkout is found.
+pub(crate) const EMBEDDED_WORKER_FILES: &[(&str, &str)] = &[
+    (
+        "qwen_vl_server.py",
+        include_str!("../../colab-workers/qwen_vl_server.py"),
+    ),
+    ("flux_server.py", include_str!("../../colab-workers/flux_server.py")),
+    (
+        "tts_turkish_server.py",
+        include_str!("../../colab-workers/tts_turkish_server.py"),
+    ),
+    (
+        "cache_staging.py",
+        include_str!("../../colab-workers/cache_staging.py"),
+    ),
+    (
+        "models_catalog.json",
+        include_str!("../../colab-workers/models_catalog.json"),
+    ),
+];
+
+/// Locates the `colab-workers` directory: a checkout next to the working directory or the
+/// executable (dev / `run.sh`), otherwise the embedded copy materialised in the cache dir.
 pub fn locate_workers_dir() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok();
+    let exe = std::env::current_exe().ok();
+    resolve_workers_dir(cwd.as_deref(), exe.as_deref(), &embedded_workers_dest())
+}
+
+pub(crate) fn resolve_workers_dir(
+    cwd: Option<&Path>,
+    exe: Option<&Path>,
+    embedded_dest: &Path,
+) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
+    if let Some(cwd) = cwd {
         candidates.push(cwd.join("colab-workers"));
         if let Some(parent) = cwd.parent() {
             candidates.push(parent.join("colab-workers"));
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
+    if let Some(exe) = exe {
         for ancestor in exe.ancestors().take(5) {
             candidates.push(ancestor.join("colab-workers"));
         }
     }
-    candidates.into_iter().find(|p| p.is_dir())
+    candidates
+        .into_iter()
+        .find(|p| p.is_dir())
+        .or_else(|| materialize_embedded_workers(embedded_dest).ok())
+}
+
+fn embedded_workers_dest() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!(
+            "colab-dashboard-test-workers-{}",
+            std::process::id()
+        ));
+    }
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("colab-dashboard")
+        .join(format!("colab-workers-{}", env!("CARGO_PKG_VERSION")))
+}
+
+/// Writes the embedded worker files into `dest` (only those missing or different), each via
+/// temp file + rename so concurrent service starts never observe a partial script.
+pub(crate) fn materialize_embedded_workers(dest: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dest)?;
+    for (name, content) in EMBEDDED_WORKER_FILES {
+        let path = dest.join(name);
+        if std::fs::read(&path).ok().as_deref() == Some(content.as_bytes()) {
+            continue;
+        }
+        let tmp = dest.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp, content)?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    Ok(dest.to_path_buf())
 }
 
 /// Loads the built-in catalog from `colab-workers/models_catalog.json` if present,
@@ -729,6 +799,48 @@ fn fallback_catalog() -> Vec<ModelEntry> {
 
 #[cfg(test)]
 mod tests {
+    /// Installed bundles have no `colab-workers/` near the cwd or executable (e.g. launched
+    /// from the desktop as /usr/bin/colab-dashboard); starting a VM must still find every
+    /// worker script and the catalog instead of failing with "Could not locate".
+    #[test]
+    fn workers_dir_falls_back_to_embedded_copy_outside_a_checkout() {
+        let root = std::env::temp_dir().join(format!("cd-workers-{}", uuid::Uuid::new_v4()));
+        let home = root.join("home");
+        let exe = root.join("usr").join("bin").join("colab-dashboard");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        let dest = root.join("cache").join("colab-workers");
+
+        let dir = resolve_workers_dir(Some(&home), Some(&exe), &dest)
+            .expect("worker files must be available outside a repo checkout");
+        let mut required: Vec<&str> = ServiceId::all().iter().map(|s| s.worker_script()).collect();
+        required.extend(["cache_staging.py", "models_catalog.json"]);
+        for name in required {
+            let on_disk = std::fs::read_to_string(dir.join(name)).unwrap();
+            let embedded = EMBEDDED_WORKER_FILES
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("{name} is not embedded"))
+                .1;
+            assert_eq!(on_disk, embedded, "{name}");
+        }
+        assert!(!parse_catalog_json(&std::fs::read_to_string(dir.join("models_catalog.json")).unwrap())
+            .unwrap()
+            .is_empty());
+
+        // Idempotent; a stale/corrupted copy is rewritten.
+        std::fs::write(dir.join("flux_server.py"), "stale").unwrap();
+        let again = resolve_workers_dir(Some(&home), Some(&exe), &dest).unwrap();
+        assert_eq!(again, dir);
+        assert_ne!(std::fs::read_to_string(dir.join("flux_server.py")).unwrap(), "stale");
+
+        // A real checkout next to the cwd still wins.
+        let checkout = home.join("colab-workers");
+        std::fs::create_dir_all(&checkout).unwrap();
+        assert_eq!(resolve_workers_dir(Some(&home), Some(&exe), &dest), Some(checkout));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     use super::*;
 
     #[test]
