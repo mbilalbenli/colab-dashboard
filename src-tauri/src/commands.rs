@@ -382,7 +382,7 @@ pub async fn add_custom_model(
     mut model: ModelEntry,
 ) -> Result<Vec<ModelEntry>, CommandError> {
     if model.id.trim().is_empty() || model.hf_repo.trim().is_empty() {
-        return Err("Model `id` and `hf_repo` are required.".into());
+        return Err(crate::errors::MODEL_INVALID_MESSAGE.into());
     }
     model.id = model.id.trim().to_string();
     model.hf_repo = model.hf_repo.trim().to_string();

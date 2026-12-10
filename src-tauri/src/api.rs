@@ -182,11 +182,12 @@ async fn stop_listener(
 fn bind_error_message(label: &str, addr: SocketAddr, e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::AddrInUse {
         format!(
-            "Failed to bind {label} server on http://{addr}: {} ({e})",
+            "{}{label} server on http://{addr}: {} ({e})",
+            crate::errors::BIND_FAILED_PREFIX,
             crate::errors::PORT_IN_USE_MARKER
         )
     } else {
-        format!("Failed to bind {label} server on http://{addr}: {e}")
+        format!("{}{label} server on http://{addr}: {e}", crate::errors::BIND_FAILED_PREFIX)
     }
 }
 

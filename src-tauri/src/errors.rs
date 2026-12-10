@@ -66,6 +66,24 @@ pub enum ErrorCode {
     ConnectionRefused,
     /// An operation timed out.
     Timeout,
+    /// The local API/MCP server could not start listening (permission, address or OS error).
+    BindFailed,
+    /// No Google OAuth client configuration is available.
+    OauthConfigMissing,
+    /// The Google OAuth sign-in was denied or its callback was invalid.
+    OauthFailed,
+    /// No google-colab-cli sign-in exists to import.
+    CliTokenMissing,
+    /// A custom model is missing its id or Hugging Face repo.
+    ModelInvalid,
+    /// The custom model to remove does not exist.
+    ModelNotFound,
+    /// Installing a verified update failed (package manager, git/build, or update directory).
+    UpdateInstallFailed,
+    /// A source-checkout self-update was refused because the repository has local changes.
+    UpdateSourceDirty,
+    /// The installed version is already the latest.
+    UpdateUpToDate,
     /// No specific code applies; the UI shows the (sanitized) message.
     Unknown,
 }
@@ -97,6 +115,15 @@ impl ErrorCode {
             Self::StreamError => "STREAM_ERROR",
             Self::ConnectionRefused => "CONNECTION_REFUSED",
             Self::Timeout => "TIMEOUT",
+            Self::BindFailed => "BIND_FAILED",
+            Self::OauthConfigMissing => "OAUTH_CONFIG_MISSING",
+            Self::OauthFailed => "OAUTH_FAILED",
+            Self::CliTokenMissing => "CLI_TOKEN_MISSING",
+            Self::ModelInvalid => "MODEL_INVALID",
+            Self::ModelNotFound => "MODEL_NOT_FOUND",
+            Self::UpdateInstallFailed => "UPDATE_INSTALL_FAILED",
+            Self::UpdateSourceDirty => "UPDATE_SOURCE_DIRTY",
+            Self::UpdateUpToDate => "UPDATE_UP_TO_DATE",
             Self::Unknown => "UNKNOWN",
         }
     }
@@ -123,6 +150,39 @@ impl ErrorCode {
         }
         if starts(DUPLICATE_STOP_FAILED_PREFIX) {
             return Self::DuplicateStopFailed;
+        }
+        // Messages below end in tool output, OS errors or paths that can mention "401", "timed
+        // out" or "connection refused"; match their own prefix before the substring rules.
+        if OAUTH_FAILED_PREFIXES.iter().any(|p| starts(p)) {
+            return Self::OauthFailed;
+        }
+        if starts(BIND_FAILED_PREFIX) {
+            return if has(PORT_IN_USE_MARKER) {
+                Self::PortInUse
+            } else {
+                Self::BindFailed
+            };
+        }
+        if starts(OAUTH_CONFIG_MISSING_PREFIX) {
+            return Self::OauthConfigMissing;
+        }
+        if starts(CLI_TOKEN_MISSING_PREFIX) {
+            return Self::CliTokenMissing;
+        }
+        if starts(MODEL_INVALID_PREFIX) {
+            return Self::ModelInvalid;
+        }
+        if starts(MODEL_NOT_FOUND_PREFIX) {
+            return Self::ModelNotFound;
+        }
+        if starts(UPDATE_SOURCE_DIRTY_PREFIX) {
+            return Self::UpdateSourceDirty;
+        }
+        if starts(UPDATE_UP_TO_DATE_PREFIX) {
+            return Self::UpdateUpToDate;
+        }
+        if UPDATE_INSTALL_FAILED_PREFIXES.iter().any(|p| starts(p)) {
+            return Self::UpdateInstallFailed;
         }
         if [
             "publishes no sha-256 checksum",
@@ -254,6 +314,46 @@ pub(crate) const PORT_RANGE_MESSAGE: &str = "Ports must be between 1 and 65535."
 /// Inserted into listener bind errors whose OS error is `AddrInUse` (OS wording varies).
 pub(crate) const PORT_IN_USE_MARKER: &str = "port is already in use";
 
+/// Prefix of API/MCP listener bind errors (`Failed to bind API server on http://...`).
+pub(crate) const BIND_FAILED_PREFIX: &str = "Failed to bind ";
+/// Prefixes of OAuth sign-in errors caused by a denied consent or an invalid callback.
+pub(crate) const OAUTH_FAILED_PREFIXES: &[&str] = &[
+    "OAuth authorization denied",
+    "OAuth authorization code or redirect URL is empty",
+    "Invalid OAuth redirect URL",
+    "OAuth redirect URL did not contain",
+    "OAuth state mismatch",
+    "OAuth loopback callback did not include",
+    "OAuth completion cancelled before",
+    "No OAuth account flow is currently pending",
+    "Failed to bind local OAuth callback listener",
+    "Failed to read OAuth callback port",
+];
+/// Prefix of the errors about a missing/empty OAuth client configuration.
+pub(crate) const OAUTH_CONFIG_MISSING_PREFIX: &str = "OAuth client config";
+/// Prefix of the error returned when there is no google-colab-cli sign-in to import.
+pub(crate) const CLI_TOKEN_MISSING_PREFIX: &str = "No existing google-colab-cli OAuth token";
+/// Error returned when a custom model has no id or Hugging Face repo.
+pub(crate) const MODEL_INVALID_MESSAGE: &str = "Model `id` and `hf_repo` are required.";
+pub(crate) const MODEL_INVALID_PREFIX: &str = "Model `id` and `hf_repo` are required";
+pub(crate) const MODEL_NOT_FOUND_PREFIX: &str = "Custom model `";
+/// Prefix of the error returned when a source-checkout self-update finds local changes.
+pub(crate) const UPDATE_SOURCE_DIRTY_PREFIX: &str = "Local repository at ";
+pub(crate) const UPDATE_UP_TO_DATE_PREFIX: &str = "Already on the latest version";
+/// Prefixes of failures while installing an already verified update.
+pub(crate) const UPDATE_INSTALL_FAILED_PREFIXES: &[&str] = &[
+    "Package installation failed",
+    "Failed launching pkexec",
+    "Failed moving verified update",
+    "Failed to restrict updates directory",
+    "Updates directory ",
+    "Refusing release asset with unsafe",
+    "Refusing update target with unsafe",
+    "git fetch failed",
+    "git pull --ff-only failed",
+    "Build failed during self-update",
+];
+
 /// Message for an unknown account id.
 pub(crate) fn account_not_found(account_id: &str) -> String {
     format!("Account `{account_id}` not found.")
@@ -345,6 +445,15 @@ mod tests {
             ErrorCode::StreamError,
             ErrorCode::ConnectionRefused,
             ErrorCode::Timeout,
+            ErrorCode::BindFailed,
+            ErrorCode::OauthConfigMissing,
+            ErrorCode::OauthFailed,
+            ErrorCode::CliTokenMissing,
+            ErrorCode::ModelInvalid,
+            ErrorCode::ModelNotFound,
+            ErrorCode::UpdateInstallFailed,
+            ErrorCode::UpdateSourceDirty,
+            ErrorCode::UpdateUpToDate,
             ErrorCode::Unknown,
         ];
         for c in all {
@@ -376,6 +485,57 @@ mod tests {
         assert_eq!(
             ui_codes, rust_codes,
             "keep BACKEND_ERROR_CODES in sync with ErrorCode"
+        );
+    }
+
+    #[test]
+    fn classifies_user_facing_command_errors() {
+        use ErrorCode::*;
+        let cases: &[(&str, ErrorCode)] = &[
+            ("Failed to bind API server on http://127.0.0.1:18400: Permission denied (os error 13)", BindFailed),
+            ("Failed to bind MCP server on http://127.0.0.1:18401: address not available", BindFailed),
+            ("OAuth client configuration not found. Install google-colab-cli, set COLAB_OAUTH_CLIENT_ID", OauthConfigMissing),
+            ("OAuth client config `client_id` is empty", OauthConfigMissing),
+            ("OAuth authorization denied: access_denied", OauthFailed),
+            ("OAuth state mismatch \u{2014} rejecting callback for security.", OauthFailed),
+            ("Invalid OAuth redirect URL: relative URL without a base", OauthFailed),
+            ("OAuth authorization code or redirect URL is empty.", OauthFailed),
+            ("Failed to bind local OAuth callback listener: Address in use", OauthFailed),
+            ("OAuth sign-in cancelled.", OauthCancelled),
+            ("No existing google-colab-cli OAuth token found in keyring or ~/.config/colab-cli/token.json.", CliTokenMissing),
+            (MODEL_INVALID_MESSAGE, ModelInvalid),
+            ("Custom model `my-model` not found.", ModelNotFound),
+            ("Local repository at /srv/app has uncommitted changes. Commit or stash changes before self-updating", UpdateSourceDirty),
+            ("Already on the latest version (v1.2.3).", UpdateUpToDate),
+            ("Package installation failed (exit code Some(100)). Package is saved at /tmp/x.deb", UpdateInstallFailed),
+            ("Failed launching pkexec to install .deb: not found", UpdateInstallFailed),
+            ("Updates directory /x is not owned by the current user", UpdateInstallFailed),
+        ];
+        for (msg, want) in cases {
+            assert_eq!(code(msg), *want, "{msg}");
+        }
+    }
+
+    #[test]
+    fn tool_output_in_a_message_does_not_change_its_category() {
+        use ErrorCode::*;
+        // The tails mention "connection refused", "401" and "timed out", which the generic
+        // substring rules map to unrelated categories.
+        for msg in [
+            "git fetch failed: fatal: unable to access: Connection refused",
+            "git pull --ff-only failed: error 401 from remote",
+            "Build failed during self-update: step timed out",
+            "Package installation failed (exit code Some(1)). Package is saved at /tmp/401.deb",
+        ] {
+            assert_eq!(code(msg), UpdateInstallFailed, "{msg}");
+        }
+        assert_eq!(
+            code("OAuth authorization denied: request timed out, token expired"),
+            OauthFailed
+        );
+        assert_eq!(
+            code("Failed to bind API server on http://127.0.0.1:18400: connection refused"),
+            BindFailed
         );
     }
 
