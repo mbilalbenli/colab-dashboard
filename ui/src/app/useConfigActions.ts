@@ -130,18 +130,30 @@ export function useConfigActions(dashboard: DashboardData, showToast: ShowToast)
     }
   };
 
+  // Failures surface as a sanitized toast; the rejection is re-thrown so the form can keep
+  // the user's input for a retry.
   const handleAddCustomModel = async (model: ModelEntry) => {
-    const catalog = await addCustomModel(model);
-    const fresh = await getDashboardState();
-    setState(normalizeDashboardState({ ...fresh, catalog }));
-    showToast(t.toasts.customModelAdded);
+    try {
+      const catalog = await addCustomModel(model);
+      const fresh = await getDashboardState();
+      setState(normalizeDashboardState({ ...fresh, catalog }));
+      showToast(t.toasts.customModelAdded);
+    } catch (e) {
+      showToast(formatUserError(e, t), 'error');
+      throw e;
+    }
   };
 
   const handleRemoveCustomModel = async (modelId: string) => {
-    const catalog = await removeCustomModel(modelId);
-    const fresh = await getDashboardState();
-    setState(normalizeDashboardState({ ...fresh, catalog }));
-    showToast(t.toasts.customModelRemoved);
+    try {
+      const catalog = await removeCustomModel(modelId);
+      const fresh = await getDashboardState();
+      setState(normalizeDashboardState({ ...fresh, catalog }));
+      showToast(t.toasts.customModelRemoved);
+    } catch (e) {
+      showToast(formatUserError(e, t), 'error');
+      throw e;
+    }
   };
 
   return {

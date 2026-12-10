@@ -56,6 +56,8 @@ export const ModelsSection: React.FC<ModelsSectionProps> = ({
       await onAddCustomModel(entry);
       setCmName('');
       setCmRepo('');
+    } catch {
+      // The parent already reported the failure; keep the inputs so the user can retry.
     } finally {
       setAddingModel(false);
     }
@@ -145,7 +147,7 @@ export const ModelsSection: React.FC<ModelsSectionProps> = ({
               <button
                 type="button"
                 className="btn btn-sm btn-danger-soft"
-                onClick={() => onRemoveCustomModel(m.id)}
+                onClick={() => void onRemoveCustomModel(m.id).catch(() => {})}
               >
                 <Trash2 size={13} />
                 {t.settings.removeModel}

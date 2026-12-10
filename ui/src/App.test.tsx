@@ -1450,6 +1450,28 @@ describe('App Tauri IPC & Live Events Integration', () => {
       expect(retryBox).toHaveTextContent(translationsEn.services.retryAuto)
     );
   });
+  it('surfaces a sanitized toast (not an unhandled rejection) when adding a custom model fails', async () => {
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'add_custom_model') {
+        throw new Error('catalog write failed: /home/alice/.config/colab-dashboard/models.json');
+      }
+      return baseImpl(cmd, args);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByTestId('service-card-qwen_vl');
+    await user.click(screen.getByRole('button', { name: new RegExp(translationsEn.nav.settings) }));
+    const name = await screen.findByRole('textbox', { name: translationsEn.settings.modelNameLabel });
+    await user.type(name, 'My model');
+    await user.type(screen.getByRole('textbox', { name: translationsEn.settings.hfRepoLabel }), 'org/my-model');
+    await user.click(screen.getByRole('button', { name: translationsEn.settings.addModel }));
+    const toast = await screen.findByText(/catalog write failed/);
+    expect(toast.textContent).not.toMatch(/\/home\/alice/);
+    // The form keeps the user's input so they can retry.
+    expect(name).toHaveValue('My model');
+  });
+
   it('still opens the first-visit tour when a live event updates state during the tour delay', async () => {
     currentDashboard.config.completed_tour_sections = ['chat', 'flux', 'tts', 'mcp', 'logs', 'settings'];
     vi.useFakeTimers({ shouldAdvanceTime: true });
