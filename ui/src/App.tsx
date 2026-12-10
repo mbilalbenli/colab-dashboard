@@ -434,19 +434,22 @@ export const App: React.FC = () => {
     return () => clearInterval(id);
   }, [syncState, syncLogs]);
 
-  // First-visit per-section spotlight tour trigger
+  // First-visit per-section spotlight tour trigger. Keyed on derived values only: depending on
+  // the whole `state` made every poll/live event cancel the pending timer, losing the tour.
+  const stateLoaded = state != null;
+  const completedToursKey = (state?.config.completed_tour_sections ?? []).join(',');
   useEffect(() => {
-    if (!state || !shaSyncedRef.current) return;
-    const completed = state.config.completed_tour_sections ?? [];
+    if (!stateLoaded || !shaSyncedRef.current) return;
     if (view === 'router' || view === 'machines') return;
-    if (!completed.includes(view) && !promptedSectionsRef.current.has(view)) {
+    const completed = completedToursKey ? completedToursKey.split(',') : [];
+    if (completed.includes(view) || promptedSectionsRef.current.has(view)) return;
+    const timer = setTimeout(() => {
+      if (promptedSectionsRef.current.has(view)) return;
       promptedSectionsRef.current.add(view);
-      const timer = setTimeout(() => {
-        setActiveTour(view);
-      }, 280);
-      return () => clearTimeout(timer);
-    }
-  }, [view, state]);
+      setActiveTour(view);
+    }, 280);
+    return () => clearTimeout(timer);
+  }, [view, stateLoaded, completedToursKey]);
 
   const language: LanguageCode = state?.config.language ?? 'tr';
   const t = translations[language];

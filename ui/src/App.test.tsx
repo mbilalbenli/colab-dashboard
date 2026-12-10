@@ -1434,4 +1434,26 @@ describe('App Tauri IPC & Live Events Integration', () => {
       expect(retryBox).toHaveTextContent(translationsEn.services.retryAuto)
     );
   });
+  it('still opens the first-visit tour when a live event updates state during the tour delay', async () => {
+    currentDashboard.config.completed_tour_sections = ['chat', 'flux', 'tts', 'mcp', 'logs', 'settings'];
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('topbar-account-switcher')).toHaveTextContent('acca@example.com');
+    });
+    await waitFor(() => expect(listeners.has('usage-updated')).toBe(true));
+
+    // A routine usage push lands inside the 280ms delay before the tour opens.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+      listeners.get('usage-updated')!({
+        payload: { ...currentDashboard.usage, balance_cu: 97.0, last_refreshed_at: '2026-11-28T12:05:00Z' },
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+
+    expect(document.querySelector('.tour-overlay')).not.toBeNull();
+  });
 });
