@@ -695,7 +695,7 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
   const lastProbeAtRef = useRef(0);
   const historyEpochRef = useRef(0);
   const listEpochRef = useRef(0);
-  // Bumped whenever an authoritative machine list lands (stop result, backend push), so
+  // Bumped when a stop completes (its reply is the authoritative post-stop list), so
   // list/probe responses that were requested before it cannot resurrect stopped machines.
   const snapEpochRef = useRef(0);
   const [probeStartedAt, setProbeStartedAt] = useState<number | null>(null);
@@ -804,10 +804,10 @@ export const MachinesPage: React.FC<MachinesPageProps> = ({ t, language, onToast
     let dispose: (() => void) | undefined;
     let cancelled = false;
     void subscribeToBackendEvents({
-      onMachinesUpdated: (machines) => {
-        snapEpochRef.current += 1;
-        setSnap((prev) => (prev ? { ...prev, machines, fetched_at: new Date().toISOString() } : prev));
-      },
+      // Not an epoch bump: the backend emits this from inside list/probe before replying, so
+      // treating it as "newer than in-flight requests" would drop every list response.
+      onMachinesUpdated: (machines) =>
+        setSnap((prev) => (prev ? { ...prev, machines, fetched_at: new Date().toISOString() } : prev)),
       onUsageUpdated: (usage) =>
         setSnap((prev) => {
           if (!prev) return prev;

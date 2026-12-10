@@ -316,4 +316,21 @@ describe('MachinesPage concurrency', () => {
     });
     expect(screen.getByText('70.01 CU')).toBeInTheDocument();
   });
+  it('renders the list when the backend pushes machines-updated before list_machines returns', async () => {
+    // Mirrors src-tauri machines.rs: refreshing the list emits machines-updated, then replies.
+    vi.spyOn(api, 'probeMachineLoad').mockImplementation(() => new Promise(() => {}));
+    let handlers: Parameters<typeof api.subscribeToBackendEvents>[0] | null = null;
+    vi.spyOn(api, 'subscribeToBackendEvents').mockImplementation(async (h) => {
+      handlers = h;
+      return () => {};
+    });
+    vi.spyOn(api, 'listMachines').mockImplementation(async () => {
+      await waitFor(() => expect(handlers).not.toBeNull());
+      handlers!.onMachinesUpdated!([A, B]);
+      return snapshot([A, B]);
+    });
+    render(<MachinesPage t={translations.en} language="en" />);
+    expect(await screen.findByTestId('machine-vm-a')).toBeInTheDocument();
+    expect(screen.getByTestId('machine-vm-b')).toBeInTheDocument();
+  });
 });
