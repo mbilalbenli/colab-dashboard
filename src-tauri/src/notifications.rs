@@ -85,6 +85,70 @@ pub fn sanitize_notification_text(raw: &str, max_chars: usize) -> String {
     format!("{truncated}…")
 }
 
+/// Pattern-based redaction (home paths, tokens, emails) for text that came from tool output.
+fn redact_reason(raw: &str) -> String {
+    crate::diagnostics::redact_sensitive(raw, &crate::config::AppConfig::default()).0
+}
+
+/// Body for a failure notification. Turkish users get a localized, actionable sentence for the
+/// failure categories the backend can identify; everything else is the redacted English detail.
+fn failure_body(reason: &str, is_tr: bool) -> String {
+    use crate::errors::ErrorCode;
+    if is_tr {
+        let tr = match ErrorCode::classify(reason) {
+            ErrorCode::VmStopFailed => Some(
+                "Colab VM durdurulamadı; hâlâ çalışıyor ve CU harcıyor olabilir. Uygulamada Durdur'u tekrar deneyin.",
+            ),
+            ErrorCode::KillAllPartial => Some(
+                "Bazı VM'ler durdurulamadı ve CU harcamaya devam ediyor olabilir. Uygulamada Durdur'u tekrar deneyin.",
+            ),
+            ErrorCode::DuplicateStopFailed => Some(
+                "Servisin mevcut oturumu durdurulamadığı için yinelenen VM oluşturmamak adına başlatma iptal edildi. Önce durdurup tekrar deneyin.",
+            ),
+            ErrorCode::AuthRequired => Some(
+                "Google oturumunun süresi doldu. Ayarlardan hesabınızı yeniden bağlayın.",
+            ),
+            ErrorCode::Timeout => Some(
+                "İşlem zaman aşımına uğradı. Bağlantınızı ve Colab durumunu kontrol edip tekrar deneyin.",
+            ),
+            ErrorCode::ConnectionRefused => {
+                Some("Bağlantı reddedildi. Servisin çalıştığından emin olup tekrar deneyin.")
+            }
+            _ => None,
+        };
+        if let Some(text) = tr {
+            return text.to_string();
+        }
+    }
+    sanitize_notification_text(&redact_reason(reason), 180)
+}
+
+/// Body for the CU guardrail notification: the limit that was hit and what the app is doing
+/// about it (it stops every active VM right after notifying).
+fn guardrail_body(reason: &str, is_tr: bool) -> String {
+    let parsed = ["Daily", "Session"].iter().find_map(|kind| {
+        let rest = reason
+            .trim()
+            .strip_prefix(kind)?
+            .strip_prefix(" CU limit exceeded (")?
+            .strip_suffix(')')?;
+        let (spent, limit) = rest.split_once(" / ")?;
+        let limit = limit.strip_suffix(" CU")?;
+        Some((*kind, spent.to_string(), limit.to_string()))
+    });
+    match (parsed, is_tr) {
+        (Some((kind, spent, limit)), true) => {
+            let name = if kind == "Daily" { "Günlük" } else { "Oturum" };
+            format!("{name} CU sınırı aşıldı ({spent} / {limit} CU). Tüm aktif Colab VM'leri durduruluyor.")
+        }
+        (Some(_), false) => format!(
+            "{}. Stopping all active Colab VMs.",
+            sanitize_notification_text(reason.trim().trim_end_matches('.'), 160)
+        ),
+        (None, _) => sanitize_notification_text(&redact_reason(reason), 180),
+    }
+}
+
 pub fn format_notification(event: &NotificationEvent, language: &str) -> NotificationPayload {
     let is_tr = language.trim().eq_ignore_ascii_case("tr");
     match event {
@@ -111,11 +175,11 @@ pub fn format_notification(event: &NotificationEvent, language: &str) -> Notific
             let title = if is_tr {
                 format!("{svc} Başlatılamadı")
             } else {
-                format!("{svc} Failed")
+                format!("{svc} Failed to Start")
             };
             NotificationPayload {
                 title,
-                body: sanitize_notification_text(reason, 180),
+                body: failure_body(reason, is_tr),
                 urgency: NotificationUrgency::Critical,
             }
         }
@@ -176,7 +240,7 @@ pub fn format_notification(event: &NotificationEvent, language: &str) -> Notific
             };
             NotificationPayload {
                 title,
-                body: sanitize_notification_text(reason, 180),
+                body: guardrail_body(reason, is_tr),
                 urgency: NotificationUrgency::Critical,
             }
         }
@@ -186,7 +250,7 @@ pub fn format_notification(event: &NotificationEvent, language: &str) -> Notific
             } else {
                 "Could Not Stop All VMs".to_string()
             },
-            body: sanitize_notification_text(reason, 180),
+            body: failure_body(reason, is_tr),
             urgency: NotificationUrgency::Critical,
         },
         NotificationEvent::TestNotification => NotificationPayload {
@@ -502,7 +566,62 @@ mod tests {
             },
             "en",
         );
-        assert_eq!(fail_en.title, "Chat & Vision Failed");
+        assert_eq!(fail_en.title, "Chat & Vision Failed to Start");
         assert_eq!(fail_en.urgency, NotificationUrgency::Critical);
+    }
+    #[test]
+    fn guardrail_notification_is_localized_and_says_vms_are_stopping() {
+        let reason = crate::watchdog::evaluate_cu_guardrail(
+            &crate::state::UsageSnapshot {
+                daily_cu_spent: 5.0,
+                ..Default::default()
+            },
+            Some(5.0),
+            None,
+        )
+        .expect("daily limit hit");
+        let ev = NotificationEvent::CuGuardrailTriggered { reason };
+        assert_eq!(
+            format_notification(&ev, "tr").body,
+            "Günlük CU sınırı aşıldı (5.00 / 5.00 CU). Tüm aktif Colab VM'leri durduruluyor."
+        );
+        assert_eq!(
+            format_notification(&ev, "en").body,
+            "Daily CU limit exceeded (5.00 / 5.00 CU). Stopping all active Colab VMs."
+        );
+        let odd = NotificationEvent::CuGuardrailTriggered { reason: "custom".into() };
+        assert_eq!(format_notification(&odd, "tr").body, "custom");
+    }
+
+    #[test]
+    fn failure_notifications_localize_known_categories_and_redact_details() {
+        let kill = NotificationEvent::KillAllFailed {
+            reason: format!("{}: colab-qwen: boom", crate::errors::KILL_ALL_PARTIAL_PREFIX),
+        };
+        let tr = format_notification(&kill, "tr");
+        assert!(tr.body.starts_with("Bazı VM'ler durdurulamadı"), "{}", tr.body);
+        assert!(!tr.body.contains("colab-qwen"));
+        // English keeps the detail (which VMs) from the backend text.
+        assert!(format_notification(&kill, "en").body.contains("colab-qwen"));
+
+        let home = format!("/{}", "home/alice/.cache/colab");
+        let failed = NotificationEvent::ServiceFailed {
+            service: ServiceId::Flux,
+            reason: format!("worker crashed reading {home} with Bearer abc123def456"),
+        };
+        for lang in ["en", "tr"] {
+            let body = format_notification(&failed, lang).body;
+            assert!(!body.contains("alice"), "{body}");
+            assert!(!body.contains("abc123def456"), "{body}");
+        }
+        let auth = NotificationEvent::ServiceFailed {
+            service: ServiceId::QwenVl,
+            reason: "OAuth error (400): invalid_grant".into(),
+        };
+        assert!(format_notification(&auth, "tr").body.contains("yeniden bağlayın"));
+        assert_eq!(
+            format_notification(&auth, "tr").title,
+            "Sohbet & Görüş Başlatılamadı"
+        );
     }
 }
