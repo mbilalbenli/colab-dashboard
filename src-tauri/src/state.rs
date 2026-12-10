@@ -1548,20 +1548,20 @@ impl AppState {
         limit: Option<usize>,
     ) -> Vec<LogEntry> {
         let logs = self.logs.read().await;
-        let filtered: Vec<LogEntry> = logs
+        // Walk from the newest entry and clone only what is returned, instead of cloning the
+        // whole buffer and then cloning the tail a second time.
+        let mut tail: Vec<LogEntry> = logs
             .iter()
+            .rev()
             .filter(|entry| match service_filter {
                 Some(svc) => entry.service == Some(svc),
                 None => true,
             })
+            .take(limit.unwrap_or(usize::MAX))
             .cloned()
             .collect();
-        if let Some(lim) = limit {
-            if filtered.len() > lim {
-                return filtered[filtered.len() - lim..].to_vec();
-            }
-        }
-        filtered
+        tail.reverse();
+        tail
     }
 
     pub async fn clear_logs(&self, service_filter: Option<ServiceId>) {
@@ -2141,6 +2141,29 @@ mod tests {
         let logs = state.get_logs(None, None).await;
         assert_eq!(logs.len(), MAX_LOG_ENTRIES);
         assert_eq!(logs.first().unwrap().message, "msg 25");
+    }
+
+    #[tokio::test]
+    async fn get_logs_returns_newest_matching_entries_oldest_first() {
+        let state = AppState::new(AppConfig::default());
+        for i in 0..10 {
+            let svc = if i % 2 == 0 { Some(ServiceId::Flux) } else { None };
+            state.push_log(svc, LogLevel::Info, format!("msg {i}")).await;
+        }
+        let msgs = |v: Vec<LogEntry>| v.into_iter().map(|e| e.message).collect::<Vec<_>>();
+
+        assert_eq!(
+            msgs(state.get_logs(Some(ServiceId::Flux), Some(3)).await),
+            ["msg 4", "msg 6", "msg 8"]
+        );
+        assert_eq!(msgs(state.get_logs(None, Some(2)).await), ["msg 8", "msg 9"]);
+        assert_eq!(state.get_logs(None, Some(0)).await.len(), 0);
+        assert_eq!(state.get_logs(None, Some(50)).await.len(), 10);
+        assert_eq!(
+            msgs(state.get_logs(Some(ServiceId::Flux), None).await),
+            ["msg 0", "msg 2", "msg 4", "msg 6", "msg 8"]
+        );
+        assert!(state.get_logs(Some(ServiceId::QwenVl), Some(5)).await.is_empty());
     }
 
     #[tokio::test]
