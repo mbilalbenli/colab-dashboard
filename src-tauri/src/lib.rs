@@ -514,6 +514,11 @@ pub fn run() {
                 balance_cu: None,
                 burn_rate_per_hour: None,
                 machines: Vec::new(),
+                turkish: state_for_setup
+                    .config
+                    .try_read()
+                    .map(|c| c.language.trim().eq_ignore_ascii_case("tr"))
+                    .unwrap_or(false),
             };
             let tray_menu = tray::build_tray_menu(app.handle(), &initial_summary)?;
 

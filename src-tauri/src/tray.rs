@@ -42,6 +42,8 @@ pub struct TraySummary {
     pub balance_cu: Option<f64>,
     pub burn_rate_per_hour: Option<f64>,
     pub machines: Vec<TrayMachineSummary>,
+    /// UI language is Turkish; part of the summary so a language change rebuilds the tray text.
+    pub turkish: bool,
 }
 
 fn to_gb(gb: Option<f64>, mb: Option<f64>) -> Option<f64> {
@@ -92,6 +94,7 @@ pub async fn collect_tray_summary(state: &AppState) -> TraySummary {
     let services_map = state.services.read().await.clone();
     let usage = state.usage.read().await.clone();
     let cached_machines = state.machines.lock().await.last.clone();
+    let turkish = state.config.read().await.language.trim().eq_ignore_ascii_case("tr");
 
     let mut entries: Vec<TrayMachineSummary> = Vec::new();
     let mut covered_services: HashSet<ServiceId> = HashSet::new();
@@ -117,7 +120,9 @@ pub async fn collect_tray_summary(state: &AppState) -> TraySummary {
         let label = match (m.service, m.name.as_deref(), m.origin) {
             (Some(svc), _, _) => service_display_name(svc).to_string(),
             (None, Some(name), _) if !name.trim().is_empty() => name.trim().to_string(),
-            (None, _, MachineOrigin::External) => "External Notebook".to_string(),
+            (None, _, MachineOrigin::External) => {
+                if turkish { "Harici notebook" } else { "External notebook" }.to_string()
+            }
             _ => m.id.clone(),
         };
 
@@ -214,10 +219,21 @@ pub async fn collect_tray_summary(state: &AppState) -> TraySummary {
         balance_cu: round1(usage.balance_cu),
         burn_rate_per_hour: round1(usage.usage_rate_per_hour),
         machines: entries,
+        turkish,
     }
 }
 
-pub fn format_machine_line(m: &TrayMachineSummary) -> String {
+fn status_label(status: &str, turkish: bool) -> String {
+    match (status, turkish) {
+        ("starting", true) => "başlıyor".to_string(),
+        ("stopping", true) => "duruyor".to_string(),
+        ("error", true) => "hata".to_string(),
+        ("running", true) => "çalışıyor".to_string(),
+        (other, _) => other.to_string(),
+    }
+}
+
+pub fn format_machine_line(m: &TrayMachineSummary, turkish: bool) -> String {
     let mut head = m.label.clone();
     if let Some(ref hw) = m.hardware {
         head.push_str(&format!(" ({hw})"));
@@ -237,7 +253,7 @@ pub fn format_machine_line(m: &TrayMachineSummary) -> String {
         parts.push(format!("CPU {:.0}%", cpu));
     }
     if parts.is_empty() && m.status != "running" {
-        parts.push(m.status.clone());
+        parts.push(status_label(&m.status, turkish));
     }
 
     if parts.is_empty() {
@@ -249,15 +265,22 @@ pub fn format_machine_line(m: &TrayMachineSummary) -> String {
 
 pub fn format_tooltip(summary: &TraySummary) -> String {
     let mut lines = Vec::new();
-    let count_word = if summary.active_count == 1 {
-        "machine"
+    if summary.turkish {
+        lines.push(format!(
+            "Colab Dashboard — {} aktif makine",
+            summary.active_count
+        ));
     } else {
-        "machines"
-    };
-    lines.push(format!(
-        "Colab Dashboard — {} active {}",
-        summary.active_count, count_word
-    ));
+        let count_word = if summary.active_count == 1 {
+            "machine"
+        } else {
+            "machines"
+        };
+        lines.push(format!(
+            "Colab Dashboard — {} active {}",
+            summary.active_count, count_word
+        ));
+    }
 
     if let Some(cu) = summary.balance_cu {
         if let Some(rate) = summary.burn_rate_per_hour.filter(|r| *r > 0.0) {
@@ -268,10 +291,15 @@ pub fn format_tooltip(summary: &TraySummary) -> String {
     }
 
     for m in summary.machines.iter().take(4) {
-        lines.push(format_machine_line(m));
+        lines.push(format_machine_line(m, summary.turkish));
     }
     if summary.machines.len() > 4 {
-        lines.push(format!("… +{} more", summary.machines.len() - 4));
+        let extra = summary.machines.len() - 4;
+        lines.push(if summary.turkish {
+            format!("… +{extra} daha")
+        } else {
+            format!("… +{extra} more")
+        });
     }
 
     lines.join("\n")
@@ -280,10 +308,12 @@ pub fn format_tooltip(summary: &TraySummary) -> String {
 pub fn build_tray_menu(app: &AppHandle, summary: &TraySummary) -> tauri::Result<Menu<Wry>> {
     let mut builder = MenuBuilder::new(app);
 
-    let header_label = if summary.active_count == 0 {
-        "Active Machines: 0 (Idle)".to_string()
-    } else {
-        format!("Active Machines: {}", summary.active_count)
+    let tr = summary.turkish;
+    let header_label = match (summary.active_count, tr) {
+        (0, true) => "Aktif makine: 0 (boşta)".to_string(),
+        (0, false) => "Active machines: 0 (idle)".to_string(),
+        (n, true) => format!("Aktif makine: {n}"),
+        (n, false) => format!("Active machines: {n}"),
     };
     let header_item = MenuItemBuilder::with_id("tray_header", header_label)
         .enabled(false)
@@ -291,10 +321,11 @@ pub fn build_tray_menu(app: &AppHandle, summary: &TraySummary) -> tauri::Result<
     builder = builder.item(&header_item);
 
     if let Some(cu) = summary.balance_cu {
+        let cu_name = if tr { "CU bakiyesi" } else { "CU balance" };
         let cu_label = if let Some(rate) = summary.burn_rate_per_hour.filter(|r| *r > 0.0) {
-            format!("CU Balance: {:.1} (-{:.1}/h)", cu, rate)
+            format!("{cu_name}: {:.1} (-{:.1}/h)", cu, rate)
         } else {
-            format!("CU Balance: {:.1}", cu)
+            format!("{cu_name}: {:.1}", cu)
         };
         let cu_item = MenuItemBuilder::with_id("tray_cu", cu_label)
             .enabled(false)
@@ -303,17 +334,21 @@ pub fn build_tray_menu(app: &AppHandle, summary: &TraySummary) -> tauri::Result<
     }
 
     for (idx, m) in summary.machines.iter().take(6).enumerate() {
-        let item = MenuItemBuilder::with_id(format!("tray_vm_{idx}"), format_machine_line(m))
+        let item = MenuItemBuilder::with_id(format!("tray_vm_{idx}"), format_machine_line(m, tr))
             .enabled(false)
             .build(app)?;
         builder = builder.item(&item);
     }
 
-    let details_item =
-        MenuItemBuilder::with_id(MENU_ID_DETAILS, "Resource Details…").build(app)?;
-    let show_item = MenuItemBuilder::with_id(MENU_ID_SHOW, "Show Dashboard").build(app)?;
-    let kill_item = MenuItemBuilder::with_id(MENU_ID_KILL_ALL, "Kill All VMs").build(app)?;
-    let quit_item = MenuItemBuilder::with_id(MENU_ID_QUIT, "Quit").build(app)?;
+    let (details_text, show_text, kill_text, quit_text) = if tr {
+        ("Kaynak ayrıntıları…", "Paneli göster", "Tüm VM'leri durdur", "Çık")
+    } else {
+        ("Resource details…", "Show dashboard", "Stop all VMs", "Quit")
+    };
+    let details_item = MenuItemBuilder::with_id(MENU_ID_DETAILS, details_text).build(app)?;
+    let show_item = MenuItemBuilder::with_id(MENU_ID_SHOW, show_text).build(app)?;
+    let kill_item = MenuItemBuilder::with_id(MENU_ID_KILL_ALL, kill_text).build(app)?;
+    let quit_item = MenuItemBuilder::with_id(MENU_ID_QUIT, quit_text).build(app)?;
 
     builder
         .separator()
@@ -557,6 +592,33 @@ mod tests {
     }
 
     #[test]
+    fn tooltip_and_status_are_localized_to_turkish() {
+        let m = TrayMachineSummary {
+            label: "FLUX".to_string(),
+            hardware: None,
+            status: "starting".to_string(),
+            gpu_pct: None,
+            vram_used_gb: None,
+            vram_total_gb: None,
+            cpu_pct: None,
+            ram_used_gb: None,
+            ram_total_gb: None,
+            disk_used_gb: None,
+            disk_total_gb: None,
+        };
+        assert_eq!(format_machine_line(&m, true), "• FLUX — başlıyor");
+        assert_eq!(format_machine_line(&m, false), "• FLUX — starting");
+        let summary = TraySummary {
+            active_count: 1,
+            balance_cu: None,
+            burn_rate_per_hour: None,
+            machines: vec![m],
+            turkish: true,
+        };
+        assert!(format_tooltip(&summary).starts_with("Colab Dashboard — 1 aktif makine"));
+    }
+
+    #[test]
     fn tooltip_and_machine_line_include_resources() {
         let summary = TraySummary {
             active_count: 2,
@@ -575,6 +637,7 @@ mod tests {
                 disk_used_gb: Some(30.0),
                 disk_total_gb: Some(200.0),
             }],
+            turkish: false,
         };
 
         let tooltip = format_tooltip(&summary);
@@ -588,7 +651,10 @@ mod tests {
 
     #[tokio::test]
     async fn collect_tray_summary_deduplicates_services_and_machines() {
-        let state = AppState::new(AppConfig::default());
+        let state = AppState::new(AppConfig {
+            language: "en".to_string(),
+            ..AppConfig::default()
+        });
         {
             let mut svcs = state.services.write().await;
             if let Some(rt) = svcs.get_mut(&ServiceId::QwenVl) {
@@ -662,7 +728,7 @@ mod tests {
         assert_eq!(summary.machines[0].label, "Qwen VL");
         assert_eq!(summary.machines[0].gpu_pct, Some(55.0));
         assert_eq!(summary.machines[0].vram_used_gb, Some(16.0));
-        assert_eq!(summary.machines[1].label, "External Notebook");
+        assert_eq!(summary.machines[1].label, "External notebook");
         assert_eq!(summary.machines[2].label, "FLUX");
     }
 }
