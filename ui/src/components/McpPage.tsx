@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -26,6 +26,7 @@ import { formatUserError } from '../i18n/errorMessages';
 import { formatClockTime } from '../lib/datetime';
 import { useCopyFeedback } from '../lib/useCopyFeedback';
 import { CopyIcon, copyLabel } from './CopyIcon';
+import type { CopyState } from '../lib/useCopyFeedback';
 
 interface McpPageProps {
   config: AppConfig;
@@ -52,6 +53,77 @@ export function mergeMcpDecision(current: McpCallRecord, reply: McpCallRecord): 
   return MCP_STATUS_RANK[current.status] > MCP_STATUS_RANK[reply.status] ? current : reply;
 }
 
+interface McpAuditRowProps {
+  rec: McpCallRecord;
+  expanded: boolean;
+  copyStatus: CopyState;
+  t: Translations;
+  onToggle: (id: string) => void;
+  onCopyReplay: (rec: McpCallRecord) => void;
+}
+
+/**
+ * One audit-feed entry. Memoized because the feed holds up to 200 records and re-renders on
+ * every live `mcp-activity-updated` event, expand toggle and copy feedback; records are
+ * replaced (never mutated) on update, so unchanged rows can skip rendering.
+ */
+const McpAuditRow = React.memo(
+  ({ rec, expanded, copyStatus, t, onToggle, onCopyReplay }: McpAuditRowProps) => (
+    <div className="mcp-audit-item">
+      <button type="button" className="mcp-audit-summary" onClick={() => onToggle(rec.id)}>
+        {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        <span className="log-ts">{formatClockTime(rec.timestamp, t.locale)}</span>
+        <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{rec.tool_name}</strong>
+        <span className="compact-tags">
+          {rec.target_service && <span className="meta-tag">{rec.target_service}</span>}
+          {rec.model_id && <span className="meta-tag">{rec.model_id}</span>}
+          {rec.gpu && <span className="meta-tag warn">{rec.gpu}</span>}
+        </span>
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          {rec.duration_ms != null && (
+            <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{rec.duration_ms}ms</span>
+          )}
+          <span className={`mcp-status-pill ${rec.status}`}>{t.mcp.status[rec.status]}</span>
+        </span>
+      </button>
+
+      {expanded && (
+        <div className="mcp-audit-details">
+          <div className="field">
+            <label>{t.mcp.argumentsLabel}</label>
+            <pre className="code-block" style={{ fontSize: 11.5 }}>
+              {rec.arguments_preview || '{}'}
+            </pre>
+          </div>
+          {rec.result_preview && (
+            <div className="field">
+              <label>{t.mcp.resultLabel}</label>
+              <pre className="code-block" style={{ fontSize: 11.5 }}>
+                {rec.result_preview}
+              </pre>
+            </div>
+          )}
+          {rec.error && <div className="service-error-box">{rec.error}</div>}
+          {rec.replay_recipe != null && (
+            <div className="field">
+              <label>
+                <span>{t.mcp.replayLabel}</span>
+                <button type="button" className="btn btn-sm" onClick={() => onCopyReplay(rec)}>
+                  <CopyIcon status={copyStatus} t={t} size={12} />
+                  {copyLabel(copyStatus, t.snippets.copy, t.snippets.copied, t)}
+                </button>
+              </label>
+              <pre className="code-block" style={{ fontSize: 11.5 }}>
+                {JSON.stringify(rec.replay_recipe, null, 2)}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+);
+McpAuditRow.displayName = 'McpAuditRow';
 
 export const McpPage: React.FC<McpPageProps> = ({
   config,
@@ -190,9 +262,16 @@ export const McpPage: React.FC<McpPageProps> = ({
       onRecordsChange(() => []);
     });
 
-  const toggleExpand = (id: string) => {
+  // Stable callbacks so memoized audit rows only re-render when their own props change.
+  const toggleExpand = useCallback((id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
+  }, []);
+
+  const copyReplay = useCallback(
+    (rec: McpCallRecord) =>
+      void copyText(JSON.stringify(rec.replay_recipe, null, 2), `replay-${rec.id}`),
+    [copyText]
+  );
 
   const stdioCmd = connInfo
     ? `${connInfo.stdio_command} ${connInfo.stdio_args.join(' ')}`
@@ -445,87 +524,17 @@ export const McpPage: React.FC<McpPageProps> = ({
               </div>
             )
           ) : (
-            filteredRecords.map((rec) => {
-              const expanded = Boolean(expandedIds[rec.id]);
-              return (
-                <div key={rec.id} className="mcp-audit-item">
-                  <button
-                    type="button"
-                    className="mcp-audit-summary"
-                    onClick={() => toggleExpand(rec.id)}
-                  >
-                    {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    <span className="log-ts">{formatClockTime(rec.timestamp, t.locale)}</span>
-                    <strong style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>
-                      {rec.tool_name}
-                    </strong>
-                    <span className="compact-tags">
-                      {rec.target_service && <span className="meta-tag">{rec.target_service}</span>}
-                      {rec.model_id && <span className="meta-tag">{rec.model_id}</span>}
-                      {rec.gpu && <span className="meta-tag warn">{rec.gpu}</span>}
-                    </span>
-                    <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                      {rec.duration_ms != null && (
-                        <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                          {rec.duration_ms}ms
-                        </span>
-                      )}
-                      <span className={`mcp-status-pill ${rec.status}`}>
-                        {t.mcp.status[rec.status]}
-                      </span>
-                    </span>
-                  </button>
-
-                  {expanded && (
-                    <div className="mcp-audit-details">
-                      <div className="field">
-                        <label>{t.mcp.argumentsLabel}</label>
-                        <pre className="code-block" style={{ fontSize: 11.5 }}>
-                          {rec.arguments_preview || '{}'}
-                        </pre>
-                      </div>
-                      {rec.result_preview && (
-                        <div className="field">
-                          <label>{t.mcp.resultLabel}</label>
-                          <pre className="code-block" style={{ fontSize: 11.5 }}>
-                            {rec.result_preview}
-                          </pre>
-                        </div>
-                      )}
-                      {rec.error && <div className="service-error-box">{rec.error}</div>}
-                      {rec.replay_recipe != null && (
-                        <div className="field">
-                          <label>
-                            <span>{t.mcp.replayLabel}</span>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() =>
-                                void copyText(
-                                  JSON.stringify(rec.replay_recipe, null, 2),
-                                  `replay-${rec.id}`
-                                )
-                              }
-                            >
-                              <CopyIcon status={statusFor(`replay-${rec.id}`)} t={t} size={12} />
-                              {copyLabel(
-                                statusFor(`replay-${rec.id}`),
-                                t.snippets.copy,
-                                t.snippets.copied,
-                                t
-                              )}
-                            </button>
-                          </label>
-                          <pre className="code-block" style={{ fontSize: 11.5 }}>
-                            {JSON.stringify(rec.replay_recipe, null, 2)}
-                          </pre>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })
+            filteredRecords.map((rec) => (
+              <McpAuditRow
+                key={rec.id}
+                rec={rec}
+                expanded={Boolean(expandedIds[rec.id])}
+                copyStatus={statusFor(`replay-${rec.id}`)}
+                t={t}
+                onToggle={toggleExpand}
+                onCopyReplay={copyReplay}
+              />
+            ))
           )}
         </div>
       </div>
