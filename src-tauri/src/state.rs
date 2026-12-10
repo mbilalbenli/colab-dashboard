@@ -752,8 +752,12 @@ impl AppState {
                     snap.daily_cu_spent = 0.0;
                     snap.guardrail_triggered = false;
                     snap.guardrail_reason = None;
+                    // The persisted balance is from an earlier day: whatever was burned since
+                    // then belongs to previous days, so the first poll after this restart must
+                    // establish a fresh baseline instead of booking it all as today's spend.
+                } else {
+                    last_known_balance_by_account.insert(acct.id.clone(), snap.balance_cu);
                 }
-                last_known_balance_by_account.insert(acct.id.clone(), snap.balance_cu);
                 usage_by_account.insert(acct.id.clone(), snap);
             }
         }
@@ -2184,6 +2188,65 @@ mod tests {
         }
         assert_eq!(overridden, 42);
         assert_eq!(zero_fallback, DEFAULT_UPSTREAM_TIMEOUT_SECS);
+    }
+
+    fn store_with_persisted_usage(daily_date: &str, balance: f64, daily_spent: f64) -> AccountsStore {
+        let mut store = AccountsStore::empty();
+        store.active_account_id = Some("acc_p".to_string());
+        store.accounts.push(AccountRecord {
+            id: "acc_p".to_string(),
+            email: "p@example.com".to_string(),
+            label: "P".to_string(),
+            added_at: "2026-11-28T00:00:00Z".to_string(),
+            last_usage: Some(UsageSnapshot {
+                account_id: Some("acc_p".to_string()),
+                balance_cu: Some(balance),
+                daily_cu_spent: daily_spent,
+                daily_date: daily_date.to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        store
+    }
+
+    /// CU burned on previous days (while the app was closed) must not be booked
+    /// as today's / this session's spend on the first poll after a restart,
+    /// otherwise the daily/session guardrail trips and kills all VMs.
+    #[tokio::test]
+    async fn restart_on_new_day_does_not_book_previous_days_spend_as_today() {
+        let state = AppState::new_with_accounts(
+            AppConfig::default(),
+            store_with_persisted_usage("2020-01-01", 500.0, 3.0),
+        );
+        let snap = state
+            .record_usage_sample_for_account(Some("acc_p"), Some(380.0), Some(0.0), 0, "r".into())
+            .await;
+        assert_eq!(snap.daily_cu_spent, 0.0, "120 CU spent on earlier days counted as today");
+        assert_eq!(snap.session_cu_spent, 0.0);
+        assert_eq!(snap.balance_cu, Some(380.0));
+
+        // The first post-restart sample becomes the baseline for later deltas.
+        let snap2 = state
+            .record_usage_sample_for_account(Some("acc_p"), Some(378.5), Some(1.5), 1, "r2".into())
+            .await;
+        assert!((snap2.daily_cu_spent - 1.5).abs() < 1e-9);
+        assert!((snap2.session_cu_spent - 1.5).abs() < 1e-9);
+    }
+
+    /// Same-day restart keeps the persisted daily total and baseline so the
+    /// daily guardrail still sees CU burned earlier today.
+    #[tokio::test]
+    async fn restart_on_same_day_keeps_daily_total_and_baseline() {
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let state = AppState::new_with_accounts(
+            AppConfig::default(),
+            store_with_persisted_usage(&today, 500.0, 3.0),
+        );
+        let snap = state
+            .record_usage_sample_for_account(Some("acc_p"), Some(498.0), Some(0.0), 0, "r".into())
+            .await;
+        assert!((snap.daily_cu_spent - 5.0).abs() < 1e-9);
     }
 
     #[tokio::test]
