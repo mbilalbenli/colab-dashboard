@@ -314,31 +314,62 @@ pub(super) async fn launch_remote_worker(
     ))
 }
 
+const REQ_QWEN_VL: &str = include_str!("../../../colab-workers/requirements/qwen_vl.txt");
+const REQ_FLUX: &str = include_str!("../../../colab-workers/requirements/flux.txt");
+const REQ_TTS_BASE: &str = include_str!("../../../colab-workers/requirements/tts_base.txt");
+const REQ_TTS_XTTS: &str = include_str!("../../../colab-workers/requirements/tts_xtts.txt");
+const REQ_TTS_CHATTERBOX: &str =
+    include_str!("../../../colab-workers/requirements/tts_chatterbox.txt");
+const REQ_TTS_F5: &str = include_str!("../../../colab-workers/requirements/tts_f5.txt");
+const REQ_TTS_PIPER: &str = include_str!("../../../colab-workers/requirements/tts_piper.txt");
+
+/// Converts a requirements file into shell-ready `pip install` arguments. Comments and blank
+/// lines are skipped; specifiers containing shell metacharacters (`>`, `<`, `=`, ...) are
+/// single-quoted.
+pub fn requirements_to_pip_args(contents: &str) -> String {
+    contents
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            if l.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                l.to_string()
+            } else {
+                shell_escape_single(l)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Pip arguments for a service; versions come from `colab-workers/requirements/*.txt`.
 pub fn pip_packages_for_service(service: ServiceId, model_id: &str, hf_repo: &str) -> String {
     match service {
-        ServiceId::QwenVl => {
-            "fastapi uvicorn pydantic pillow 'transformers>=5.2.0' 'torchao>=0.16.0' accelerate bitsandbytes qwen-vl-utils huggingface_hub".to_string()
-        }
-        ServiceId::Flux => {
-            "fastapi uvicorn pydantic pillow 'diffusers>=0.43.0' 'transformers>=5.2.0' 'torchao>=0.16.0' accelerate bitsandbytes sentencepiece protobuf peft huggingface_hub".to_string()
-        }
+        ServiceId::QwenVl => requirements_to_pip_args(REQ_QWEN_VL),
+        ServiceId::Flux => requirements_to_pip_args(REQ_FLUX),
         ServiceId::TtsTr => {
-            let base = "fastapi uvicorn pydantic numpy transformers accelerate scipy soundfile huggingface_hub";
             let lower = format!("{} {}", model_id.to_ascii_lowercase(), hf_repo.to_ascii_lowercase());
-            let extra = if lower.contains("xtts") {
-                " coqui-tts"
+            let extra: &[&str] = if lower.contains("xtts") {
+                &[REQ_TTS_XTTS]
             } else if lower.contains("chatterbox") {
-                " chatterbox-tts"
+                &[REQ_TTS_CHATTERBOX]
             } else if lower.contains("f5") {
-                " f5-tts"
+                &[REQ_TTS_F5]
             } else if lower.contains("piper") || lower.contains("dfki") {
-                " piper-tts"
+                &[REQ_TTS_PIPER]
             } else if lower.contains("mms") {
-                ""
+                &[]
             } else {
-                " coqui-tts piper-tts"
+                &[REQ_TTS_XTTS, REQ_TTS_PIPER]
             };
-            format!("{base}{extra}")
+            let mut out = requirements_to_pip_args(REQ_TTS_BASE);
+            for e in extra {
+                out.push(' ');
+                out.push_str(&requirements_to_pip_args(e));
+            }
+            out
         }
     }
 }

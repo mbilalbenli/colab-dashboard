@@ -1,0 +1,23 @@
+# Installed on the Colab VM by src-tauri/src/colab/worker.rs (pip_packages_for_service).
+# One requirement per line, no inline comments. Rules:
+#  - "==" pins: packages Colab does NOT preinstall (reproducible).
+#  - ranges: packages Colab preinstalls (torch stack, numpy, pydantic...) so pip keeps the
+#    VM copy when it satisfies the range instead of replacing it and breaking the stack.
+#  - torch/torchvision/torchaudio are never listed: Colab ships CUDA builds that must stay.
+# Pins validated with `pip install --dry-run` only; not verified on a real Colab VM.
+# fastapi/uvicorn/pydantic/pillow: Colab preinstalls these; ranges avoid forced replacement.
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+pydantic>=2,<3
+pillow>=10
+# transformers: preinstalled but older; Qwen-VL needs >=5.2. Upper bound avoids a major jump.
+transformers>=5.2.0,<6
+# torchao: not preinstalled on Colab; pinned.
+torchao==0.18.0
+# accelerate/huggingface_hub: preinstalled; compatible ranges only.
+accelerate>=1.0,<2
+# bitsandbytes: not preinstalled on Colab; pinned.
+bitsandbytes==0.50.2
+# qwen-vl-utils: not preinstalled; pinned.
+qwen-vl-utils==0.0.14
+huggingface_hub>=1.0,<3

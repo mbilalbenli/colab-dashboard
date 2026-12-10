@@ -190,8 +190,8 @@ colabdash-qwen_vl A100 Running
             "huihui-qwen38-27b-abliterated",
             "huihui-ai/Huihui-Qwen3.8-27B-abliterated",
         );
-        assert!(qwen.contains("'transformers>=5.2.0'"));
-        assert!(qwen.contains("'torchao>=0.16.0'"));
+        assert!(qwen.contains("'transformers>=5.2.0,<6'"));
+        assert!(qwen.contains("'torchao==0.18.0'"));
         assert!(qwen.contains("huggingface_hub"));
 
         let flux = pip_packages_for_service(
@@ -199,8 +199,8 @@ colabdash-qwen_vl A100 Running
             "krea-2-turbo-uncensored",
             "unsloth/Krea-2-Turbo",
         );
-        assert!(flux.contains("'diffusers>=0.43.0'"));
-        assert!(flux.contains("'transformers>=5.2.0'"));
+        assert!(flux.contains("'diffusers==0.43.0'"));
+        assert!(flux.contains("'transformers>=5.2.0,<6'"));
         assert!(flux.contains("huggingface_hub"));
 
         let xtts = pip_packages_for_service(ServiceId::TtsTr, "coqui-xtts-v2-tr", "coqui/XTTS-v2");
@@ -227,6 +227,34 @@ colabdash-qwen_vl A100 Running
             "rhasspy/piper-voices",
         );
         assert!(piper.contains("piper-tts"));
+    }
+
+    #[test]
+    fn requirements_to_pip_args_skips_comments_and_quotes_specifiers() {
+        let args = requirements_to_pip_args(
+            "# comment\n\nfastapi\n  'x'  \ntorchao==0.18.0\ntransformers>=5.2.0,<6\n",
+        );
+        assert_eq!(
+            args,
+            "fastapi ''\\''x'\\''' 'torchao==0.18.0' 'transformers>=5.2.0,<6'"
+        );
+    }
+
+    #[test]
+    fn pip_packages_are_pinned_from_requirement_files() {
+        for svc in [ServiceId::QwenVl, ServiceId::Flux] {
+            let pkgs = pip_packages_for_service(svc, "m", "r");
+            assert!(pkgs.contains("'bitsandbytes==0.50.2'"), "{pkgs}");
+            assert!(!pkgs.contains('#'), "comments must not leak: {pkgs}");
+            assert!(!pkgs.contains("torch "), "torch must stay Colab's: {pkgs}");
+        }
+        let f5 = pip_packages_for_service(ServiceId::TtsTr, "f5-tts-turkish", "x/F5");
+        assert!(f5.contains("'f5-tts==1.2.0'"), "{f5}");
+        assert!(f5.contains("soundfile"));
+        let mms = pip_packages_for_service(ServiceId::TtsTr, "mms-tts-tur", "facebook/mms");
+        assert!(!mms.contains("=="), "mms needs no engine package: {mms}");
+        let fallback = pip_packages_for_service(ServiceId::TtsTr, "unknown", "x/y");
+        assert!(fallback.contains("coqui-tts==0.28.0") && fallback.contains("piper-tts==1.9.0"));
     }
 
     #[test]
