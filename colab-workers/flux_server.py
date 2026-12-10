@@ -970,6 +970,35 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def _correlated_request_log(request, call_next):
+    """Logs one line per non-health request tagged with the gateway's x-request-id."""
+    req_id = request.headers.get("x-request-id", "")[:64] or "-"
+    started = time.monotonic()
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception(
+            "request failed req_id=%s %s %s", req_id, request.method, request.url.path
+        )
+        raise
+    if request.url.path != "/health":
+        ms = int((time.monotonic() - started) * 1000)
+        level = logging.WARNING if response.status_code >= 400 else logging.INFO
+        logger.log(
+            level,
+            "request req_id=%s %s %s status=%d ms=%d",
+            req_id,
+            request.method,
+            request.url.path,
+            response.status_code,
+            ms,
+        )
+    if req_id != "-":
+        response.headers["x-request-id"] = req_id
+    return response
+
+
 @app.get("/health")
 def health() -> Dict[str, Any]:
     assert runtime is not None

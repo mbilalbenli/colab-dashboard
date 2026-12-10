@@ -1296,3 +1296,24 @@ def test_remote_image_fetch_enforces_total_deadline_against_slow_drip(monkeypatc
     assert isinstance(err, ValueError), box
     assert "timed out" in str(err)
     assert elapsed < 5
+
+
+def test_request_id_is_echoed_and_logged_for_correlation(caplog):
+    qvl.runtime = qvl.ModelRuntime(model_repo="test/qwen-vl", quantize="none")
+    client = TestClient(qvl.app)
+
+    with caplog.at_level("INFO", logger="qwen_vl_server"):
+        resp = client.post(
+            "/v1/chat/completions",
+            json={"messages": [{"role": "user", "content": "hi"}]},
+            headers={"x-request-id": "corr-worker-7"},
+        )
+        health = client.get("/health", headers={"x-request-id": "corr-health"})
+
+    assert resp.status_code == 503  # model still loading
+    assert resp.headers["x-request-id"] == "corr-worker-7"
+    lines = [r.getMessage() for r in caplog.records]
+    assert any("req_id=corr-worker-7" in m and "status=503" in m for m in lines), lines
+    # Health polling must not flood the log.
+    assert not any("corr-health" in m for m in lines)
+    assert health.status_code == 200
