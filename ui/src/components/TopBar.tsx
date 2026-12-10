@@ -711,7 +711,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 {onOpenOnboarding && (
                   <button
                     type="button"
-                    className="tour-dropdown-item"
+                    className="tour-dropdown-item menu-action"
                     data-testid="help-setup-checklist"
                     onClick={() => {
                       setTourMenuOpen(false);
@@ -737,7 +737,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   TOUR_SECTION_ORDER.some((sec) => !completedTourSections.includes(sec)) && (
                     <button
                       type="button"
-                      className="tour-dropdown-item"
+                      className="tour-dropdown-item menu-action"
                       data-testid="help-tips-off"
                       onClick={() => {
                         setTourMenuOpen(false);

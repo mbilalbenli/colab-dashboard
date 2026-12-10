@@ -13,6 +13,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { tourProgress } from '../tour/guidance';
 import type {
   AppConfig,
   ColabAccountSummary,
@@ -104,6 +105,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   updateProgress = null,
   onUpdateInfoChange,
 }) => {
+  const tourSeen = tourProgress(config.completed_tour_sections ?? []);
   const [draft, setDraft] = useState<AppConfig>(() => structuredClone(config));
   const [apiPortDraft, setApiPortDraft] = useState<string>(() => String(config.api_port));
   const lastSyncedConfigJsonRef = useRef<string>(JSON.stringify(config));
@@ -655,6 +657,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span
+                className="settings-guidance-progress"
+                data-testid="settings-guidance-progress"
+              >
+                {t.tour.progress
+                  .replace('{done}', String(tourSeen.done))
+                  .replace('{total}', String(tourSeen.total))}
+              </span>
               {onOpenOnboarding && (
                 <button
                   type="button"

@@ -3858,3 +3858,8 @@ select:focus-visible,
   font-size: 11.5px;
   color: var(--text-secondary);
 }
+
+.settings-guidance-progress {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}

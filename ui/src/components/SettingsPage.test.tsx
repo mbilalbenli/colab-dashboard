@@ -162,6 +162,28 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
     });
   });
 
+  it('shows how many page tours have been seen next to the replay button', () => {
+    render(
+      <SettingsPage
+        config={makeConfig({ completed_tour_sections: ['dashboard', 'chat'] })}
+        driveState={{
+          drive_status: 'disabled',
+          drive_auth_url: null,
+          drive_error: null,
+          drive_cache_path: '/content/drive/MyDrive/colab-dashboard-cache',
+        }}
+        accounts={makeAccounts()}
+        activeAccountId="acc-1"
+        t={t}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        onAddCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onRemoveCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    expect(screen.getByTestId('settings-guidance-progress')).toHaveTextContent('2 of 7 page tours seen');
+  });
+
   it('renders all 5 DriveStatus states, connectDrive, auth_required URL, confirmDriveAuth, and drive_error', async () => {
     const user = userEvent.setup();
     const onConnectDrive = vi.fn().mockResolvedValue(undefined);

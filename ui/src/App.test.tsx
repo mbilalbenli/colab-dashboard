@@ -1624,6 +1624,32 @@ describe('App Tauri IPC & Live Events Integration', () => {
     }
   });
 
+  it('help menu reopens the setup checklist and can turn off every remaining tip', async () => {
+    currentDashboard.config.completed_tour_sections = ['dashboard'];
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByTestId('service-card-qwen_vl');
+    const help = screen.getByRole('button', { name: translationsEn.topbar.tutorialTooltip });
+
+    await user.click(help);
+    await user.click(screen.getByTestId('help-setup-checklist'));
+    expect(await screen.findByTestId('onboarding-setup-card')).toBeInTheDocument();
+
+    await user.click(help);
+    await user.click(screen.getByTestId('help-tips-off'));
+    expect(await screen.findByText(translationsEn.tour.skippedAllToast)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('complete_tour_section', expect.objectContaining({ section: 'settings' }))
+    );
+    const nav = screen.getByRole('navigation');
+    await user.click(within(nav).getByRole('button', { name: new RegExp(translationsEn.nav.chat) }));
+    await new Promise((r) => setTimeout(r, 400));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // Nothing left to turn off: the entry disappears.
+    await user.click(help);
+    expect(screen.queryByTestId('help-tips-off')).toBeNull();
+  });
+
   it('skipping one page tour tells the user where to replay it', async () => {
     currentDashboard.config.completed_tour_sections = ['chat', 'flux', 'tts', 'mcp', 'logs', 'settings'];
     const user = userEvent.setup();
