@@ -1229,7 +1229,13 @@ mod tests {
             .await
             .expect("initial bind should succeed");
 
-        let client = reqwest::Client::new();
+        // Fresh connection per request: the listeners are torn down and re-bound between
+        // requests, and a pooled keep-alive connection to the old (gracefully closing) server
+        // can be reused and reset, which is not what this test is checking.
+        let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap();
 
         // API port serves /v1/models but NOT /mcp when ports differ
         let models = client
