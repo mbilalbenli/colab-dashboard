@@ -568,7 +568,9 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
           {gallery.length === 0 ? (
             <div className="empty-state">
               <ImageIcon size={32} strokeWidth={1.5} aria-hidden="true" />
+              <span className="empty-state-title">{t.flux.emptyGalleryTitle}</span>
               <span>{t.flux.emptyGallery}</span>
+              <span className="empty-state-hint">{t.flux.emptyGalleryHint}</span>
             </div>
           ) : (
             <div className="image-gallery">

@@ -476,7 +476,11 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
           {!activeThread || allMessages.length === 0 ? (
             <div className="empty-state">
               <MessageSquare size={32} strokeWidth={1.5} aria-hidden="true" />
+              <span className="empty-state-title">{t.chat.emptyTitle}</span>
               <span>{t.chat.emptyState}</span>
+              {runtime.status === 'sleeping' && autoWake && (
+                <span className="empty-state-hint">{t.chat.emptyWakeHint}</span>
+              )}
             </div>
           ) : (
             <>

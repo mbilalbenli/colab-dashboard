@@ -339,7 +339,9 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
           {clips.length === 0 ? (
             <div className="empty-state">
               <Volume2 size={32} strokeWidth={1.5} aria-hidden="true" />
+              <span className="empty-state-title">{t.tts.emptyHistoryTitle}</span>
               <span>{t.tts.emptyHistory}</span>
+              <span className="empty-state-hint">{t.tts.emptyHistoryHint}</span>
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

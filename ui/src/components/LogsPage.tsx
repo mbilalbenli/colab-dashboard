@@ -290,9 +290,27 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
 
         <div className="console-body" ref={bodyRef} style={{ flex: 1, height: 'auto' }}>
           {filteredLogs.length === 0 ? (
-            <div style={{ color: 'var(--text-muted)', padding: '32px 0', textAlign: 'center' }}>
-              {t.logsPage.empty}
-            </div>
+            logs.length > 0 ? (
+              <div className="empty-state compact" data-testid="logs-empty-filtered">
+                <span>{t.logsPage.empty}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setServiceFilter('all');
+                    setLevelFilter('all');
+                    setSearch('');
+                  }}
+                >
+                  {t.logsPage.resetFilters}
+                </button>
+              </div>
+            ) : (
+              <div className="empty-state compact" data-testid="logs-empty">
+                <span className="empty-state-title">{t.logsPage.emptyNoLogsTitle}</span>
+                <span>{t.logsPage.emptyNoLogs}</span>
+              </div>
+            )
           ) : (
             <>
               {hiddenLogCount > 0 && (

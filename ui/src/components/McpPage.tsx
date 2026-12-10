@@ -421,9 +421,28 @@ export const McpPage: React.FC<McpPageProps> = ({
 
         <div className="mcp-audit-list">
           {filteredRecords.length === 0 ? (
-            <div style={{ color: 'var(--text-muted)', padding: '32px 0', textAlign: 'center' }}>
-              {t.mcp.emptyAudit}
-            </div>
+            records.length > 0 ? (
+              <div className="empty-state compact" data-testid="mcp-empty-filtered">
+                <span>{t.mcp.emptyFiltered}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setToolFilter('all');
+                    setStatusFilter('all');
+                  }}
+                >
+                  {t.mcp.resetFilters}
+                </button>
+              </div>
+            ) : (
+              <div className="empty-state compact" data-testid="mcp-empty">
+                <span className="empty-state-title">
+                  {mcpEnabled ? t.mcp.emptyAuditTitle : t.mcp.emptyAudit}
+                </span>
+                <span>{mcpEnabled ? t.mcp.emptyAuditHint : t.mcp.emptyAuditDisabled}</span>
+              </div>
+            )
           ) : (
             filteredRecords.map((rec) => {
               const expanded = Boolean(expandedIds[rec.id]);

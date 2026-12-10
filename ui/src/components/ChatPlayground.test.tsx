@@ -112,6 +112,36 @@ describe('ChatPlayground', () => {
     vi.clearAllMocks();
   });
 
+  it('empty chat explains the first step and, when asleep, the wake-up cost', async () => {
+    await chatManager.createNewThread('qwen25-7b-text', 'Empty Thread');
+    const { rerender } = render(
+      <ChatPlayground
+        apiBaseUrl="http://127.0.0.1:8765/v1"
+        autoWake={true}
+        runtime={{ ...makeRuntime(), status: 'sleeping' }}
+        models={makeModels()}
+        selectedModelId="qwen25-7b-text"
+        t={t}
+        onStartService={vi.fn()}
+      />
+    );
+    expect(await screen.findByText(t.chat.emptyTitle)).toBeInTheDocument();
+    expect(screen.getByText(t.chat.emptyWakeHint)).toBeInTheDocument();
+
+    rerender(
+      <ChatPlayground
+        apiBaseUrl="http://127.0.0.1:8765/v1"
+        autoWake={true}
+        runtime={makeRuntime()}
+        models={makeModels()}
+        selectedModelId="qwen25-7b-text"
+        t={t}
+        onStartService={vi.fn()}
+      />
+    );
+    expect(screen.queryByText(t.chat.emptyWakeHint)).toBeNull();
+  });
+
   it('keeps tour/E2E selectors intact, renders settings bar controls, and marks error bubbles', async () => {
     const user = userEvent.setup();
     const thread = await chatManager.createNewThread('qwen25-7b-text', 'Test Thread');

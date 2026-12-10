@@ -39,3 +39,26 @@ describe('LogsPage windowing & older log loading', () => {
     expect(screen.getByText('Log entry #1')).toBeTruthy();
   });
 });
+
+describe('LogsPage empty states guide the next step', () => {
+  const t = translations.en;
+
+  it('explains what will appear when nothing has been logged yet', () => {
+    render(<LogsPage logs={[]} t={t} onClearLogs={vi.fn(async () => {})} />);
+    const empty = screen.getByTestId('logs-empty');
+    expect(empty).toHaveTextContent(t.logsPage.emptyNoLogsTitle);
+    expect(empty).toHaveTextContent(t.logsPage.emptyNoLogs);
+  });
+
+  it('offers to clear filters when filters hide every entry, and clearing restores them', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <LogsPage logs={makeLogs(3)} t={t} onClearLogs={vi.fn(async () => {})} />
+    );
+    await user.type(screen.getByPlaceholderText(t.logsPage.searchPlaceholder), 'no-such-text');
+    const empty = screen.getByTestId('logs-empty-filtered');
+    expect(empty).toHaveTextContent(t.logsPage.empty);
+    await user.click(screen.getByRole('button', { name: t.logsPage.resetFilters }));
+    expect(container.querySelectorAll('.log-line').length).toBe(3);
+  });
+});

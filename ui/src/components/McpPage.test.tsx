@@ -154,3 +154,37 @@ describe('McpPage approvals', () => {
     );
   });
 });
+
+describe('McpPage empty audit guidance', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('tells a first-time user how to connect an agent', () => {
+    render(
+      <McpPage
+        config={config}
+        records={[]}
+        t={t}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        onRecordsChange={vi.fn()}
+      />
+    );
+    const empty = screen.getByTestId('mcp-empty');
+    expect(empty).toHaveTextContent(t.mcp.emptyAuditTitle);
+    expect(empty).toHaveTextContent(t.mcp.emptyAuditHint);
+  });
+
+  it('points at the server toggle when MCP is off', () => {
+    render(
+      <McpPage
+        config={{ ...config, mcp_enabled: false }}
+        records={[]}
+        t={t}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        onRecordsChange={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('mcp-empty')).toHaveTextContent(t.mcp.emptyAuditDisabled);
+  });
+});
