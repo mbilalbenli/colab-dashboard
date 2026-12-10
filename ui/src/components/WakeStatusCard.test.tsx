@@ -70,6 +70,27 @@ describe('WakeStatusCard Drive auth & error surfacing', () => {
       />
     );
 
-    expect(screen.getByText('Drive mount timed out after 90s')).toBeInTheDocument();
+    // Backend status text goes through the sanitizing error formatter (timeouts map to guidance).
+    expect(screen.getByTestId('wake-drive-error')).toHaveTextContent(t.errors.timeout);
+  });
+
+  it('never shows local paths or tokens from drive_error', () => {
+    render(
+      <WakeStatusCard
+        runtime={startingRuntime}
+        autoWake={true}
+        isWaiting={true}
+        t={t}
+        driveState={{
+          drive_status: 'error',
+          drive_auth_url: null,
+          drive_error: 'mount failed: /home/alice/.cache/drive ya29.abcdefghijkl',
+          drive_cache_path: '/content/drive/MyDrive/colab-dashboard-cache',
+        }}
+      />
+    );
+    const box = screen.getByTestId('wake-drive-error');
+    expect(box).toHaveTextContent('mount failed');
+    expect(box.textContent).not.toMatch(/\/home\/alice|ya29\.abc/);
   });
 });

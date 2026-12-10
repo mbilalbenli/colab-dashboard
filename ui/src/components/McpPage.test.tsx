@@ -252,4 +252,20 @@ describe('McpPage empty audit guidance', () => {
     await waitFor(() => expect(btn).toHaveTextContent(t.common.copyFailed));
     expect(screen.getByTestId('copy-failed-icon')).toBeInTheDocument();
   });
+  it('shows a sanitized error when saving the MCP port fails', async () => {
+    const user = userEvent.setup();
+    const onSaveConfig = vi
+      .fn()
+      .mockRejectedValue(new Error('bind failed: /home/alice/.config/x.json Bearer sec.ret.tok'));
+    render(
+      <McpPage config={config} records={[]} t={t} onSaveConfig={onSaveConfig} onRecordsChange={vi.fn()} />
+    );
+    const input = screen.getByRole('spinbutton', { name: t.mcp.portLabel });
+    await user.clear(input);
+    await user.type(input, '9001');
+    await user.click(screen.getByRole('button', { name: t.mcp.applyPort }));
+    const box = await screen.findByTestId('mcp-port-error');
+    expect(box).toHaveTextContent('bind failed');
+    expect(box.textContent).not.toMatch(/\/home\/alice|sec\.ret\.tok|^Error:/);
+  });
 });

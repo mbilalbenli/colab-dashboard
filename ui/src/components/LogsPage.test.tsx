@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { LogEntry } from '../types/api';
 import { translations } from '../i18n/translations';
 import { LogsPage } from './LogsPage';
+import * as api from '../api/tauri';
 
 function makeLogs(count: number): LogEntry[] {
   const base = Date.parse('2026-12-09T12:00:00Z');
@@ -60,5 +61,21 @@ describe('LogsPage empty states guide the next step', () => {
     expect(empty).toHaveTextContent(t.logsPage.empty);
     await user.click(screen.getByRole('button', { name: t.logsPage.resetFilters }));
     expect(container.querySelectorAll('.log-line').length).toBe(3);
+  });
+});
+
+describe('LogsPage diagnostics export errors', () => {
+  it('shows a failed export as a sanitized error, not as success', async () => {
+    const user = userEvent.setup();
+    const spy = vi
+      .spyOn(api, 'saveDiagnosticsFile')
+      .mockRejectedValue(new Error('write failed: /home/alice/Downloads/diag.txt hf_abcdefghijk'));
+    render(<LogsPage logs={makeLogs(3)} t={translations.en} onClearLogs={vi.fn(async () => {})} />);
+    await user.click(screen.getByRole('button', { name: translations.en.logsPage.saveFile }));
+    const feedback = await screen.findByTestId('logs-export-feedback');
+    expect(feedback).toHaveAttribute('data-tone', 'error');
+    expect(feedback).toHaveTextContent('write failed');
+    expect(feedback.textContent).not.toMatch(/\/home\/alice|hf_abcdefghijk|^Error:/);
+    spy.mockRestore();
   });
 });

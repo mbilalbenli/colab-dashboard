@@ -471,3 +471,40 @@ describe('ServiceCard accessibility', () => {
     ).toHaveAttribute('aria-checked', 'false');
   });
 });
+
+describe('ServiceCard runtime error', () => {
+  const t = translations.en;
+  const renderWithError = (error_message: string, eligibleGpus?: string[]) =>
+    render(
+      <ServiceCard
+        serviceId="qwen_vl"
+        config={baseConfig}
+        runtime={{ ...baseRuntime, status: 'error', error_message }}
+        models={models}
+        eligibleGpus={eligibleGpus as never}
+        t={t}
+        busy={false}
+        useDriveCache={false}
+        onConfigChange={vi.fn()}
+        onStart={vi.fn()}
+        onStop={vi.fn()}
+        onOpenPlayground={vi.fn()}
+      />
+    );
+
+  it('shows a sanitized runtime error', () => {
+    renderWithError(
+      'colab assign failed: /home/alice/.config/colab/token.json: ya29.SECRETSECRETSECRET invalid'
+    );
+    const box = screen.getByTestId('service-runtime-error');
+    expect(box).toHaveTextContent('colab assign failed');
+    expect(box.textContent).not.toMatch(/\/home\/alice|ya29\.SECRET/);
+  });
+
+  it('still offers fallback GPUs for a capacity error after sanitizing', () => {
+    renderWithError('HTTP 503 Service Unavailable from /home/alice/x', ['T4', 'L4', 'A100']);
+    const box = screen.getByTestId('service-runtime-error');
+    expect(box.textContent).not.toMatch(/\/home\/alice/);
+    expect(box.querySelectorAll('button').length).toBeGreaterThan(0);
+  });
+});

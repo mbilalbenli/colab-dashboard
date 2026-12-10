@@ -988,3 +988,49 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
     expect(saved.mcp_port).toBe(65535);
   });
 });
+
+describe('SettingsPage error sanitizing', () => {
+  const t = translations.en;
+  const LEAK =
+    'Error: failed to write /home/alice/.config/colab-dashboard/config.json: Permission denied Bearer abc.def.ghi';
+
+  it('shows a sanitized save error instead of the raw backend text', async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsPage
+        config={makeConfig()}
+        t={t}
+        onSaveConfig={vi.fn().mockRejectedValue(new Error(LEAK))}
+        onAddCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onRemoveCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    await user.click(screen.getByRole('button', { name: t.settings.save }));
+    const box = await screen.findByTestId('settings-save-error');
+    expect(box).toHaveTextContent('Permission denied');
+    expect(box.textContent).not.toMatch(/\/home\/alice|abc\.def\.ghi|^Error:/);
+  });
+
+  it('sanitizes the backend drive_error shown in the Drive card', () => {
+    render(
+      <SettingsPage
+        config={makeConfig({ use_drive_cache: true })}
+        driveState={{
+          drive_status: 'error',
+          drive_auth_url: null,
+          drive_error: 'mount failed: /home/alice/.cache/drive Bearer xyz.secret',
+          drive_cache_path: '/content/drive/MyDrive/colab-dashboard-cache',
+        }}
+        t={t}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        onAddCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onRemoveCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    const box = screen.getByTestId('drive-error-box');
+    expect(box).toHaveTextContent('mount failed');
+    expect(box.textContent).not.toMatch(/\/home\/alice|xyz\.secret/);
+  });
+});

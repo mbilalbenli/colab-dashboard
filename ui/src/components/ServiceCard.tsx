@@ -584,8 +584,8 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
       </div>
 
       {runtime.error_message && (
-        <div className="service-error-box">
-          <div>{runtime.error_message}</div>
+        <div className="service-error-box" role="alert" data-testid="service-runtime-error">
+          <div>{formatUserError(runtime.error_message, t)}</div>
           {/503|service unavailable|capacity/i.test(runtime.error_message) &&
             !isActive &&
             fallbackGpuButtons.length > 0 && (

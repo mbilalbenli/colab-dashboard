@@ -26,6 +26,7 @@ import type {
   UpdateProgressEvent,
 } from '../types/api';
 import type { Translations } from '../i18n/translations';
+import { formatUserError } from '../i18n/errorMessages';
 import { testNotification } from '../api/tauri';
 import type { DarkSelectOption } from './DarkSelect';
 import { DriveCacheSection } from './settings/DriveCacheSection';
@@ -164,7 +165,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setSavedFlag(true);
       setTimeout(() => setSavedFlag(false), 2000);
     } catch (err) {
-      setSaveError(String(err));
+      setSaveError(formatUserError(err, t));
     } finally {
       setSaving(false);
     }
@@ -213,7 +214,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </button>
       </div>
 
-      {saveError && <div className="service-error-box">{saveError}</div>}
+      {saveError && (
+        <div className="service-error-box" role="alert" data-testid="settings-save-error">
+          {saveError}
+        </div>
+      )}
 
       <div className="settings-grid">
         {/* Per-Service Idle Timeout */}

@@ -377,4 +377,22 @@ describe('MachinesPage concurrency', () => {
     expect(await screen.findByTestId('machine-vm-a')).toBeInTheDocument();
     expect(screen.getByTestId('machine-vm-b')).toBeInTheDocument();
   });
+  it('shows load-probe errors sanitized, both inline and in tooltips', async () => {
+    const leak = 'ssh probe failed: /home/alice/.ssh/id_ed25519 Bearer tok.en.secret';
+    const errLoad = {
+      gpus: [], cpu_pct: null, cpu_cores: null, load_avg_1m: null, ram_used_gb: null,
+      ram_total_gb: null, disk_used_gb: null, disk_total_gb: null, uptime_secs: null,
+      sampled_at: null, error: leak,
+    };
+    const withReading = { ...errLoad, cpu_pct: 12, cpu_cores: 4, ram_used_gb: 2, ram_total_gb: 16, sampled_at: new Date().toISOString() };
+    const snap = snapshot([{ ...A, load: errLoad }, { ...B, load: withReading }]);
+    vi.spyOn(api, 'listMachines').mockResolvedValue(snap);
+    vi.spyOn(api, 'probeMachineLoad').mockResolvedValue(snap);
+    const { container } = render(<MachinesPage t={translations.en} language="en" />);
+    await screen.findByTestId('machine-vm-a');
+    await waitFor(() => expect(container.querySelector('.machine-load-error-detail')).not.toBeNull());
+    expect(container.querySelector('.machine-load-error-detail')).toHaveTextContent('ssh probe failed');
+    expect(container.querySelector('.machine-load-warn')).not.toBeNull();
+    expect(container.innerHTML).not.toMatch(/\/home\/alice|tok\.en\.secret/);
+  });
 });

@@ -221,7 +221,7 @@ export const McpPage: React.FC<McpPageProps> = ({
     try {
       await onSaveConfig({ ...config, mcp_port: parsed });
     } catch (err) {
-      setPortError(String(err));
+      setPortError(formatUserError(err, t));
       setPortDraft(String(mcpPort));
     } finally {
       setSavingPort(false);
@@ -371,7 +371,11 @@ export const McpPage: React.FC<McpPageProps> = ({
         </div>
 
         {/* HTTP & Stdio Endpoints */}
-        {portError && <div className="service-error-box">{portError}</div>}
+        {portError && (
+          <div className="service-error-box" role="alert" data-testid="mcp-port-error">
+            {portError}
+          </div>
+        )}
         <div className="row-2">
           <div className="toggle-row">
             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t.mcp.httpEndpoint}</span>

@@ -368,7 +368,7 @@ const MachineCard: React.FC<{
             )}
             <span className="machine-foot-time">
               {load.error && !probing ? (
-                <span className="machine-load-warn" title={load.error}>
+                <span className="machine-load-warn" title={formatUserError(load.error, t)}>
                   <AlertTriangle size={11} /> {tm.loadError}
                 </span>
               ) : null}
@@ -395,8 +395,8 @@ const MachineCard: React.FC<{
             <AlertTriangle size={13} />
             <span>
               <strong>{tm.loadError}</strong>
-              <span className="machine-load-error-detail" title={load.error}>
-                {load.error}
+              <span className="machine-load-error-detail" title={formatUserError(load.error, t)}>
+                {formatUserError(load.error, t)}
               </span>
             </span>
           </div>

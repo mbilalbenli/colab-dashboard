@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Copy,
   Download,
@@ -16,6 +17,7 @@ import type {
   ServiceId,
 } from '../types/api';
 import type { Translations } from '../i18n/translations';
+import { formatUserError } from '../i18n/errorMessages';
 import { exportDiagnostics, saveDiagnosticsFile } from '../api/tauri';
 import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { LogRow } from './LogRow';
@@ -38,7 +40,10 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
 
   const [exportFormat, setExportFormat] = useState<DiagnosticFormat>('markdown');
   const [exporting, setExporting] = useState(false);
-  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const [exportFeedback, setExportFeedback] = useState<{
+    text: string;
+    tone: 'success' | 'error';
+  } | null>(null);
   const [lastRedacted, setLastRedacted] = useState<number | null>(null);
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -111,9 +116,10 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
       const res = await exportDiagnostics(exportFormat, exportServiceParam);
       await navigator.clipboard.writeText(res.content);
       setLastRedacted(res.redacted_count);
-      setExportFeedback(t.logsPage.copiedClipboard);
+      setExportFeedback({ text: t.logsPage.copiedClipboard, tone: 'success' });
     } catch (e) {
-      setExportFeedback(String(e));
+      setLastRedacted(null);
+      setExportFeedback({ text: formatUserError(e, t), tone: 'error' });
     } finally {
       setExporting(false);
     }
@@ -125,9 +131,10 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
     try {
       const res = await saveDiagnosticsFile(exportFormat, exportServiceParam);
       setLastRedacted(res.redacted_count);
-      setExportFeedback(`${t.logsPage.savedTo} ${res.path}`);
+      setExportFeedback({ text: `${t.logsPage.savedTo} ${res.path}`, tone: 'success' });
     } catch (e) {
-      setExportFeedback(String(e));
+      setLastRedacted(null);
+      setExportFeedback({ text: formatUserError(e, t), tone: 'error' });
     } finally {
       setExporting(false);
     }
@@ -198,10 +205,30 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
               flexWrap: 'wrap',
             }}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#34d399' }}>
-              <Check size={13} />
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5 }}>{exportFeedback}</span>
-            </span>
+            {exportFeedback && (
+              <span
+                data-testid="logs-export-feedback"
+                data-tone={exportFeedback.tone}
+                role={exportFeedback.tone === 'error' ? 'alert' : undefined}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  color: exportFeedback.tone === 'error' ? '#fca5a5' : '#34d399',
+                }}
+              >
+                {exportFeedback.tone === 'error' ? <AlertTriangle size={13} /> : <Check size={13} />}
+                <span
+                  style={
+                    exportFeedback.tone === 'error'
+                      ? undefined
+                      : { fontFamily: 'var(--font-mono)', fontSize: 11.5 }
+                  }
+                >
+                  {exportFeedback.text}
+                </span>
+              </span>
+            )}
             {lastRedacted !== null && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#94a3b8' }}>
                 <ShieldCheck size={13} color="#10b981" />
