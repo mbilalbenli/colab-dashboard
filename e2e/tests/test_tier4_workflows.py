@@ -475,7 +475,7 @@ def test_t4_05_release_readiness_hot_rebind_mcp_hygiene_and_zero_orphans(
     )
     assert len(stdio_new) == 2 and stdio_new[1]["result"] == {}
 
-    # Also verify SettingsPage UI persists new_mcp via save_config (seeded with distinct old_mcp)
+    # Also verify SettingsPage UI persists new_mcp via update_config (seeded with distinct old_mcp)
     ui_state = dash2.read_resource_json("colab://status")
     ui_state["config"]["mcp_port"] = old_mcp
     orig_flux_idle = int(ui_state["config"]["services"]["flux"]["idle_timeout_minutes"])
@@ -498,9 +498,12 @@ def test_t4_05_release_readiness_hot_rebind_mcp_hygiene_and_zero_orphans(
     save_btn = ui.page.locator("button.btn-primary").filter(has_text=re.compile(r"Save|Kaydet", re.I))
     (save_btn.first if save_btn.count() >= 1 else ui.page.locator("button.btn-primary").first).click()
     time.sleep(0.2)
-    save_calls = [c for c in ui.ipc_calls if c["cmd"] == "save_config"]
-    assert save_calls and int(save_calls[-1]["args"]["config"]["mcp_port"]) == new_mcp
-    assert int(save_calls[-1]["args"]["config"]["services"]["flux"]["idle_timeout_minutes"]) == orig_flux_idle
+    save_calls = [c for c in ui.ipc_calls if c["cmd"] == "update_config"]
+    assert save_calls and int(save_calls[-1]["args"]["patch"]["mcp_port"]) == new_mcp
+    # Only changed fields are sent; untouched service settings stay as they were.
+    assert "services" not in save_calls[-1]["args"]["patch"]
+    assert int(ui.state["config"]["mcp_port"]) == new_mcp
+    assert int(ui.state["config"]["services"]["flux"]["idle_timeout_minutes"]) == orig_flux_idle
 
     # 4. Full builds, tests, and R5 hygiene checks
     assert (repo_root / ".gitignore").is_file()

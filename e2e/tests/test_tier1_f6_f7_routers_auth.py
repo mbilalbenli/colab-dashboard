@@ -366,7 +366,7 @@ def test_t1_f7_03_missing_or_invalid_key_rejected_401_with_prefix_appropriate_er
 def test_t1_f7_04_ui_settings_api_key_generate_copy_and_save_enforces_auth(
     start_ui: Callable[..., Any],
 ) -> None:
-    """T1-F7-04: SettingsPage Generate Key creates sk-colab-* key and Save persists it via save_config."""
+    """T1-F7-04: SettingsPage Generate Key creates sk-colab-* key and Save persists it via update_config."""
     ui = start_ui()
     assert ui.page is not None
     _click_settings_nav(ui.page)
@@ -379,9 +379,10 @@ def test_t1_f7_04_ui_settings_api_key_generate_copy_and_save_enforces_auth(
     (save_btn.first if save_btn.count() >= 1 else ui.page.locator("button.btn-primary").first).click()
     time.sleep(0.2)
 
-    save_calls = [c for c in ui.ipc_calls if c["cmd"] == "save_config"]
+    save_calls = [c for c in ui.ipc_calls if c["cmd"] == "update_config"]
     assert save_calls
-    saved_key = save_calls[-1]["args"]["config"].get("api_key") or ""
+    saved_key = save_calls[-1]["args"]["patch"].get("api_key") or ""
+    assert ui.state["config"].get("api_key") == saved_key
     assert saved_key.startswith("sk-colab-") and len(saved_key) >= 16
 
 

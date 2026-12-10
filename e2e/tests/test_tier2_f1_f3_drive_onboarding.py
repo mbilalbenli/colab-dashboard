@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from harness.state_bus import ShimStateBus, effective_launch_command, find_worker_launch_calls
-from harness.ui_bridge import _UNHANDLED, default_ui_dashboard_state
+from harness.ui_bridge import _UNHANDLED, apply_config_patch, default_ui_dashboard_state
 
 
 def _click_settings_nav(page: Any) -> None:
@@ -135,8 +135,8 @@ def test_t2_f1_03_disabling_drive_cache_cancels_pending_auth_and_sets_disabled(
     state["drive_auth_url"] = "https://accounts.google.com/o/oauth2/auth?mock=cancel"
 
     def _handler(cmd: str, args: Dict[str, Any], st: Dict[str, Any]) -> Any:
-        if cmd == "save_config":
-            cfg = args.get("config", {})
+        if cmd in ("save_config", "update_config"):
+            cfg = args.get("config", {}) if cmd == "save_config" else apply_config_patch(st["config"], args.get("patch", {}))
             st["config"] = cfg
             if not cfg.get("use_drive_cache"):
                 st["drive_status"] = "disabled"

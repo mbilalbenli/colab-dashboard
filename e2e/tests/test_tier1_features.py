@@ -738,7 +738,7 @@ def test_t1_r3_02_interactive_drive_oauth_flow_auth_required_to_mounted(
 def test_t1_r3_03_drive_cache_toggle_persistence_in_ui_settings(
     start_ui: Callable[..., Any],
 ) -> None:
-    """T1-R3-03: Toggling use_drive_cache and editing drive_cache_path persists via save_config."""
+    """T1-R3-03: Toggling use_drive_cache and editing drive_cache_path persists via update_config."""
     ui = start_ui()
     assert ui.page is not None
 
@@ -757,9 +757,9 @@ def test_t1_r3_03_drive_cache_toggle_persistence_in_ui_settings(
     (save_btn.first if save_btn.count() >= 1 else ui.page.locator("button.btn-primary").first).click()
     time.sleep(0.2)
 
-    save_calls = [c for c in ui.ipc_calls if c["cmd"] == "save_config"]
+    save_calls = [c for c in ui.ipc_calls if c["cmd"] == "update_config"]
     assert len(save_calls) >= 1
-    saved_cfg = save_calls[-1]["args"]["config"]
+    saved_cfg = save_calls[-1]["args"]["patch"]
     assert saved_cfg["use_drive_cache"] is True
     assert saved_cfg["drive_cache_path"] == "/content/drive/MyDrive/custom-cache"
     assert ui.state["config"]["drive_cache_path"] == "/content/drive/MyDrive/custom-cache"

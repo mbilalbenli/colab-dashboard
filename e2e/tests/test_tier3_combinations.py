@@ -959,7 +959,7 @@ def test_t3_15_f1_f2_onboarding_skippable_drive_then_deferred_connect(
     if connect_btn.count() >= 1:
         connect_btn.first.click()
         time.sleep(0.2)
-    assert any(c["cmd"] in ("connect_drive", "save_config") for c in ui.ipc_calls)
+    assert any(c["cmd"] in ("connect_drive", "save_config", "update_config") for c in ui.ipc_calls)
 
 
 @pytest.mark.tier3

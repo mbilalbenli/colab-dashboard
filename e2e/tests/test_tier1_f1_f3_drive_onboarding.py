@@ -319,8 +319,8 @@ def test_t1_f2_02_onboarding_recommends_drive_setup_and_connects_when_accepted(
     connect_btn.first.click()
     time.sleep(0.25)
 
-    assert any(c["cmd"] in ("connect_drive", "save_config") for c in ui.ipc_calls), (
-        f"Expected connect_drive or save_config IPC when accepting Drive setup; got {[c['cmd'] for c in ui.ipc_calls]}"
+    assert any(c["cmd"] in ("connect_drive", "save_config", "update_config") for c in ui.ipc_calls), (
+        f"Expected connect_drive or a config save IPC when accepting Drive setup; got {[c['cmd'] for c in ui.ipc_calls]}"
     )
 
 
@@ -372,7 +372,7 @@ def test_t1_f2_03_onboarding_skip_allows_full_dashboard_and_service_usage_withou
 def test_t1_f2_04_onboarding_persists_dismissal_across_reload(
     start_ui: Callable[..., Any],
 ) -> None:
-    """T1-F2-04: Dismissing onboarding persists flag via save_config and stays hidden after page reload."""
+    """T1-F2-04: Dismissing onboarding persists flag via dismiss_onboarding/update_config and stays hidden after page reload."""
     state = default_ui_dashboard_state()
     state["config"]["onboarding_dismissed"] = False
     state["config"]["use_drive_cache"] = False
@@ -398,7 +398,7 @@ def test_t1_f2_04_onboarding_persists_dismissal_across_reload(
     skip_btn.first.click()
     time.sleep(0.25)
 
-    save_or_dismiss = [c for c in ui.ipc_calls if c["cmd"] in ("dismiss_onboarding", "save_config")]
+    save_or_dismiss = [c for c in ui.ipc_calls if c["cmd"] in ("dismiss_onboarding", "save_config", "update_config")]
     assert save_or_dismiss
     assert ui.state["config"].get("onboarding_dismissed") is True
 

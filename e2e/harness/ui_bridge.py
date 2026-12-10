@@ -34,6 +34,20 @@ def _read_current_tutorial_sha() -> Optional[str]:
 _CURRENT_TUTORIAL_SHA = _read_current_tutorial_sha()
 
 
+def apply_config_patch(config: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
+    """Mirror of the backend's update_config merge: top-level fields replace, `services` merges
+    per service and per field, `null` clears a field."""
+    merged = copy.deepcopy(config)
+    for key, value in copy.deepcopy(patch).items():
+        if key == "services" and isinstance(value, dict):
+            services = merged.setdefault("services", {})
+            for sid, fields in value.items():
+                services[sid] = {**services.get(sid, {}), **fields}
+        else:
+            merged[key] = value
+    return merged
+
+
 def _install_nav_click_waits_for_lazy_view() -> None:
     """Pages load on demand (React.lazy), so right after a sidebar click the previous or a
     "Opening <page>..." placeholder is still on screen. Wait for the placeholder to go away
@@ -471,8 +485,11 @@ class UiBridgeSession:
             return copy.deepcopy(self.state)
         if cmd == "get_config":
             return copy.deepcopy(self.state["config"])
-        if cmd == "save_config":
-            cfg = args.get("config", {})
+        if cmd in ("save_config", "update_config"):
+            if cmd == "save_config":
+                cfg = args.get("config", {})
+            else:
+                cfg = apply_config_patch(self.state.get("config", {}), args.get("patch", {}))
             self.state["config"] = copy.deepcopy(cfg)
             port = cfg.get("api_port", 8765)
             self.state["api_base_url"] = f"http://127.0.0.1:{port}/v1"
