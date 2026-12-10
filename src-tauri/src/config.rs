@@ -485,6 +485,13 @@ impl AppConfig {
         if self.drive_cache_path.trim().is_empty() {
             self.drive_cache_path = default_drive_cache_path();
         }
+        // The guardrail only enforces limits > 0; a persisted 0/negative/NaN limit means
+        // "unlimited", exactly as the UI saves it (None).
+        for limit in [&mut self.daily_cu_limit, &mut self.session_cu_limit] {
+            if limit.is_some_and(|v| !(v.is_finite() && v > 0.0)) {
+                *limit = None;
+            }
+        }
         if self.api_port == 0 {
             self.api_port = default_api_port();
         }
@@ -1050,6 +1057,27 @@ mod tests {
         assert!(k2.starts_with("sk-colab-"));
         assert_eq!(k1.len(), "sk-colab-".len() + 32);
         assert_ne!(k1, k2);
+    }
+
+    #[test]
+    fn normalize_turns_non_positive_cu_limits_into_unlimited() {
+        let mut cfg = AppConfig {
+            daily_cu_limit: Some(0.0),
+            session_cu_limit: Some(-5.0),
+            ..Default::default()
+        };
+        cfg.normalize();
+        assert_eq!(cfg.daily_cu_limit, None);
+        assert_eq!(cfg.session_cu_limit, None);
+
+        let mut keep = AppConfig {
+            daily_cu_limit: Some(12.5),
+            session_cu_limit: Some(3.0),
+            ..Default::default()
+        };
+        keep.normalize();
+        assert_eq!(keep.daily_cu_limit, Some(12.5));
+        assert_eq!(keep.session_cu_limit, Some(3.0));
     }
 
     #[test]
