@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Check, X } from 'lucide-react';
 import type { LanguageCode, TourSectionId } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { TOUR_SECTION_ORDER, TOUR_STEPS } from './tourSteps';
+import { resolveTourSteps, type TourExit } from './guidance';
 
 interface SpotlightTourProps {
   activeSection: TourSectionId | null;
@@ -10,8 +11,8 @@ interface SpotlightTourProps {
   language: LanguageCode;
   t: Translations;
   onSelectSection: (section: TourSectionId) => void;
-  onCompleteSection: (section: TourSectionId) => void;
-  onClose: () => void;
+  /** Called once when the tour closes: finished (Got it), skipped (Skip/X/Esc) or skip-all. */
+  onExit: (section: TourSectionId, exit: TourExit) => void;
 }
 
 interface TargetRect {
@@ -29,8 +30,7 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
   language,
   t,
   onSelectSection,
-  onCompleteSection,
-  onClose,
+  onExit,
 }) => {
   const [stepIdx, setStepIdx] = useState(0);
   const [rect, setRect] = useState<TargetRect | null>(null);
@@ -40,7 +40,17 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
   const titleId = useId();
   const bodyId = useId();
 
-  const steps = activeSection ? TOUR_STEPS[activeSection] : [];
+  // Only anchor steps whose target is on screen (a control may not render for every model).
+  const steps = useMemo(
+    () =>
+      activeSection
+        ? resolveTourSteps(
+            TOUR_STEPS[activeSection],
+            (target) => document.querySelector(`[data-tour="${target}"]`) != null
+          )
+        : [],
+    [activeSection]
+  );
   const currentStep = steps[stepIdx] ?? null;
 
   useEffect(() => {
@@ -119,8 +129,7 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
     if (!activeSection) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onCompleteSection(activeSection);
-        onClose();
+        onExit(activeSection, 'skipped');
         return;
       }
       if (e.key === 'Tab' && cardRef.current) {
@@ -146,7 +155,7 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSection, onCompleteSection, onClose]);
+  }, [activeSection, onExit]);
 
   if (!activeSection || !currentStep) return null;
 
@@ -154,17 +163,14 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
 
   const handleNext = () => {
     if (isLast) {
-      onCompleteSection(activeSection);
-      onClose();
+      onExit(activeSection, 'finished');
     } else {
       setStepIdx((i) => i + 1);
     }
   };
 
-  const handleSkip = () => {
-    onCompleteSection(activeSection);
-    onClose();
-  };
+  const handleSkip = () => onExit(activeSection, 'skipped');
+  const handleSkipAll = () => onExit(activeSection, 'skippedAll');
 
   // Compute floating popover coordinates within viewport
   const cardWidth = 340;
@@ -235,7 +241,8 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
             type="button"
             className="btn btn-ghost btn-icon tour-close"
             onClick={handleSkip}
-            aria-label={t.tour.skip}
+            aria-label={t.tour.close}
+            title={t.tour.close}
           >
             <X size={14} aria-hidden="true" />
           </button>
@@ -293,6 +300,9 @@ export const SpotlightTour: React.FC<SpotlightTourProps> = ({
             </button>
           </div>
         </div>
+        <button type="button" className="tour-skip-all" onClick={handleSkipAll}>
+          {t.tour.skipAll}
+        </button>
       </div>
     </div>
   );

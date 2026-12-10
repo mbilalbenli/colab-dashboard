@@ -1575,6 +1575,65 @@ describe('App Tauri IPC & Live Events Integration', () => {
     expect(document.activeElement).toBe(chatBtn);
   });
 
+  it('holds the dashboard tour while the first-run setup checklist is open, then starts it', async () => {
+    currentDashboard.config.use_drive_cache = false;
+    currentDashboard.config.onboarding_dismissed = false;
+    currentDashboard.config.completed_tour_sections = ['chat', 'flux', 'tts', 'mcp', 'logs', 'settings'];
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByTestId('onboarding-setup-card');
+    // Well past the 280ms first-visit delay: the setup card must stay reachable.
+    await new Promise((r) => setTimeout(r, 700));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await user.click(screen.getByTestId('onboarding-skip'));
+    const dialog = await screen.findByRole('dialog', {}, { timeout: 3000 });
+    expect(dialog).toHaveTextContent(translationsEn.tour.sections.dashboard);
+  });
+
+  it('"Skip all tips" closes the tour, persists every page and no other page auto-opens', async () => {
+    currentDashboard.config.completed_tour_sections = ['dashboard'];
+    const baseImpl = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'complete_tour_section') {
+        const cur = currentDashboard.config.completed_tour_sections ?? [];
+        if (!cur.includes(String(args?.section))) cur.push(String(args?.section));
+        currentDashboard.config.completed_tour_sections = cur;
+        return structuredClone(currentDashboard.config);
+      }
+      return baseImpl(cmd, args);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const nav = await screen.findByRole('navigation');
+    await user.click(within(nav).getByRole('button', { name: new RegExp(translationsEn.nav.chat) }));
+    const dialog = await screen.findByRole('dialog', {}, { timeout: 3000 });
+    await user.click(within(dialog).getByRole('button', { name: translationsEn.tour.skipAll }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText(translationsEn.tour.skippedAllToast)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(currentDashboard.config.completed_tour_sections).toEqual(
+        expect.arrayContaining(['dashboard', 'chat', 'flux', 'tts', 'mcp', 'logs', 'settings'])
+      )
+    );
+
+    for (const view of ['flux', 'tts', 'mcp', 'logs', 'settings'] as const) {
+      await user.click(within(nav).getByRole('button', { name: new RegExp(translationsEn.nav[view]) }));
+      await new Promise((r) => setTimeout(r, 400));
+      expect(screen.queryByRole('dialog'), `tour reopened on ${view}`).toBeNull();
+    }
+  });
+
+  it('skipping one page tour tells the user where to replay it', async () => {
+    currentDashboard.config.completed_tour_sections = ['chat', 'flux', 'tts', 'mcp', 'logs', 'settings'];
+    const user = userEvent.setup();
+    render(<App />);
+    const dialog = await screen.findByRole('dialog', {}, { timeout: 3000 });
+    await user.click(within(dialog).getByRole('button', { name: translationsEn.tour.skip }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText(translationsEn.tour.skippedToast)).toBeInTheDocument();
+  });
+
   it('keeps keyboard focus on Back while stepping backwards through the tour', async () => {
     currentDashboard.config.completed_tour_sections = ['chat', 'flux', 'tts', 'mcp', 'logs', 'settings'];
     const user = userEvent.setup();

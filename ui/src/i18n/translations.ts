@@ -123,6 +123,8 @@ export interface Translations {
     mockMode: string;
     tourMenuTitle: string;
     tourResetAll: string;
+    setupChecklist: string;
+    tipsOff: string;
     dailyShort: string;
     sessionShort: string;
     lastRefreshed: string;
@@ -214,6 +216,9 @@ export interface Translations {
     resumeScroll: string;
     clear: string;
     empty: string;
+    emptyNoLogsTitle: string;
+    emptyNoLogs: string;
+    resetFilters: string;
     exportTitle: string;
     formatLabel: string;
     formatLog: string;
@@ -231,6 +236,11 @@ export interface Translations {
     next: string;
     gotIt: string;
     skip: string;
+    skipAll: string;
+    close: string;
+    skippedToast: string;
+    skippedAllToast: string;
+    progress: string;
     sections: Record<TourSectionId, string>;
   };
   chat: {
@@ -247,6 +257,8 @@ export interface Translations {
     attachImage: string;
     dropHint: string;
     emptyState: string;
+    emptyTitle: string;
+    emptyWakeHint: string;
     streaming: string;
     systemPrompt: string;
     systemPromptToggle: string;
@@ -283,6 +295,11 @@ export interface Translations {
     allStatuses: string;
     clearAudit: string;
     emptyAudit: string;
+    emptyAuditTitle: string;
+    emptyAuditHint: string;
+    emptyAuditDisabled: string;
+    emptyFiltered: string;
+    resetFilters: string;
     argumentsLabel: string;
     resultLabel: string;
     replayLabel: string;
@@ -310,6 +327,8 @@ export interface Translations {
     generating: string;
     downloadPng: string;
     emptyGallery: string;
+    emptyGalleryTitle: string;
+    emptyGalleryHint: string;
     modelLabel: string;
     historyTitle: string;
     clearHistory: string;
@@ -342,6 +361,8 @@ export interface Translations {
     downloadAudio: string;
     historyTitle: string;
     emptyHistory: string;
+    emptyHistoryTitle: string;
+    emptyHistoryHint: string;
     presets: string[];
   };
   settings: {
@@ -467,6 +488,14 @@ export interface Translations {
     skipForNow: string;
     dismiss: string;
     settingsCheckBtn: string;
+    subtitle: string;
+    progress: string;
+    allReady: string;
+    checking: string;
+    cliNext: string;
+    copyCmd: string;
+    copied: string;
+    copyFailed: string;
   };
   updates: {
     title: string;
@@ -669,6 +698,8 @@ export const translations: Record<Language, Translations> = {
       mockMode: 'Tarayıcı önizlemesi (örnek veri)',
       tourMenuTitle: 'Rehber Bölümleri',
       tourResetAll: 'Tüm Rehberi Sıfırla',
+      setupChecklist: 'Kurulum Listesi',
+      tipsOff: 'Tüm İpuçlarını Kapat',
       dailyShort: 'Günlük',
       sessionShort: 'Oturum',
       lastRefreshed: 'Son güncelleme',
@@ -780,6 +811,9 @@ export const translations: Record<Language, Translations> = {
       resumeScroll: 'Kaydırmayı Sürdür',
       clear: 'Temizle',
       empty: 'Filtreye uyan kayıt bulunamadı.',
+      emptyNoLogsTitle: 'Henüz kayıt yok',
+      emptyNoLogs: 'Servis açılışları, istekler, GPU geçişleri ve hatalar oluştukça burada görünür. Etkinlik görmek için bir servis başlatın veya istek gönderin.',
+      resetFilters: 'Filtreleri temizle',
       exportTitle: 'GitHub Issue / PR Dışa Aktarma',
       formatLabel: 'Format',
       formatLog: 'Düz Günlük (.log)',
@@ -797,6 +831,11 @@ export const translations: Record<Language, Translations> = {
       next: 'İleri',
       gotIt: 'Anladım',
       skip: 'Atla',
+      skipAll: 'Tüm ipuçlarını atla',
+      close: 'Turu kapat',
+      skippedToast: 'Tur atlandı. Sağ üstteki ? menüsünden istediğiniz zaman yeniden açabilirsiniz.',
+      skippedAllToast: 'İpuçları tüm sayfalarda kapatıldı. Turları ? menüsünden veya Ayarlar\'dan yeniden açabilirsiniz.',
+      progress: '{total} sayfa turundan {done} tanesi görüldü',
       sections: {
         dashboard: 'Kontrol Paneli',
         chat: 'Qwen 2.5 Sohbet',
@@ -821,6 +860,8 @@ export const translations: Record<Language, Translations> = {
       attachImage: 'Görsel Ekle',
       dropHint: 'Görseli bırakın',
       emptyState: 'Metin yazın veya analiz için görsel ekleyin.',
+      emptyTitle: 'Sohbete başlayın',
+      emptyWakeHint: 'İlk mesaj Colab üzerindeki VM\'i uyandırır; model yüklenirken birkaç dakika sürebilir ve CU harcar. Sonraki yanıtlar boşta kapanma süresi dolana kadar hızlı gelir.',
       streaming: 'Yanıt alınıyor...',
       systemPrompt: 'Sistem mesajı (opsiyonel)',
       systemPromptToggle: 'Sistem',
@@ -857,6 +898,11 @@ export const translations: Record<Language, Translations> = {
       allStatuses: 'Tüm Durumlar',
       clearAudit: 'Temizle',
       emptyAudit: 'Henüz MCP çağrısı kaydedilmedi.',
+      emptyAuditTitle: 'Henüz bir ajan bağlanmadı',
+      emptyAuditHint: 'Yukarıdaki HTTP /mcp adresini veya mcp_config.json örneğini Claude Code, Codex ya da başka bir MCP istemcisine ekleyin. Ajanın yaptığı her araç çağrısı burada canlı görünür.',
+      emptyAuditDisabled: 'MCP sunucusu kapalı. Ajanların GPU servislerini kullanabilmesi için yukarıdan açın.',
+      emptyFiltered: 'Bu filtrelere uyan çağrı yok.',
+      resetFilters: 'Filtreleri temizle',
       argumentsLabel: 'Argümanlar',
       resultLabel: 'Sonuç',
       replayLabel: 'Yeniden Çalıştırma Tarifi',
@@ -884,6 +930,8 @@ export const translations: Record<Language, Translations> = {
       generating: 'Üretiliyor...',
       downloadPng: 'PNG İndir',
       emptyGallery: 'Üretilen görseller burada listelenir.',
+      emptyGalleryTitle: 'Henüz görsel yok',
+      emptyGalleryHint: 'Soldaki alana bir istem yazıp Üret\'e basın. İlk görsel GPU\'yu uyandırıp modeli yüklediği için sonrakilerden uzun sürer.',
       modelLabel: 'Model',
       historyTitle: 'Üretim Geçmişi',
       clearHistory: 'Temizle',
@@ -916,6 +964,8 @@ export const translations: Record<Language, Translations> = {
       downloadAudio: 'İndir',
       historyTitle: 'Üretilen Sesler',
       emptyHistory: 'Üretilen ses klipleri burada listelenir.',
+      emptyHistoryTitle: 'Henüz ses klibi yok',
+      emptyHistoryHint: 'Türkçe metni yazın, bir model ve ses seçip Seslendir\'e basın. İlk istek GPU\'yu uyandırır ve birkaç dakika sürebilir.',
       presets: [
         'Merhaba, bugün Google Colab GPU üzerinde çalışan Türkçe ses sentezleme modelini test ediyoruz.',
         'İstanbul Boğazı kıyısında akşam güneşi batarken martıların sesi duyuluyordu.',
@@ -1057,6 +1107,14 @@ export const translations: Record<Language, Translations> = {
       skipForNow: 'Şimdilik Atla',
       dismiss: 'Kapat',
       settingsCheckBtn: 'Kurulum Kontrolü',
+      subtitle: 'İlk GPU çalıştırmanızdan önce üç kısa adım. Hepsini daha sonra Ayarlar\'dan da yapabilirsiniz.',
+      progress: '{done}/{total} hazır',
+      allReady: 'Her şey hazır. Aşağıdaki bir servis kartında model ve GPU seçip Başlat\'a basın ya da doğrudan Sohbet\'ten mesaj gönderin; VM otomatik uyanır.',
+      checking: 'Kontrol ediliyor…',
+      cliNext: 'Kurduktan sonra Tekrar Kontrol Et\'e basın.',
+      copyCmd: 'Komutu kopyala',
+      copied: 'Kopyalandı',
+      copyFailed: 'Kopyalanamadı. Komutu seçip elle kopyalayın.',
     },
     updates: {
       title: 'Uygulama Güncellemeleri',
@@ -1257,6 +1315,8 @@ export const translations: Record<Language, Translations> = {
       mockMode: 'Browser preview (sample data)',
       tourMenuTitle: 'Tour Sections',
       tourResetAll: 'Reset All Tours',
+      setupChecklist: 'Setup Checklist',
+      tipsOff: 'Turn Off All Tips',
       dailyShort: 'Daily',
       sessionShort: 'Session',
       lastRefreshed: 'Refreshed',
@@ -1368,6 +1428,9 @@ export const translations: Record<Language, Translations> = {
       resumeScroll: 'Resume Scroll',
       clear: 'Clear',
       empty: 'No matching log entries.',
+      emptyNoLogsTitle: 'Nothing logged yet',
+      emptyNoLogs: 'Service start-ups, requests, GPU fallbacks and errors appear here as they happen. Start a service or send a request to see activity.',
+      resetFilters: 'Clear filters',
       exportTitle: 'Export for GitHub Issues / PRs',
       formatLabel: 'Format',
       formatLog: 'Plain Log (.log)',
@@ -1385,6 +1448,11 @@ export const translations: Record<Language, Translations> = {
       next: 'Next',
       gotIt: 'Got it',
       skip: 'Skip',
+      skipAll: 'Skip all tips',
+      close: 'Close tour',
+      skippedToast: 'Tour skipped. Replay it anytime from the ? menu at the top right.',
+      skippedAllToast: 'Tips are off for every page. Replay any tour from the ? menu or Settings.',
+      progress: '{done} of {total} page tours seen',
       sections: {
         dashboard: 'Dashboard',
         chat: 'Qwen 2.5 Chat',
@@ -1409,6 +1477,8 @@ export const translations: Record<Language, Translations> = {
       attachImage: 'Attach Image',
       dropHint: 'Drop image here',
       emptyState: 'Send a prompt or attach an image for analysis.',
+      emptyTitle: 'Start a conversation',
+      emptyWakeHint: 'Your first message wakes the Colab VM; loading the model can take a few minutes and uses CU. Replies are fast after that until the idle timeout.',
       streaming: 'Receiving response...',
       systemPrompt: 'System prompt (optional)',
       systemPromptToggle: 'System',
@@ -1445,6 +1515,11 @@ export const translations: Record<Language, Translations> = {
       allStatuses: 'All Statuses',
       clearAudit: 'Clear',
       emptyAudit: 'No MCP tool calls recorded yet.',
+      emptyAuditTitle: 'No agent connected yet',
+      emptyAuditHint: 'Add the HTTP /mcp URL or the mcp_config.json snippet above to Claude Code, Codex or any MCP client. Every tool call the agent makes shows up here live.',
+      emptyAuditDisabled: 'The MCP server is off. Turn it on above so agents can use your GPU services.',
+      emptyFiltered: 'No calls match these filters.',
+      resetFilters: 'Clear filters',
       argumentsLabel: 'Arguments',
       resultLabel: 'Result',
       replayLabel: 'Replay Recipe',
@@ -1472,6 +1547,8 @@ export const translations: Record<Language, Translations> = {
       generating: 'Generating...',
       downloadPng: 'Download PNG',
       emptyGallery: 'Generated images appear here.',
+      emptyGalleryTitle: 'No images yet',
+      emptyGalleryHint: 'Write a prompt in the panel on the left and press Generate. The first image wakes a GPU and loads the model, so it takes longer than the ones after it.',
       modelLabel: 'Model',
       historyTitle: 'Generation History',
       clearHistory: 'Clear',
@@ -1504,6 +1581,8 @@ export const translations: Record<Language, Translations> = {
       downloadAudio: 'Download',
       historyTitle: 'Generated Clips',
       emptyHistory: 'Synthesized audio clips appear here.',
+      emptyHistoryTitle: 'No clips yet',
+      emptyHistoryHint: 'Type Turkish text, pick a model and voice, then press Synthesize. The first request wakes a GPU and can take a few minutes.',
       presets: [
         'Merhaba, bugün Google Colab GPU üzerinde çalışan Türkçe ses sentezleme modelini test ediyoruz.',
         'İstanbul Boğazı kıyısında akşam güneşi batarken martıların sesi duyuluyordu.',
@@ -1645,6 +1724,14 @@ export const translations: Record<Language, Translations> = {
       skipForNow: 'Skip for now',
       dismiss: 'Dismiss',
       settingsCheckBtn: 'Setup Check',
+      subtitle: 'Three short steps before your first GPU run. You can also do all of them later from Settings.',
+      progress: '{done}/{total} ready',
+      allReady: 'All set. Pick a model and GPU on a service card below and press Start, or just send a message from Chat: the VM wakes automatically.',
+      checking: 'Checking…',
+      cliNext: 'After installing, press Re-check.',
+      copyCmd: 'Copy command',
+      copied: 'Copied',
+      copyFailed: 'Could not copy. Select the command and copy it manually.',
     },
     updates: {
       title: 'App Updates',

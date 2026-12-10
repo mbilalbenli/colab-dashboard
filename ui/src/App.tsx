@@ -78,6 +78,13 @@ import { ConsolePanel, type LogFilter } from './components/ConsolePanel';
 import { SnippetsDrawer } from './components/SnippetsDrawer';
 import { SpotlightTour } from './tour/SpotlightTour';
 import { TUTORIAL_SHA } from './tour/tutorialSha';
+import { TOUR_SECTION_ORDER } from './tour/tourSteps';
+import {
+  remainingTourSections,
+  shouldAutoStartTour,
+  tourExitEffects,
+  type TourExit,
+} from './tour/guidance';
 
 const ChatPlayground = React.lazy(() =>
   import('./components/ChatPlayground').then((m) => ({ default: m.ChatPlayground }))
@@ -470,22 +477,43 @@ export const App: React.FC = () => {
     return () => clearInterval(id);
   }, [syncState, syncLogs]);
 
+  // First-run setup checklist visibility. Computed before the early return so the tour gate
+  // below can see it: the dashboard tour waits until the checklist is resolved or dismissed.
+  const needsCli = setupStatus !== null && !setupStatus.cli_found;
+  const needsAuth =
+    setupStatus !== null && !setupStatus.authenticated && (state?.accounts?.length ?? 0) === 0;
+  const needsDrive = state != null && !state.config.use_drive_cache;
+  const showOnboarding =
+    state != null &&
+    (onboardingForcedOpen ||
+      (!state.config.onboarding_dismissed &&
+        !onboardingLocalDismissed &&
+        (needsCli || needsAuth || needsDrive)));
+
   // First-visit per-section spotlight tour trigger. Keyed on derived values only: depending on
   // the whole `state` made every poll/live event cancel the pending timer, losing the tour.
   const stateLoaded = state != null;
   const completedToursKey = (state?.config.completed_tour_sections ?? []).join(',');
+  const tourOpen = activeTour != null;
   useEffect(() => {
-    if (!stateLoaded || !shaSyncedRef.current) return;
-    if (view === 'router' || view === 'machines') return;
     const completed = completedToursKey ? completedToursKey.split(',') : [];
-    if (completed.includes(view) || promptedSectionsRef.current.has(view)) return;
+    const decide = () =>
+      shouldAutoStartTour({
+        view,
+        ready: stateLoaded && shaSyncedRef.current,
+        completed,
+        prompted: promptedSectionsRef.current,
+        setupCardVisible: showOnboarding,
+        tourOpen,
+      });
+    if (!decide()) return;
     const timer = setTimeout(() => {
-      if (promptedSectionsRef.current.has(view)) return;
-      promptedSectionsRef.current.add(view);
-      setActiveTour(view);
+      if (!decide()) return;
+      promptedSectionsRef.current.add(view as TourSectionId);
+      setActiveTour(view as TourSectionId);
     }, 280);
     return () => clearTimeout(timer);
-  }, [view, stateLoaded, completedToursKey]);
+  }, [view, stateLoaded, completedToursKey, showOnboarding, tourOpen]);
 
   const completedSections = state?.config.completed_tour_sections ?? [];
 
@@ -975,13 +1003,53 @@ export const App: React.FC = () => {
     }, 120);
   };
 
-  const handleCompleteTourSection = async (section: TourSectionId) => {
+  // Persist tour completion (finished, skipped or "skip all") optimistically, then confirm with
+  // the backend. Every exit is remembered so a tour never auto-opens twice.
+  const persistCompletedSections = async (sections: TourSectionId[]) => {
+    if (sections.length === 0) return;
+    mutationEpochRef.current += 1;
+    setState((prev) => {
+      if (!prev) return prev;
+      const cur = prev.config.completed_tour_sections ?? [];
+      const merged = [...cur, ...sections.filter((s) => !cur.includes(s))];
+      return { ...prev, config: { ...prev.config, completed_tour_sections: merged } };
+    });
     try {
-      const updated = await completeTourSection(section, TUTORIAL_SHA);
-      setState((prev) => (prev ? { ...prev, config: updated } : prev));
-    } catch {
-      // ignore
+      let updated: AppConfig | null = null;
+      for (const section of sections) {
+        updated = await completeTourSection(section, TUTORIAL_SHA);
+      }
+      mutationEpochRef.current += 1;
+      if (updated) {
+        const cfg = updated;
+        setState((prev) => (prev ? { ...prev, config: cfg } : prev));
+      }
+    } catch (e) {
+      mutationEpochRef.current += 1;
+      showToast(formatUserError(e, t), 'error');
     }
+  };
+
+  const handleTourExit = (section: TourSectionId, exit: TourExit) => {
+    setActiveTour(null);
+    const { complete, feedback } = tourExitEffects(
+      exit,
+      section,
+      state?.config.completed_tour_sections ?? []
+    );
+    if (exit === 'skippedAll') {
+      for (const s of TOUR_SECTION_ORDER) promptedSectionsRef.current.add(s);
+    }
+    void persistCompletedSections(complete);
+    if (feedback === 'skipped') showToast(t.tour.skippedToast);
+    if (feedback === 'skippedAll') showToast(t.tour.skippedAllToast);
+  };
+
+  const handleSkipAllTips = () => {
+    setActiveTour(null);
+    for (const s of TOUR_SECTION_ORDER) promptedSectionsRef.current.add(s);
+    void persistCompletedSections(remainingTourSections(state?.config.completed_tour_sections ?? []));
+    showToast(t.tour.skippedAllToast);
   };
 
   const handleResetAllTours = async () => {
@@ -1045,15 +1113,6 @@ export const App: React.FC = () => {
   };
   const accounts = state.accounts ?? [];
   const activeAccountId = state.active_account_id ?? null;
-  const needsCli = setupStatus !== null && !setupStatus.cli_found;
-  const needsAuth =
-    setupStatus !== null && !setupStatus.authenticated && accounts.length === 0;
-  const needsDrive = !state.config.use_drive_cache;
-  const showOnboarding =
-    onboardingForcedOpen ||
-    (!state.config.onboarding_dismissed &&
-      !onboardingLocalDismissed &&
-      (needsCli || needsAuth || needsDrive));
 
   return (
     <div className="app-shell">
@@ -1226,6 +1285,8 @@ export const App: React.FC = () => {
           onOpenSnippets={() => setSnippetsOpen(true)}
           onStartTourSection={handleStartTourSection}
           onResetAllTours={handleResetAllTours}
+          onSkipAllTips={handleSkipAllTips}
+          onOpenOnboarding={handleOpenOnboarding}
         />
 
         <DriveAuthBanner
@@ -1480,8 +1541,7 @@ export const App: React.FC = () => {
         language={language}
         t={t}
         onSelectSection={handleStartTourSection}
-        onCompleteSection={(sec) => void handleCompleteTourSection(sec)}
-        onClose={() => setActiveTour(null)}
+        onExit={handleTourExit}
       />
 
       {/* The live region stays mounted so screen readers announce each new toast reliably. */}

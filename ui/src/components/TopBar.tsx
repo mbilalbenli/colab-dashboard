@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  BellOff,
   Check,
   ChevronDown,
   Code2,
@@ -10,6 +11,7 @@ import {
   Download,
   Flame,
   HelpCircle,
+  ListChecks,
   PowerOff,
   RefreshCw,
   RotateCcw,
@@ -55,6 +57,10 @@ interface TopBarProps {
   onOpenSnippets?: () => void;
   onStartTourSection: (section: TourSectionId) => void;
   onResetAllTours: () => Promise<void>;
+  /** Turn off every page tour at once (remembered); replay stays available in this menu. */
+  onSkipAllTips?: () => void;
+  /** Reopen the first-run setup checklist on the dashboard. */
+  onOpenOnboarding?: () => void;
 }
 
 
@@ -82,6 +88,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenSnippets,
   onStartTourSection,
   onResetAllTours,
+  onSkipAllTips,
+  onOpenOnboarding,
 }) => {
   const [copiedId, setCopiedId] = useState<'openai' | 'anthropic' | 'v1' | null>(null);
   const [apiMenuOpen, setApiMenuOpen] = useState(false);
@@ -673,6 +681,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               className="btn btn-icon"
               onClick={() => setTourMenuOpen((v) => !v)}
               title={t.topbar.tutorialTooltip}
+              aria-label={t.topbar.tutorialTooltip}
               aria-expanded={tourMenuOpen}
             >
               <HelpCircle size={15} />
@@ -699,6 +708,20 @@ export const TopBar: React.FC<TopBarProps> = ({
                   );
                 })}
                 <div className="tour-dropdown-sep" />
+                {onOpenOnboarding && (
+                  <button
+                    type="button"
+                    className="tour-dropdown-item"
+                    data-testid="help-setup-checklist"
+                    onClick={() => {
+                      setTourMenuOpen(false);
+                      onOpenOnboarding();
+                    }}
+                  >
+                    <ListChecks size={13} />
+                    <span>{t.topbar.setupChecklist}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="tour-dropdown-item reset"
@@ -710,6 +733,21 @@ export const TopBar: React.FC<TopBarProps> = ({
                   <RotateCcw size={13} />
                   <span>{t.topbar.tourResetAll}</span>
                 </button>
+                {onSkipAllTips &&
+                  TOUR_SECTION_ORDER.some((sec) => !completedTourSections.includes(sec)) && (
+                    <button
+                      type="button"
+                      className="tour-dropdown-item"
+                      data-testid="help-tips-off"
+                      onClick={() => {
+                        setTourMenuOpen(false);
+                        onSkipAllTips();
+                      }}
+                    >
+                      <BellOff size={13} />
+                      <span>{t.topbar.tipsOff}</span>
+                    </button>
+                  )}
               </div>
             )}
           </div>
