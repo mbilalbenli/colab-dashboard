@@ -1287,9 +1287,8 @@ mod tests {
 
         // 2. Dead upstream port -> clean MCP error + ServiceStatus::Error
         server_handle.abort();
-        let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dead_port = dead_listener.local_addr().unwrap().port();
-        drop(dead_listener);
+        // Unique non-ephemeral port: cannot be re-assigned to a concurrent test.
+        let dead_port = crate::test_support::unique_free_port();
         {
             let mut services = state.services.write().await;
             let rt = services.get_mut(&ServiceId::QwenVl).unwrap();

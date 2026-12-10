@@ -16,6 +16,9 @@ pub mod updater;
 pub mod usage_history;
 pub mod watchdog;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 use crate::config::AppConfig;
 use crate::state::AppState;
 use std::sync::{Arc, OnceLock};

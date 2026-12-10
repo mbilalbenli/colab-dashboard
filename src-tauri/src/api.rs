@@ -1146,40 +1146,20 @@ mod tests {
         assert_eq!(chat.status(), 503);
     }
 
+    // Ports come from `test_support` (outside the ephemeral range, unique per
+    // process) so concurrent tests binding `:0` can never steal them between
+    // reservation and `reconcile_servers` re-binding them.
     async fn pick_free_port() -> u16 {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap().port()
-    }
-
-    struct ReservedPort(u16, Option<tokio::net::TcpListener>);
-    impl ReservedPort {
-        fn release(&mut self) -> u16 {
-            drop(self.1.take());
-            self.0
-        }
-    }
-
-    async fn reserve_distinct_ports<const N: usize>() -> [ReservedPort; N] {
-        let mut out = Vec::with_capacity(N);
-        for _ in 0..N {
-            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let p = l.local_addr().unwrap().port();
-            out.push(ReservedPort(p, Some(l)));
-        }
-        out.try_into()
-            .unwrap_or_else(|_| panic!("expected exact port count"))
+        crate::test_support::unique_free_port()
     }
 
     async fn pick_distinct_free_ports<const N: usize>() -> [u16; N] {
-        let reserved = reserve_distinct_ports::<N>().await;
-        reserved.map(|mut r| r.release())
+        crate::test_support::unique_free_ports::<N>()
     }
 
     #[tokio::test]
     async fn mcp_port_runs_independently_and_hot_rebinds() {
-        let [mut r_api, mut r_mcp_1, mut r_mcp_2] = reserve_distinct_ports::<3>().await;
-        let api_port = r_api.release();
-        let mcp_port_1 = r_mcp_1.release();
+        let [api_port, mcp_port_1, mcp_port_2] = pick_distinct_free_ports::<3>().await;
 
         let cfg = AppConfig {
             api_port,
@@ -1216,8 +1196,7 @@ mod tests {
             .unwrap();
         assert_eq!(mcp1.status(), 200);
 
-        // Live hot-rebind MCP to mcp_port_2 (hold reservation until right before rebind)
-        let mcp_port_2 = r_mcp_2.release();
+        // Live hot-rebind MCP to mcp_port_2
         reconcile_servers(Arc::clone(&state), api_port, mcp_port_2)
             .await
             .expect("hot-rebind to new mcp_port should succeed");

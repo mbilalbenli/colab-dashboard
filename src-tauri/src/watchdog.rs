@@ -1312,9 +1312,8 @@ mod tests {
         );
 
         server.abort();
-        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dead_port = closed_listener.local_addr().unwrap().port();
-        drop(closed_listener);
+        // Unique non-ephemeral port: cannot be re-assigned to a concurrent test.
+        let dead_port = crate::test_support::unique_free_port();
         {
             let mut services = state.services.write().await;
             services.get_mut(&ServiceId::Flux).unwrap().local_port = dead_port;
