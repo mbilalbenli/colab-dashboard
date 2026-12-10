@@ -52,6 +52,7 @@ import { useDashboardData } from './app/useDashboardData';
 import { useLiveFeeds } from './app/useLiveFeeds';
 import { useServiceActions } from './app/useServiceActions';
 import { useToast } from './app/useToast';
+import { useToastAvoidance } from './app/toastPlacement';
 import { SpotlightTour } from './tour/SpotlightTour';
 import { TUTORIAL_SHA } from './tour/tutorialSha';
 import { TOUR_SECTION_ORDER } from './tour/tourSteps';
@@ -67,6 +68,8 @@ export { TOAST_DURATION_MS } from './app/useToast';
 export const App: React.FC = () => {
   const [view, setView] = useState<ViewId>('dashboard');
   const { toast, showToast, dismissToast } = useToast();
+  const toastRegionRef = useRef<HTMLDivElement>(null);
+  useToastAvoidance(toastRegionRef, toast);
   const dashboard = useDashboardData(showToast);
   const {
     state,
@@ -716,7 +719,7 @@ export const App: React.FC = () => {
       />
 
       {/* The live region stays mounted so screen readers announce each new toast reliably. */}
-      <div className="toast-region" role="status" aria-live="polite">
+      <div ref={toastRegionRef} className="toast-region" role="status" aria-live="polite">
         {toast && (
           <div className={`toast toast-${toast.tone}`}>
             {toast.tone === 'error' ? (
