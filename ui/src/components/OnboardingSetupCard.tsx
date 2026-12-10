@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, HardDrive, RefreshCw, Terminal, Users, X } from 'lucide-react';
+import { Check, CheckCircle2, Copy, HardDrive, RefreshCw, Terminal, Users, X } from 'lucide-react';
 import type { ColabSetupStatus } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { formatUserError } from '../i18n/errorMessages';
+import { setupProgress } from '../tour/guidance';
 
 interface OnboardingSetupCardProps {
   setupStatus: ColabSetupStatus | null;
@@ -32,6 +33,7 @@ export const OnboardingSetupCard: React.FC<OnboardingSetupCardProps> = ({
   const [pathDraft, setPathDraft] = useState(driveCachePath);
   const [enabling, setEnabling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
 
   useEffect(() => {
     setPathDraft(driveCachePath);
@@ -39,6 +41,17 @@ export const OnboardingSetupCard: React.FC<OnboardingSetupCardProps> = ({
 
   const cliOk = setupStatus ? setupStatus.cli_found : null;
   const authOk = setupStatus ? accountsCount > 0 || setupStatus.authenticated : accountsCount > 0;
+  const progress = setupProgress([cliOk, authOk, useDriveCache]);
+
+  const handleCopyInstall = async () => {
+    try {
+      await navigator.clipboard.writeText(t.onboarding.cliInstallCmd);
+      setCopyState('copied');
+    } catch {
+      setCopyState('failed');
+    }
+    setTimeout(() => setCopyState('idle'), 1800);
+  };
 
   const handleEnable = async () => {
     const trimmed = pathDraft.trim() || driveCachePath;
@@ -56,7 +69,22 @@ export const OnboardingSetupCard: React.FC<OnboardingSetupCardProps> = ({
   return (
     <section className="onboarding-card" data-testid="onboarding-setup-card">
       <div className="onboarding-header">
-        <h3>{t.onboarding.title}</h3>
+        <div className="onboarding-heading">
+          <h3>
+            {t.onboarding.title}
+            <span
+              className={`onboarding-progress ${progress.allReady ? 'ok' : ''}`}
+              data-testid="onboarding-progress"
+            >
+              {t.onboarding.progress
+                .replace('{done}', String(progress.done))
+                .replace('{total}', String(progress.total))}
+            </span>
+          </h3>
+          <p className="onboarding-subtitle">
+            {progress.allReady ? t.onboarding.allReady : t.onboarding.subtitle}
+          </p>
+        </div>
         <div className="onboarding-header-actions">
           <button
             type="button"
@@ -95,11 +123,27 @@ export const OnboardingSetupCard: React.FC<OnboardingSetupCardProps> = ({
                   ? setupStatus?.cli_version || t.onboarding.cliOk
                   : cliOk === false
                   ? t.onboarding.cliMissing
-                  : '...'}
+                  : t.onboarding.checking}
               </span>
             </div>
             {cliOk === false && (
-              <code className="onboarding-code">{t.onboarding.cliInstallCmd}</code>
+              <>
+                <div className="onboarding-code-row">
+                  <code className="onboarding-code">{t.onboarding.cliInstallCmd}</code>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    data-testid="onboarding-copy-cli"
+                    onClick={() => void handleCopyInstall()}
+                  >
+                    {copyState === 'copied' ? <Check size={13} /> : <Copy size={13} />}
+                    {copyState === 'copied' ? t.onboarding.copied : t.onboarding.copyCmd}
+                  </button>
+                </div>
+                <p className="onboarding-step-body" role="status">
+                  {copyState === 'failed' ? t.onboarding.copyFailed : t.onboarding.cliNext}
+                </p>
+              </>
             )}
           </div>
         </div>
