@@ -249,6 +249,17 @@ export function formatMcpRecordError(raw: string, t: Translations): string {
   return formatStatusMessage(raw, t);
 }
 
+/**
+ * Localizes the watchdog's CU guardrail reason (`Daily|Session CU limit exceeded (a / b CU)`);
+ * any other text is shown sanitized.
+ */
+export function formatGuardrailReason(raw: string, t: Translations): string {
+  const m = /^(Daily|Session) CU limit exceeded \(([\d.]+) \/ ([\d.]+) CU\)$/.exec(raw.trim());
+  if (!m) return formatStatusMessage(raw, t);
+  const template = m[1] === 'Daily' ? t.topbar.guardrailDaily : t.topbar.guardrailSession;
+  return template.replace('{spent}', m[2]).replace('{limit}', m[3]);
+}
+
 const RUNNING_VM_CODES = new Set<string>(['VM_STOP_FAILED', 'KILL_ALL_PARTIAL', 'DUPLICATE_STOP_FAILED']);
 
 /**

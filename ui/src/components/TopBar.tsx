@@ -28,7 +28,7 @@ import type {
 import type { Translations } from '../i18n/translations';
 import { TOUR_SECTION_ORDER } from '../tour/tourSteps';
 import { formatClockTime } from '../lib/datetime';
-import { formatUserError } from '../i18n/errorMessages';
+import { formatGuardrailReason, formatUserError } from '../i18n/errorMessages';
 import { useCopyFeedback } from '../lib/useCopyFeedback';
 import { CopyIcon } from './CopyIcon';
 import { formatNumber } from '../lib/format';
@@ -94,6 +94,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenOnboarding,
 }) => {
   const { copy, statusFor } = useCopyFeedback(1800);
+  const guardrailText = usage.guardrail_reason
+    ? formatGuardrailReason(usage.guardrail_reason, t)
+    : t.topbar.guardrailTriggered;
   const [apiMenuOpen, setApiMenuOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [shutdownMenuOpen, setShutdownMenuOpen] = useState(false);
@@ -382,10 +385,10 @@ export const TopBar: React.FC<TopBarProps> = ({
               className="topbar-stat guardrail-warn"
               role="alert"
               data-testid="topbar-guardrail-warn"
-              title={usage.guardrail_reason ?? t.topbar.guardrailTriggered}
+              title={guardrailText}
             >
               <AlertTriangle size={13} color="#f87171" />
-              <span>{usage.guardrail_reason || t.topbar.guardrailTriggered}</span>
+              <span>{guardrailText}</span>
             </div>
           )}
 

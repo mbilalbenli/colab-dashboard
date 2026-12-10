@@ -136,6 +136,29 @@ describe('TopBar', () => {
     expect(alert).toHaveTextContent('Daily CU limit reached (50.0 / 50.0)');
   });
 
+  it.each([
+    ['en', 'Daily CU limit exceeded (5.00 / 5.00 CU)', 'Daily CU limit exceeded (5.00 / 5.00 CU)'],
+    ['tr', 'Daily CU limit exceeded (5.00 / 5.00 CU)', 'Günlük CU sınırı aşıldı (5.00 / 5.00 CU)'],
+    ['tr', 'Session CU limit exceeded (1.50 / 1.00 CU)', 'Oturum CU sınırı aşıldı (1.50 / 1.00 CU)'],
+  ] as const)('localizes the backend guardrail reason (%s)', (lang, reason, expected) => {
+    render(
+      <TopBar
+        usage={makeUsage({ guardrail_triggered: true, guardrail_reason: reason })}
+        usageLoading={false}
+        activeVms={0}
+        services={makeServices()}
+        apiBaseUrl="http://127.0.0.1:8765/v1"
+        completedTourSections={[]}
+        t={translations[lang]}
+        onStopServices={vi.fn().mockResolvedValue(undefined)}
+        onRefreshUsage={vi.fn().mockResolvedValue(undefined)}
+        onStartTourSection={vi.fn()}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    expect(screen.getByTestId('topbar-guardrail-warn')).toHaveTextContent(expected);
+  });
+
   it('invokes onRefreshUsage when clicking the refresh button', async () => {
     const user = userEvent.setup();
     const onRefreshUsage = vi.fn().mockResolvedValue(undefined);

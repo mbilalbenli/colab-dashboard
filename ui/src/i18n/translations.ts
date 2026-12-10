@@ -156,6 +156,8 @@ export interface Translations {
     sessionShort: string;
     lastRefreshed: string;
     guardrailTriggered: string;
+    guardrailDaily: string;
+    guardrailSession: string;
     noAccount: string;
     switchAccount: string;
     switchVmWarning: string;
@@ -798,6 +800,8 @@ export const translations: Record<Language, Translations> = {
       sessionShort: 'Oturum',
       lastRefreshed: 'Son güncelleme',
       guardrailTriggered: 'CU Limiti Aşıldı',
+      guardrailDaily: 'Günlük CU sınırı aşıldı ({spent} / {limit} CU)',
+      guardrailSession: 'Oturum CU sınırı aşıldı ({spent} / {limit} CU)',
       noAccount: 'Hesap yok',
       switchAccount: 'Hesap değiştir',
       switchVmWarning: 'Hesap değiştirmek için önce çalışan VM\'leri durdurun.',
@@ -1480,6 +1484,8 @@ export const translations: Record<Language, Translations> = {
       sessionShort: 'Session',
       lastRefreshed: 'Refreshed',
       guardrailTriggered: 'CU Limit Reached',
+      guardrailDaily: 'Daily CU limit exceeded ({spent} / {limit} CU)',
+      guardrailSession: 'Session CU limit exceeded ({spent} / {limit} CU)',
       noAccount: 'No account',
       switchAccount: 'Switch account',
       switchVmWarning: 'Stop active VMs before switching accounts.',
