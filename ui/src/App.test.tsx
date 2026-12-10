@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1938,6 +1939,32 @@ describe('App Tauri IPC & Live Events Integration', () => {
       };
       act(() => emit('update-progress', progress));
       expect(await screen.findByText('42%')).toBeInTheDocument();
+    });
+
+    it('does not re-render the app shell for live logs or unchanged MCP badge counts', async () => {
+      const user = userEvent.setup();
+      let commits = 0;
+      render(
+        <Profiler id="app" onRender={() => (commits += 1)}>
+          <App />
+        </Profiler>
+      );
+      await screen.findByTestId('service-card-qwen_vl');
+      await user.click(navButton(translationsEn.nav.settings));
+      await screen.findByTestId('settings-updates-card');
+      await waitFor(() => expect(listeners.has('log-appended')).toBe(true));
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+
+      commits = 0;
+      act(() => {
+        for (let i = 0; i < 20; i++) emit('log-appended', logEntry(1000 + i));
+      });
+      act(() => {
+        for (let i = 0; i < 20; i++) emit('mcp-activity-updated', mcpRecord(`z${i}`, 'completed'));
+      });
+      expect(commits).toBe(0);
     });
   });
 });

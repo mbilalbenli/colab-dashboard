@@ -24,8 +24,6 @@ import type {
   DashboardState,
   DriveConnectionState,
   LanguageCode,
-  LogEntry,
-  McpCallRecord,
   ModelEntry,
   OAuthPendingInfo,
   ServiceConfig,
@@ -40,7 +38,6 @@ import {
   addCustomModel,
   cancelAddAccount,
   checkColabSetup,
-  clearLogs,
   completeAddAccount,
   completeTourSection,
   confirmDriveAuth,
@@ -48,8 +45,6 @@ import {
   dismissOnboarding,
   getCachedUpdateStatus,
   getDashboardState,
-  getLogs,
-  getMcpActivity,
   importCliAccount,
   isTauriEnv,
   killAllVms,
@@ -75,8 +70,24 @@ import { DriveAuthBanner } from './components/DriveAuthBanner';
 import { OnboardingSetupCard } from './components/OnboardingSetupCard';
 import { ServiceCard } from './components/ServiceCard';
 import { ActiveVmsPanel } from './components/ActiveVmsPanel';
-import { ConsolePanel, type LogFilter } from './components/ConsolePanel';
+import type { LogFilter } from './components/ConsolePanel';
 import { SnippetsDrawer } from './components/SnippetsDrawer';
+import {
+  ChatPlayground,
+  FluxPlayground,
+  MachinesPage,
+  RouterPage,
+  TtsPlayground,
+} from './app/lazyViews';
+import {
+  DashboardConsole,
+  LiveLogsPage,
+  LiveMcpPage,
+  LiveSettingsPage,
+  McpAttentionBadge,
+} from './app/LiveFeedViews';
+import { appendLogEntry, upsertMcpRecord } from './app/liveFeeds';
+import { useLiveFeeds } from './app/useLiveFeeds';
 import { SpotlightTour } from './tour/SpotlightTour';
 import { TUTORIAL_SHA } from './tour/tutorialSha';
 import { TOUR_SECTION_ORDER } from './tour/tourSteps';
@@ -86,31 +97,6 @@ import {
   tourExitEffects,
   type TourExit,
 } from './tour/guidance';
-
-const ChatPlayground = React.lazy(() =>
-  import('./components/ChatPlayground').then((m) => ({ default: m.ChatPlayground }))
-);
-const FluxPlayground = React.lazy(() =>
-  import('./components/FluxPlayground').then((m) => ({ default: m.FluxPlayground }))
-);
-const TtsPlayground = React.lazy(() =>
-  import('./components/TtsPlayground').then((m) => ({ default: m.TtsPlayground }))
-);
-const McpPage = React.lazy(() =>
-  import('./components/McpPage').then((m) => ({ default: m.McpPage }))
-);
-const RouterPage = React.lazy(() =>
-  import('./components/RouterPage').then((m) => ({ default: m.RouterPage }))
-);
-const MachinesPage = React.lazy(() =>
-  import('./components/MachinesPage').then((m) => ({ default: m.MachinesPage }))
-);
-const LogsPage = React.lazy(() =>
-  import('./components/LogsPage').then((m) => ({ default: m.LogsPage }))
-);
-const SettingsPage = React.lazy(() =>
-  import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage }))
-);
 
 type ViewId = TourSectionId | 'router' | 'machines';
 
@@ -205,8 +191,9 @@ export const App: React.FC = () => {
   const [view, setView] = useState<ViewId>('dashboard');
   const [state, setState] = useState<DashboardState | null>(null);
   const [usageLoading, setUsageLoading] = useState(true);
-  const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [mcpRecords, setMcpRecords] = useState<McpCallRecord[]>([]);
+  // Live logs, MCP activity and update progress live in stores outside App state so their
+  // high-frequency events only re-render the views that show them.
+  const { feeds, syncLogs, syncMcp, clearLogs: handleClearLogs } = useLiveFeeds();
   const [consoleFilter, setConsoleFilter] = useState<LogFilter>('all');
   const [busyService, setBusyService] = useState<Record<ServiceId, boolean>>({
     qwen_vl: false,
@@ -227,9 +214,6 @@ export const App: React.FC = () => {
   const [updateInfo, setUpdateInfo] = useState<import('./types/api').UpdateCheckResult | null>(
     null
   );
-  const [updateProgress, setUpdateProgress] = useState<
-    import('./types/api').UpdateProgressEvent | null
-  >(null);
 
   const shaSyncedRef = useRef(false);
   const setupCheckedRef = useRef(false);
@@ -334,24 +318,6 @@ export const App: React.FC = () => {
     }
   }, [showToast, syncSetup]);
 
-  const syncLogs = useCallback(async () => {
-    try {
-      const list = await getLogs(null, 400);
-      setLogs(list);
-    } catch {
-      // ignore log polling error
-    }
-  }, []);
-
-  const syncMcp = useCallback(async () => {
-    try {
-      const list = await getMcpActivity(200);
-      setMcpRecords(list);
-    } catch {
-      // ignore mcp polling error
-    }
-  }, []);
-
   // Initial load + Tauri live event subscriptions
   useEffect(() => {
     void syncState();
@@ -443,28 +409,16 @@ export const App: React.FC = () => {
         });
       },
       onLogAppended: (entry) => {
-        setLogs((prev) => {
-          if (prev.some((x) => x.id === entry.id)) return prev;
-          const next = [...prev, entry];
-          return next.length > 500 ? next.slice(-500) : next;
-        });
+        feeds.logs.set((prev) => appendLogEntry(prev, entry));
       },
       onMcpActivityUpdated: (record) => {
-        setMcpRecords((prev) => {
-          const idx = prev.findIndex((x) => x.id === record.id);
-          if (idx >= 0) {
-            const copy = [...prev];
-            copy[idx] = record;
-            return copy;
-          }
-          return [record, ...prev].slice(0, 200);
-        });
+        feeds.mcpRecords.set((prev) => upsertMcpRecord(prev, record));
       },
       onUpdateAvailable: (info) => {
         setUpdateInfo(info);
       },
       onUpdateProgress: (progress) => {
-        setUpdateProgress(progress);
+        feeds.updateProgress.set(progress);
       },
     }).then((fn) => {
       unsub = fn;
@@ -474,7 +428,7 @@ export const App: React.FC = () => {
       clearTimeout(loadingCap);
       unsub?.();
     };
-  }, [syncState, syncLogs, syncMcp]);
+  }, [syncState, syncLogs, syncMcp, feeds]);
 
   // Lightweight fallback polling
   useEffect(() => {
@@ -549,19 +503,6 @@ export const App: React.FC = () => {
       (s) => s.status === 'running' || s.status === 'starting'
     ).length;
   }, [state]);
-
-  const mcpAttentionCount = useMemo(
-    () =>
-      mcpRecords.filter(
-        (r) => r.status === 'pending_approval' || r.status === 'running'
-      ).length,
-    [mcpRecords]
-  );
-
-  const dashboardLogs = useMemo(() => {
-    if (consoleFilter === 'all') return logs.slice(-200);
-    return logs.filter((l) => l.service === consoleFilter).slice(-200);
-  }, [logs, consoleFilter]);
 
   const handleSaveConfig = async (nextConfig: AppConfig) => {
     mutationEpochRef.current += 1;
@@ -1094,15 +1035,6 @@ export const App: React.FC = () => {
     showToast(t.toasts.customModelRemoved);
   };
 
-  const handleClearLogs = async (service?: ServiceId | null) => {
-    await clearLogs(service ?? null);
-    if (service) {
-      setLogs((prev) => prev.filter((l) => l.service !== service));
-    } else {
-      setLogs([]);
-    }
-  };
-
   if (!state) {
     return (
       <div className="app-boot" role="status" aria-live="polite">
@@ -1233,9 +1165,7 @@ export const App: React.FC = () => {
           >
             <Plug size={16} />
             <span>{t.nav.mcp}</span>
-            {mcpAttentionCount > 0 && (
-              <span className="nav-badge">{mcpAttentionCount}</span>
-            )}
+            <McpAttentionBadge records={feeds.mcpRecords} />
           </button>
 
           <button
@@ -1384,8 +1314,8 @@ export const App: React.FC = () => {
                 })}
               </div>
 
-              <ConsolePanel
-                logs={dashboardLogs}
+              <DashboardConsole
+                logs={feeds.logs}
                 filter={consoleFilter}
                 onFilterChange={setConsoleFilter}
                 onClear={() =>
@@ -1484,25 +1414,25 @@ export const App: React.FC = () => {
             )}
 
             {view === 'mcp' && (
-              <McpPage
+              <LiveMcpPage
+                records={feeds.mcpRecords}
                 config={state.config}
-                records={mcpRecords}
                 t={t}
                 onSaveConfig={handleSaveConfig}
-                onRecordsChange={setMcpRecords}
               />
             )}
 
             {view === 'logs' && (
-              <LogsPage
-                logs={logs}
+              <LiveLogsPage
+                logs={feeds.logs}
                 t={t}
                 onClearLogs={handleClearLogs}
               />
             )}
 
             {view === 'settings' && (
-              <SettingsPage
+              <LiveSettingsPage
+                feeds={feeds}
                 config={state.config}
                 openaiBaseUrl={state.openai_base_url}
                 anthropicBaseUrl={state.anthropic_base_url}
@@ -1527,7 +1457,6 @@ export const App: React.FC = () => {
                 onImportCliAccount={handleImportCliAccount}
                 onRefreshAllAccountsUsage={handleRefreshAllAccountsUsage}
                 updateInfo={updateInfo}
-                updateProgress={updateProgress}
                 onUpdateInfoChange={setUpdateInfo}
               />
             )}
