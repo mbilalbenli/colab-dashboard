@@ -724,10 +724,10 @@ def test_t2_r3_05_tts_home_vs_hf_home_gating_across_services(
     tts_cmd = effective_launch_command(tts_launches[0])
     qwen_cmd = effective_launch_command(qwen_launches[0])
 
-    assert "HF_HOME='/content/drive/MyDrive/colab-cache'" in tts_cmd
+    assert "HF_HOME='/content/drive/MyDrive/colab-cache/hf'" in tts_cmd
     assert "TTS_HOME='/content/drive/MyDrive/colab-cache/tts'" in tts_cmd
-    assert "HF_HOME='/content/drive/MyDrive/colab-cache'" in qwen_cmd
-    assert "--cache-dir '/content/drive/MyDrive/colab-cache'" in qwen_cmd
+    assert "HF_HOME='/content/drive/MyDrive/colab-cache/hf'" in qwen_cmd
+    assert "--cache-dir '/content/drive/MyDrive/colab-cache/hf'" in qwen_cmd
 
 
 # ===========================================================================

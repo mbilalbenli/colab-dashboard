@@ -1261,7 +1261,7 @@ def test_t1_r5_02_diagnostics_export_redaction_formats(
 
     ui = start_ui(invoke_handler=_ipc_spy)
     assert ui.page is not None
-    ui.page.locator("nav button.nav-item").nth(5).click()
+    ui.page.locator("nav button.nav-item").filter(has_text=re.compile(r"Logs|Günlükler")).first.click()
     copy_btn = ui.page.locator("button").filter(has_text=re.compile(r"copy|kopyala", re.I))
     save_btn = ui.page.locator("button").filter(has_text=re.compile(r"save|kaydet", re.I))
     assert copy_btn.count() >= 1 and save_btn.count() >= 1

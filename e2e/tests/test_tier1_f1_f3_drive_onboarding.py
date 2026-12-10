@@ -308,11 +308,13 @@ def test_t1_f2_02_onboarding_recommends_drive_setup_and_connects_when_accepted(
     assert ui.page is not None
     time.sleep(0.3)
 
-    connect_btn = ui.page.locator("[data-testid='onboarding-enable-drive']").or_(
-        ui.page.locator("button").filter(
+    # Prefer the setup card's own button: the text fallback also matches the "Connect Permanent
+    # Drive" button above it, which calls setup_persistent_drive instead.
+    connect_btn = ui.page.locator("[data-testid='onboarding-enable-drive']")
+    if connect_btn.count() == 0:
+        connect_btn = ui.page.locator("button").filter(
             has_text=re.compile(r"connect.*drive|enable.*drive|drive.*bağla|drive.*bagla|setup drive|ön-belle|cache", re.I)
         )
-    )
     assert connect_btn.count() >= 1, "Expected recommended Drive Connect/Enable action in onboarding"
     connect_btn.first.click()
     time.sleep(0.25)
@@ -560,5 +562,5 @@ def test_t1_f3_05_backend_launch_passes_cache_dir_and_hf_home_when_drive_mounted
         launches = find_worker_launch_calls(calls, script)
         assert launches, f"Expected launch call for {script}"
         cmd = effective_launch_command(launches[-1])
-        assert f"HF_HOME='{cache_path}'" in cmd, f"Missing HF_HOME export in launch command: {cmd}"
-        assert f"--cache-dir '{cache_path}'" in cmd, f"Missing --cache-dir arg in launch command: {cmd}"
+        assert f"HF_HOME='{cache_path}/hf'" in cmd, f"Missing HF_HOME export in launch command: {cmd}"
+        assert f"--cache-dir '{cache_path}/hf'" in cmd, f"Missing --cache-dir arg in launch command: {cmd}"

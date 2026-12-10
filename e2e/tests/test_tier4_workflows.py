@@ -274,9 +274,9 @@ def test_t4_03_turkish_tts_drive_cache_cloning_and_mcp_approval_gate(
     assert any(c.get("tool") == "colab" and c.get("subcmd") == "drivemount" for c in shim_bus.read_logs())
     tts_launch = find_worker_launch_calls(shim_bus.read_logs(), "tts_turkish_server.py")[-1]
     tts_cmd = effective_launch_command(tts_launch)
-    assert "HF_HOME='/content/drive/MyDrive/tts-cache'" in tts_cmd
+    assert "HF_HOME='/content/drive/MyDrive/tts-cache/hf'" in tts_cmd
     assert "TTS_HOME='/content/drive/MyDrive/tts-cache/tts'" in tts_cmd
-    assert "--cache-dir '/content/drive/MyDrive/tts-cache'" in tts_cmd
+    assert "--cache-dir '/content/drive/MyDrive/tts-cache/hf'" in tts_cmd
 
     r_voices = httpx.get(f"{dash.api_base}/v1/voices", timeout=3.0)
     assert r_voices.status_code == 200
@@ -331,7 +331,7 @@ def test_t4_03_turkish_tts_drive_cache_cloning_and_mcp_approval_gate(
     ]
     ui.emit_event("mcp-activity-updated", ui.mcp_activity[0])
     assert ui.page is not None
-    ui.page.locator("nav button.nav-item").nth(4).click()
+    ui.page.locator("nav button.nav-item").filter(has_text="MCP").first.click()
     approve_btn = ui.page.locator("button").filter(has_text=re.compile(r"approve|onayla", re.I))
     assert approve_btn.count() >= 1
     approve_btn.first.click()

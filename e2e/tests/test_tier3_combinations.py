@@ -137,8 +137,8 @@ def test_t3_02_r1_r3_worker_launch_verified_vs_failed_drive_mount(
     assert any(c.get("tool") == "colab" and c.get("subcmd") == "drivemount" for c in shim_bus.read_logs())
     second_launch = find_worker_launch_calls(shim_bus.read_logs(), "qwen_vl_server.py")[-1]
     second_cmd = effective_launch_command(second_launch)
-    assert "HF_HOME='/content/drive/MyDrive/t3-cache'" in second_cmd
-    assert "--cache-dir '/content/drive/MyDrive/t3-cache'" in second_cmd
+    assert "HF_HOME='/content/drive/MyDrive/t3-cache/hf'" in second_cmd
+    assert "--cache-dir '/content/drive/MyDrive/t3-cache/hf'" in second_cmd
 
 
 @pytest.mark.tier3
