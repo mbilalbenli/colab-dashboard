@@ -1349,6 +1349,91 @@ mod tests {
         assert!(!rt_after.tunnel_connected);
     }
 
+    /// An MCP tool call must keep its service marked in flight for the whole upstream request
+    /// so the idle watchdog never stops the VM mid-call, and stamp the finish time afterwards.
+    #[tokio::test]
+    async fn mcp_chat_tool_call_is_tracked_in_flight_until_it_finishes() {
+        use axum::routing::post;
+        use axum::{Json, Router};
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (entered_h, release_h) = (Arc::clone(&entered), Arc::clone(&release));
+        let mock_worker = Router::new()
+            .route(
+                "/health",
+                axum::routing::get(|| async {
+                    Json(json!({"status": "ok", "service": "qwen_vl", "loaded": true, "stage": "ready", "percent": 100.0}))
+                }),
+            )
+            .route(
+            "/v1/chat/completions",
+            post(move || {
+                let (entered, release) = (Arc::clone(&entered_h), Arc::clone(&release_h));
+                async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    Json(json!({
+                        "choices": [{"index": 0, "message": {"role": "assistant", "content": "slow-ok"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = listener.local_addr().unwrap().port();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_worker).await;
+        });
+
+        let state = AppState::new(AppConfig {
+            auto_wake: false,
+            mcp_require_approval: false,
+            ..Default::default()
+        });
+        {
+            let mut services = state.services.write().await;
+            let rt = services.get_mut(&ServiceId::QwenVl).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.tunnel_connected = true;
+            rt.local_port = mock_port;
+            rt.active_model_id = Some("qwen25-vl-7b-abliterated".to_string());
+        }
+        assert_eq!(state.request_activity(ServiceId::QwenVl).in_flight, 0);
+
+        let req = JsonRpcRequest {
+            jsonrpc: Some("2.0".to_string()),
+            id: Some(json!(20)),
+            method: "tools/call".to_string(),
+            params: Some(json!({
+                "name": "colab_chat",
+                "arguments": { "messages": [{ "role": "user", "content": "hello" }] }
+            })),
+        };
+        let call_state = Arc::clone(&state);
+        let call =
+            tokio::spawn(async move { handle_jsonrpc(call_state, req, "test".to_string()).await });
+
+        tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
+            .await
+            .expect("upstream request must start");
+        let mid = state.request_activity(ServiceId::QwenVl);
+        assert_eq!(mid.in_flight, 1, "MCP tool call must count as in flight");
+        assert!(mid.last_finished_at.is_none());
+
+        release.notify_one();
+        let resp = call.await.unwrap().unwrap();
+        let text = resp.result.unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(text.contains("slow-ok"));
+        let after = state.request_activity(ServiceId::QwenVl);
+        assert_eq!(after.in_flight, 0);
+        assert!(after.last_finished_at.is_some());
+        server_handle.abort();
+    }
+
     #[test]
     fn preview_json_truncates_safely_on_utf8_char_boundaries() {
         // Test multi-byte UTF-8 chars ('ş', 'ğ', 4-byte emoji '🚀') straddling 500 and 600 byte offsets
