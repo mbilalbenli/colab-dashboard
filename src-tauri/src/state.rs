@@ -22,7 +22,8 @@ pub fn configure_process_group(cmd: &mut Command) {
     #[cfg(windows)]
     {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP).kill_on_drop(true);
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP)
+            .kill_on_drop(true);
     }
 }
 
@@ -681,6 +682,8 @@ pub struct AppState {
     pub services: RwLock<HashMap<ServiceId, ServiceRuntimeState>>,
     pub usage: RwLock<UsageSnapshot>,
     pub usage_refresh_lock: Mutex<()>,
+    /// Serializes config.json writes so the file on disk always reflects the newest in-memory config.
+    config_save_lock: Mutex<()>,
     cli_authenticated: RwLock<Option<bool>>,
     pub drive: RwLock<DriveConnectionState>,
     pub drive_mount_lock: Arc<Mutex<()>>,
@@ -750,6 +753,34 @@ impl Drop for InflightRequestGuard {
 }
 
 impl AppState {
+    /// Applies `f` to the shared config and persists the result. Mutation, snapshot and write all
+    /// happen under `config_save_lock`, so concurrent writers (UI commands, MCP tools, watchdog)
+    /// cannot write an older snapshot over a newer one. If `f` or the save fails, nothing changes.
+    pub async fn mutate_config<R>(
+        &self,
+        path: Option<&std::path::Path>,
+        f: impl FnOnce(&mut AppConfig) -> Result<R, String>,
+    ) -> Result<(R, AppConfig), String> {
+        let _save_guard = self.config_save_lock.lock().await;
+        let mut snapshot = self.config.read().await.clone();
+        let out = f(&mut snapshot)?;
+        // Test-only: delay older snapshots longer than newer ones so any reordering between
+        // "take snapshot" and "write file" shows up as a stale file on disk.
+        #[cfg(test)]
+        tokio::time::sleep(std::time::Duration::from_millis(
+            30u64.saturating_sub(snapshot.custom_models.len() as u64),
+        ))
+        .await;
+        match path {
+            Some(p) => snapshot.save_to_path(p)?,
+            None => snapshot.save()?,
+        }
+        // Commit to memory only after the file is safely on disk, so a failed save leaves both
+        // views unchanged.
+        *self.config.write().await = snapshot.clone();
+        Ok((out, snapshot))
+    }
+
     pub fn new(config: AppConfig) -> Arc<Self> {
         Self::new_with_accounts(config, AccountsStore::empty())
     }
@@ -823,6 +854,7 @@ impl AppState {
             services: RwLock::new(services),
             usage: RwLock::new(initial_usage),
             usage_refresh_lock: Mutex::new(()),
+            config_save_lock: Mutex::new(()),
             cli_authenticated: RwLock::new(None),
             drive: RwLock::new(initial_drive),
             drive_mount_lock: Arc::new(Mutex::new(())),
@@ -973,10 +1005,15 @@ impl AppState {
 
     pub async fn clear_mcp_activity(&self) {
         let mut list = self.mcp_activity.write().await;
-        list.retain(|r| r.status == McpCallStatus::PendingApproval || r.status == McpCallStatus::Running);
+        list.retain(|r| {
+            r.status == McpCallStatus::PendingApproval || r.status == McpCallStatus::Running
+        });
     }
 
-    pub async fn register_mcp_approval(&self, call_id: String) -> oneshot::Receiver<Result<(), String>> {
+    pub async fn register_mcp_approval(
+        &self,
+        call_id: String,
+    ) -> oneshot::Receiver<Result<(), String>> {
         let (tx, rx) = oneshot::channel();
         let mut map = self.mcp_pending_approvals.lock().await;
         map.insert(call_id, tx);
@@ -997,7 +1034,9 @@ impl AppState {
             let decision = if approve {
                 Ok(())
             } else {
-                Err(reason.clone().unwrap_or_else(|| "Rejected by user".to_string()))
+                Err(reason
+                    .clone()
+                    .unwrap_or_else(|| "Rejected by user".to_string()))
             };
             let _ = sender.send(decision);
         }
@@ -1500,7 +1539,11 @@ impl AppState {
         }
     }
 
-    pub async fn get_logs(&self, service_filter: Option<ServiceId>, limit: Option<usize>) -> Vec<LogEntry> {
+    pub async fn get_logs(
+        &self,
+        service_filter: Option<ServiceId>,
+        limit: Option<usize>,
+    ) -> Vec<LogEntry> {
         let logs = self.logs.read().await;
         let filtered: Vec<LogEntry> = logs
             .iter()
@@ -1564,12 +1607,23 @@ impl AppState {
         let now = Utc::now();
 
         let known_account = match account_id {
-            Some(id) => self.accounts.read().await.accounts.iter().any(|a| a.id == id),
+            Some(id) => self
+                .accounts
+                .read()
+                .await
+                .accounts
+                .iter()
+                .any(|a| a.id == id),
             None => true,
         };
         if known_account {
-            self.record_usage_history(account_id, balance_cu, usage_rate_per_hour, active_assignments)
-                .await;
+            self.record_usage_history(
+                account_id,
+                balance_cu,
+                usage_rate_per_hour,
+                active_assignments,
+            )
+            .await;
         }
 
         let Some(acc_id) = account_id else {
@@ -1866,7 +1920,8 @@ impl AppState {
                 guard.active_account_id = Some(id.clone());
             }
             guard.save()?;
-            let activated = prev_active.is_none() && guard.active_account_id.as_deref() == Some(id.as_str());
+            let activated =
+                prev_active.is_none() && guard.active_account_id.as_deref() == Some(id.as_str());
             (id, activated)
         };
 
@@ -1874,10 +1929,12 @@ impl AppState {
             *self.last_known_balance.lock().await = None;
             let snap = {
                 let map = self.usage_by_account.read().await;
-                map.get(&target_id).cloned().unwrap_or_else(|| UsageSnapshot {
-                    account_id: Some(target_id.clone()),
-                    ..Default::default()
-                })
+                map.get(&target_id)
+                    .cloned()
+                    .unwrap_or_else(|| UsageSnapshot {
+                        account_id: Some(target_id.clone()),
+                        ..Default::default()
+                    })
             };
             {
                 let mut usage = self.usage.write().await;
@@ -2134,7 +2191,10 @@ mod tests {
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
-        assert!(!alive, "dropped ManagedChild process group should not remain alive");
+        assert!(
+            !alive,
+            "dropped ManagedChild process group should not remain alive"
+        );
     }
 
     #[tokio::test]
@@ -2218,10 +2278,7 @@ mod tests {
             Some("https://accounts.google.com/o/oauth2/auth?x=1")
         );
         assert_eq!(dash.drive_error, None);
-        assert_eq!(
-            dash.drive_cache_path,
-            "/content/drive/MyDrive/custom-cache"
-        );
+        assert_eq!(dash.drive_cache_path, "/content/drive/MyDrive/custom-cache");
     }
 
     #[test]
@@ -2247,7 +2304,11 @@ mod tests {
         assert_eq!(zero_fallback, DEFAULT_UPSTREAM_TIMEOUT_SECS);
     }
 
-    fn store_with_persisted_usage(daily_date: &str, balance: f64, daily_spent: f64) -> AccountsStore {
+    fn store_with_persisted_usage(
+        daily_date: &str,
+        balance: f64,
+        daily_spent: f64,
+    ) -> AccountsStore {
         let mut store = AccountsStore::empty();
         store.active_account_id = Some("acc_p".to_string());
         store.accounts.push(AccountRecord {
@@ -2279,7 +2340,10 @@ mod tests {
         let snap = state
             .record_usage_sample_for_account(Some("acc_p"), Some(380.0), Some(0.0), 0, "r".into())
             .await;
-        assert_eq!(snap.daily_cu_spent, 0.0, "120 CU spent on earlier days counted as today");
+        assert_eq!(
+            snap.daily_cu_spent, 0.0,
+            "120 CU spent on earlier days counted as today"
+        );
         assert_eq!(snap.session_cu_spent, 0.0);
         assert_eq!(snap.balance_cu, Some(380.0));
 
@@ -2604,9 +2668,16 @@ mod tests {
         assert!(!emitted.contains("bob@example.com"));
         eprintln!("STRUCTURED_JSON_LOG_EVIDENCE={}", emitted.trim());
 
-        assert!(state.should_emit_critical_alert("provision_fail:qwen_vl", std::time::Duration::from_secs(60)));
-        assert!(!state.should_emit_critical_alert("provision_fail:qwen_vl", std::time::Duration::from_secs(60)));
-        assert!(state.should_emit_critical_alert("provision_fail:flux", std::time::Duration::from_secs(60)));
+        assert!(state.should_emit_critical_alert(
+            "provision_fail:qwen_vl",
+            std::time::Duration::from_secs(60)
+        ));
+        assert!(!state.should_emit_critical_alert(
+            "provision_fail:qwen_vl",
+            std::time::Duration::from_secs(60)
+        ));
+        assert!(state
+            .should_emit_critical_alert("provision_fail:flux", std::time::Duration::from_secs(60)));
         let snap = state.metrics.snapshot();
         assert_eq!(snap.critical_alerts_emitted, 2);
         assert_eq!(snap.critical_alerts_suppressed, 1);

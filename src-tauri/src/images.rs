@@ -222,16 +222,9 @@ fn decode_data_url(data_url: &str) -> Result<(&'static str, Vec<u8>), String> {
 }
 
 fn persist_atomic(path: &Path, items: &[ImageHistoryMeta]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create image history dir: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(items)
         .map_err(|e| format!("failed to serialize image history: {e}"))?;
-    let tmp = path.with_extension(format!("json.tmp.{}", Uuid::new_v4()));
-    std::fs::write(&tmp, json).map_err(|e| format!("failed to write temp image history: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("failed to commit image history: {e}"))?;
-    Ok(())
+    crate::config::write_file_atomic(path, json.as_bytes())
 }
 
 #[cfg(test)]
@@ -247,7 +240,8 @@ mod tests {
         let mut store = ImageStore::load_from_paths(idx.clone(), img_dir.clone());
         assert!(store.list().is_empty());
 
-        let sample_png_b64 = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\ntest");
+        let sample_png_b64 =
+            base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\ntest");
         let saved = store
             .save(SaveImageRequest {
                 prompt: "cyberpunk skyline".to_string(),

@@ -531,29 +531,33 @@ impl AppConfig {
     }
 
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
-        use std::io::Write;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create config directory: {e}"))?;
-        }
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
-        let tmp = path.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
-        {
-            let mut f = std::fs::File::create(&tmp)
-                .map_err(|e| format!("Failed to create temp config file: {e}"))?;
-            f.write_all(json.as_bytes())
-                .and_then(|_| f.sync_all())
-                .map_err(|e| {
-                    let _ = std::fs::remove_file(&tmp);
-                    format!("Failed to write temp config file: {e}")
-                })?;
-        }
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("Failed to commit config file: {e}")
-        })
+        write_file_atomic(path, json.as_bytes())
     }
+}
+
+/// Crash-safe replace: write to a unique sibling temp file, fsync it, rename over `path`.
+/// Readers see either the old or the new complete file; the temp file is removed on failure.
+pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create data directory: {e}"))?;
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("dat");
+    let tmp = path.with_extension(format!("{ext}.tmp.{}", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    result.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Failed to write `{}`: {e}", path.display())
+    })
 }
 
 pub(crate) fn quarantine_corrupt_json(path: &Path, reason: &str) {
@@ -596,7 +600,10 @@ pub(crate) const EMBEDDED_WORKER_FILES: &[(&str, &str)] = &[
         "qwen_vl_server.py",
         include_str!("../../colab-workers/qwen_vl_server.py"),
     ),
-    ("flux_server.py", include_str!("../../colab-workers/flux_server.py")),
+    (
+        "flux_server.py",
+        include_str!("../../colab-workers/flux_server.py"),
+    ),
     (
         "tts_turkish_server.py",
         include_str!("../../colab-workers/tts_turkish_server.py"),
@@ -824,20 +831,28 @@ mod tests {
                 .1;
             assert_eq!(on_disk, embedded, "{name}");
         }
-        assert!(!parse_catalog_json(&std::fs::read_to_string(dir.join("models_catalog.json")).unwrap())
-            .unwrap()
-            .is_empty());
+        assert!(!parse_catalog_json(
+            &std::fs::read_to_string(dir.join("models_catalog.json")).unwrap()
+        )
+        .unwrap()
+        .is_empty());
 
         // Idempotent; a stale/corrupted copy is rewritten.
         std::fs::write(dir.join("flux_server.py"), "stale").unwrap();
         let again = resolve_workers_dir(Some(&home), Some(&exe), &dest).unwrap();
         assert_eq!(again, dir);
-        assert_ne!(std::fs::read_to_string(dir.join("flux_server.py")).unwrap(), "stale");
+        assert_ne!(
+            std::fs::read_to_string(dir.join("flux_server.py")).unwrap(),
+            "stale"
+        );
 
         // A real checkout next to the cwd still wins.
         let checkout = home.join("colab-workers");
         std::fs::create_dir_all(&checkout).unwrap();
-        assert_eq!(resolve_workers_dir(Some(&home), Some(&exe), &dest), Some(checkout));
+        assert_eq!(
+            resolve_workers_dir(Some(&home), Some(&exe), &dest),
+            Some(checkout)
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1077,7 +1092,10 @@ mod tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "atomic save must not leave .tmp files behind");
+        assert!(
+            leftovers.is_empty(),
+            "atomic save must not leave .tmp files behind"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

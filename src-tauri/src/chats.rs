@@ -44,7 +44,8 @@ impl ChatStore {
     pub fn default_path() -> PathBuf {
         // Unit tests build many AppStates; keep them away from the user's real chat history.
         #[cfg(test)]
-        let base = std::env::temp_dir().join(format!("colab-dashboard-test-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("colab-dashboard-test-{}", std::process::id()));
         #[cfg(not(test))]
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
         base.join("colab-dashboard").join("chats.json")
@@ -155,15 +156,9 @@ impl ChatStore {
 }
 
 fn persist_atomic(path: &Path, threads: &[ChatThread]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create chats directory: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(threads)
         .map_err(|e| format!("Failed to serialize chats: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| format!("Failed to write temp chats file: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("Failed to commit chats file: {e}"))
+    crate::config::write_file_atomic(path, json.as_bytes())
 }
 
 #[cfg(test)]
@@ -222,7 +217,8 @@ mod tests {
 
     #[test]
     fn chat_thread_generation_params_round_trip_and_legacy_deserialization() {
-        let tmp = std::env::temp_dir().join(format!("colab-dash-chats-legacy-{}.json", Uuid::new_v4()));
+        let tmp =
+            std::env::temp_dir().join(format!("colab-dash-chats-legacy-{}.json", Uuid::new_v4()));
         // Legacy JSON without `temperature` or `max_tokens`
         let legacy_json = r#"[{
             "id": "legacy-1",
@@ -274,6 +270,23 @@ mod tests {
             .count();
         assert_eq!(quarantined, 1);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_commit_leaves_no_temp_file_behind() {
+        let dir = std::env::temp_dir().join(format!("colab-chats-atomic-{}", Uuid::new_v4()));
+        // Make the destination a non-empty directory so the final rename must fail.
+        let path = dir.join("chats.json");
+        std::fs::create_dir_all(path.join("blocker")).unwrap();
+        let mut store = ChatStore::load_from_path(path.clone());
+        assert!(store.create(None, None, None).is_err());
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -3,9 +3,7 @@ use crate::api;
 use crate::chats::ChatThread;
 use crate::colab;
 use crate::config::{AppConfig, GpuType, ModelEntry, ServiceId};
-use crate::diagnostics::{
-    self, DiagnosticExport, DiagnosticFormat, SavedDiagnosticFile,
-};
+use crate::diagnostics::{self, DiagnosticExport, DiagnosticFormat, SavedDiagnosticFile};
 use crate::state::{
     AppState, ColabAccountSummary, ColabSetupStatus, DashboardState, DriveConnectionState,
     DriveStatus, LogEntry, LogLevel, McpCallRecord, McpConnectionInfo, OAuthPendingInfo,
@@ -15,7 +13,9 @@ use std::sync::Arc;
 use tauri::State;
 
 #[tauri::command]
-pub async fn get_dashboard_state(state: State<'_, Arc<AppState>>) -> Result<DashboardState, String> {
+pub async fn get_dashboard_state(
+    state: State<'_, Arc<AppState>>,
+) -> Result<DashboardState, String> {
     Ok(state.dashboard_snapshot().await)
 }
 
@@ -90,12 +90,12 @@ pub async fn save_config(
         api::reconcile_servers(Arc::clone(state.inner()), config.api_port, config.mcp_port).await?;
     }
 
-    config.save()?;
-
-    {
-        let mut cfg = state.config.write().await;
-        *cfg = config.clone();
-    }
+    state
+        .mutate_config(None, |cfg| {
+            *cfg = config.clone();
+            Ok(())
+        })
+        .await?;
 
     apply_drive_config_transition(
         state.inner(),
@@ -263,16 +263,16 @@ pub async fn add_custom_model(
     model.hf_repo = model.hf_repo.trim().to_string();
     model.is_custom = true;
 
-    let updated_cfg = {
-        let mut cfg = state.config.write().await;
-        if let Some(existing) = cfg.custom_models.iter_mut().find(|m| m.id == model.id) {
-            *existing = model.clone();
-        } else {
-            cfg.custom_models.push(model.clone());
-        }
-        cfg.clone()
-    };
-    updated_cfg.save()?;
+    state
+        .mutate_config(None, |cfg| {
+            if let Some(existing) = cfg.custom_models.iter_mut().find(|m| m.id == model.id) {
+                *existing = model.clone();
+            } else {
+                cfg.custom_models.push(model.clone());
+            }
+            Ok(())
+        })
+        .await?;
 
     state
         .push_log(
@@ -290,16 +290,16 @@ pub async fn remove_custom_model(
     state: State<'_, Arc<AppState>>,
     model_id: String,
 ) -> Result<Vec<ModelEntry>, String> {
-    let updated_cfg = {
-        let mut cfg = state.config.write().await;
-        let before = cfg.custom_models.len();
-        cfg.custom_models.retain(|m| m.id != model_id);
-        if cfg.custom_models.len() == before {
-            return Err(format!("Custom model `{model_id}` not found."));
-        }
-        cfg.clone()
-    };
-    updated_cfg.save()?;
+    state
+        .mutate_config(None, |cfg| {
+            let before = cfg.custom_models.len();
+            cfg.custom_models.retain(|m| m.id != model_id);
+            if cfg.custom_models.len() == before {
+                return Err(format!("Custom model `{model_id}` not found."));
+            }
+            Ok(())
+        })
+        .await?;
 
     state
         .push_log(
@@ -314,12 +314,12 @@ pub async fn remove_custom_model(
 
 #[tauri::command]
 pub async fn complete_tutorial(state: State<'_, Arc<AppState>>) -> Result<AppConfig, String> {
-    let updated_cfg = {
-        let mut cfg = state.config.write().await;
-        cfg.tutorial_completed = true;
-        cfg.clone()
-    };
-    updated_cfg.save()?;
+    let ((), updated_cfg) = state
+        .mutate_config(None, |cfg| {
+            cfg.tutorial_completed = true;
+            Ok(())
+        })
+        .await?;
     Ok(updated_cfg)
 }
 
@@ -328,15 +328,12 @@ pub(crate) async fn set_onboarding_dismissed_to_path(
     dismissed: bool,
     save_path: Option<&std::path::Path>,
 ) -> Result<AppConfig, String> {
-    let updated_cfg = {
-        let mut cfg = state.config.write().await;
-        cfg.onboarding_dismissed = dismissed;
-        cfg.clone()
-    };
-    match save_path {
-        Some(path) => updated_cfg.save_to_path(path)?,
-        None => updated_cfg.save()?,
-    }
+    let ((), updated_cfg) = state
+        .mutate_config(save_path, |cfg| {
+            cfg.onboarding_dismissed = dismissed;
+            Ok(())
+        })
+        .await?;
     Ok(updated_cfg)
 }
 
@@ -377,14 +374,16 @@ pub async fn sync_tutorial_sha(
     state: State<'_, Arc<AppState>>,
     sha: String,
 ) -> Result<AppConfig, String> {
-    let (changed, updated_cfg) = {
-        let mut cfg = state.config.write().await;
-        let changed = cfg.sync_tutorial_sha(&sha);
-        (changed, cfg.clone())
-    };
-    if changed {
-        updated_cfg.save()?;
+    // Only persist when the sha actually changed; otherwise just return the current config.
+    {
+        let cfg = state.config.read().await;
+        if cfg.tutorial_sha.as_deref() == Some(sha.as_str()) {
+            return Ok(cfg.clone());
+        }
     }
+    let (_, updated_cfg) = state
+        .mutate_config(None, |cfg| Ok(cfg.sync_tutorial_sha(&sha)))
+        .await?;
     Ok(updated_cfg)
 }
 
@@ -394,12 +393,12 @@ pub async fn complete_tour_section(
     section: String,
     sha: String,
 ) -> Result<AppConfig, String> {
-    let updated_cfg = {
-        let mut cfg = state.config.write().await;
-        cfg.complete_tour_section(&section, &sha);
-        cfg.clone()
-    };
-    updated_cfg.save()?;
+    let ((), updated_cfg) = state
+        .mutate_config(None, |cfg| {
+            cfg.complete_tour_section(&section, &sha);
+            Ok(())
+        })
+        .await?;
     Ok(updated_cfg)
 }
 
@@ -408,12 +407,12 @@ pub async fn reset_tutorials(
     state: State<'_, Arc<AppState>>,
     sha: String,
 ) -> Result<AppConfig, String> {
-    let updated_cfg = {
-        let mut cfg = state.config.write().await;
-        cfg.reset_tutorials(&sha);
-        cfg.clone()
-    };
-    updated_cfg.save()?;
+    let ((), updated_cfg) = state
+        .mutate_config(None, |cfg| {
+            cfg.reset_tutorials(&sha);
+            Ok(())
+        })
+        .await?;
     Ok(updated_cfg)
 }
 
@@ -684,13 +683,8 @@ mod tests {
         let mut enabled_cfg = disabled_cfg.clone();
         enabled_cfg.use_drive_cache = true;
         enabled_cfg.drive_cache_path = "/content/drive/MyDrive/re-enabled".to_string();
-        apply_drive_config_transition(
-            &state,
-            false,
-            &disabled_cfg.drive_cache_path,
-            &enabled_cfg,
-        )
-        .await;
+        apply_drive_config_transition(&state, false, &disabled_cfg.drive_cache_path, &enabled_cfg)
+            .await;
         let snap2 = state.get_drive_state().await;
         assert_eq!(snap2.drive_status, DriveStatus::Configured);
         assert_eq!(snap2.drive_cache_path, "/content/drive/MyDrive/re-enabled");
@@ -701,13 +695,8 @@ mod tests {
             .await;
         let mut recovered_cfg = enabled_cfg.clone();
         recovered_cfg.drive_cache_path = "/content/drive/MyDrive/recovered".to_string();
-        apply_drive_config_transition(
-            &state,
-            true,
-            &enabled_cfg.drive_cache_path,
-            &recovered_cfg,
-        )
-        .await;
+        apply_drive_config_transition(&state, true, &enabled_cfg.drive_cache_path, &recovered_cfg)
+            .await;
         let snap_recovered = state.get_drive_state().await;
         assert_eq!(snap_recovered.drive_status, DriveStatus::Configured);
         assert_eq!(snap_recovered.drive_error, None);
@@ -751,5 +740,40 @@ mod tests {
         assert!(!AppConfig::load_from_path(&tmp).onboarding_dismissed);
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_config_mutations_never_lose_updates_on_disk() {
+        let dir =
+            std::env::temp_dir().join(format!("colab-dashboard-cfg-race-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("config.json");
+        let state = AppState::new(AppConfig::default());
+        let mut tasks = Vec::new();
+        for i in 0..20 {
+            let state = Arc::clone(&state);
+            let path = path.clone();
+            tasks.push(tokio::spawn(async move {
+                state
+                    .mutate_config(Some(&path), |cfg| {
+                        let m: ModelEntry = serde_json::from_value(serde_json::json!({
+                            "id": format!("m{i}"), "service": "qwen_vl", "name": "n", "description_en": "x".repeat(2000),
+                            "hf_repo": format!("org/m{i}"), "recommended_gpu": "T4"
+                        }))
+                        .unwrap();
+                        cfg.custom_models.push(m);
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        let mem = state.config.read().await.custom_models.len();
+        let disk = AppConfig::load_from_path(&path).custom_models.len();
+        assert_eq!(mem, 20);
+        assert_eq!(disk, 20, "disk lost updates that memory has");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

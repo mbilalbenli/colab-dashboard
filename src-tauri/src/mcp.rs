@@ -314,8 +314,10 @@ pub async fn handle_jsonrpc(
                     .unwrap_or_else(|_| "{}".to_string()),
                 "colab://models" => serde_json::to_string_pretty(&state.get_catalog().await)
                     .unwrap_or_else(|_| "[]".to_string()),
-                "colab://runs" => serde_json::to_string_pretty(&state.get_mcp_activity(Some(50)).await)
-                    .unwrap_or_else(|_| "[]".to_string()),
+                "colab://runs" => {
+                    serde_json::to_string_pretty(&state.get_mcp_activity(Some(50)).await)
+                        .unwrap_or_else(|_| "[]".to_string())
+                }
                 _ => {
                     return Some(JsonRpcResponse::err(
                         id,
@@ -355,7 +357,14 @@ pub async fn handle_jsonrpc(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
 
-            let resp = execute_audited_tool(state, tool_name, args, client_name, cfg.mcp_require_approval).await;
+            let resp = execute_audited_tool(
+                state,
+                tool_name,
+                args,
+                client_name,
+                cfg.mcp_require_approval,
+            )
+            .await;
             Some(JsonRpcResponse::ok(id, resp))
         }
         other => Some(JsonRpcResponse::err(
@@ -479,7 +488,8 @@ async fn execute_audited_tool(
             record.result_preview = Some(preview_json(&result_val, 600));
             record.replay_recipe = recipe;
             state.upsert_mcp_record(record).await;
-            let text = serde_json::to_string_pretty(&result_val).unwrap_or_else(|_| "{}".to_string());
+            let text =
+                serde_json::to_string_pretty(&result_val).unwrap_or_else(|_| "{}".to_string());
             json!({
                 "content": [{ "type": "text", "text": text }]
             })
@@ -558,7 +568,11 @@ async fn dispatch_tool(
 ) -> Result<(Value, Option<Value>), String> {
     match tool_name {
         "colab_status" => {
-            if args.get("refresh_usage").and_then(Value::as_bool).unwrap_or(false) {
+            if args
+                .get("refresh_usage")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 let _ = colab::get_usage(state).await;
             }
             let snap = state.dashboard_snapshot().await;
@@ -661,16 +675,16 @@ async fn dispatch_tool(
                 is_default: false,
             };
 
-            let updated_cfg = {
-                let mut cfg = state.config.write().await;
-                if let Some(ex) = cfg.custom_models.iter_mut().find(|m| m.id == entry.id) {
-                    *ex = entry.clone();
-                } else {
-                    cfg.custom_models.push(entry.clone());
-                }
-                cfg.clone()
-            };
-            updated_cfg.save()?;
+            state
+                .mutate_config(None, |cfg| {
+                    if let Some(ex) = cfg.custom_models.iter_mut().find(|m| m.id == entry.id) {
+                        *ex = entry.clone();
+                    } else {
+                        cfg.custom_models.push(entry.clone());
+                    }
+                    Ok(())
+                })
+                .await?;
             Ok((json!({ "added": entry }), None))
         }
         "colab_start_service" => {
@@ -725,7 +739,8 @@ async fn dispatch_tool(
                 .get("gpu")
                 .and_then(Value::as_str)
                 .and_then(GpuType::from_str_loose);
-            let port = ensure_service_for_mcp(state, ServiceId::QwenVl, model_id.clone(), gpu).await?;
+            let port =
+                ensure_service_for_mcp(state, ServiceId::QwenVl, model_id.clone(), gpu).await?;
             let _inflight = state.begin_request(ServiceId::QwenVl);
 
             let mut messages: Vec<Value> = Vec::new();
@@ -752,7 +767,9 @@ async fn dispatch_tool(
                                     } else {
                                         format!("data:image/png;base64,{b64}")
                                     };
-                                    parts.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+                                    parts.push(
+                                        json!({ "type": "image_url", "image_url": { "url": url } }),
+                                    );
                                 }
                             }
                             last["content"] = Value::Array(parts);
@@ -840,7 +857,8 @@ async fn dispatch_tool(
                 .get("gpu")
                 .and_then(Value::as_str)
                 .and_then(GpuType::from_str_loose);
-            let port = ensure_service_for_mcp(state, ServiceId::Flux, model_id.clone(), gpu).await?;
+            let port =
+                ensure_service_for_mcp(state, ServiceId::Flux, model_id.clone(), gpu).await?;
             let _inflight = state.begin_request(ServiceId::Flux);
 
             let mut payload = json!({
@@ -939,7 +957,8 @@ async fn dispatch_tool(
                 .get("gpu")
                 .and_then(Value::as_str)
                 .and_then(GpuType::from_str_loose);
-            let port = ensure_service_for_mcp(state, ServiceId::TtsTr, model_id.clone(), gpu).await?;
+            let port =
+                ensure_service_for_mcp(state, ServiceId::TtsTr, model_id.clone(), gpu).await?;
             let _inflight = state.begin_request(ServiceId::TtsTr);
 
             let response_format = args
@@ -947,9 +966,11 @@ async fn dispatch_tool(
                 .and_then(Value::as_str)
                 .unwrap_or("wav");
 
-            let ref_b64 = if let Some(b64) = args.get("reference_audio_b64").and_then(Value::as_str) {
+            let ref_b64 = if let Some(b64) = args.get("reference_audio_b64").and_then(Value::as_str)
+            {
                 Some(b64.to_string())
-            } else if let Some(ref_path) = args.get("reference_audio_path").and_then(Value::as_str) {
+            } else if let Some(ref_path) = args.get("reference_audio_path").and_then(Value::as_str)
+            {
                 let bytes = std::fs::read(ref_path)
                     .map_err(|e| format!("Failed to read reference audio `{ref_path}`: {e}"))?;
                 Some(base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -1100,7 +1121,11 @@ pub async fn run_stdio_bridge(
             Ok(v) => v,
             Err(e) => {
                 let err_resp = JsonRpcResponse::err(None, -32700, format!("Parse error: {e}"));
-                let _ = writeln!(stdout, "{}", serde_json::to_string(&err_resp).unwrap_or_default());
+                let _ = writeln!(
+                    stdout,
+                    "{}",
+                    serde_json::to_string(&err_resp).unwrap_or_default()
+                );
                 let _ = stdout.flush();
                 continue;
             }
@@ -1124,7 +1149,8 @@ pub async fn run_stdio_bridge(
 
         match req_builder.send().await {
             Ok(resp) => {
-                if is_notification || resp.status().as_u16() == 202 || resp.status().as_u16() == 204 {
+                if is_notification || resp.status().as_u16() == 202 || resp.status().as_u16() == 204
+                {
                     continue;
                 }
                 let text = resp.text().await.unwrap_or_default();
@@ -1173,10 +1199,7 @@ mod tests {
         let init_resp = handle_jsonrpc(Arc::clone(&state), init_req, "test".to_string())
             .await
             .expect("initialize returns response");
-        assert_eq!(
-            init_resp.result.unwrap()["protocolVersion"],
-            "2025-03-26"
-        );
+        assert_eq!(init_resp.result.unwrap()["protocolVersion"], "2025-03-26");
 
         let list_req = JsonRpcRequest {
             jsonrpc: Some("2.0".to_string()),
