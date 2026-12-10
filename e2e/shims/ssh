@@ -40,9 +40,16 @@ def _close_all_active_sockets() -> None:
             pass
 
 
+_SIGNALLED = False
+
+
 def _handle_sig(signum: int, frame: Any) -> None:  # noqa: ARG001
-    _STOP_EVENT.set()
-    _close_all_active_sockets()
+    # Only set a flag: like a real ssh, the tunnel must cope with repeated SIGTERMs (the kernel
+    # re-sends the parent-death signal as each thread of a dying multi-threaded parent exits),
+    # and a nested handler that took _STOP_EVENT's or _ACTIVE_SOCKETS_LOCK's lock again would
+    # deadlock. The accept loop polls the flag and does the cleanup outside signal context.
+    global _SIGNALLED
+    _SIGNALLED = True
 
 
 signal.signal(signal.SIGTERM, _handle_sig)
@@ -270,7 +277,7 @@ def main() -> int:
     start_mono = time.monotonic()
     exit_code = 0
     try:
-        while not _STOP_EVENT.is_set():
+        while not _STOP_EVENT.is_set() and not _SIGNALLED:
             if drop_after_ms > 0:
                 elapsed_ms = (time.monotonic() - start_mono) * 1000.0
                 remaining_ms = drop_after_ms - elapsed_ms
