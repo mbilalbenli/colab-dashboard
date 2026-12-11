@@ -485,6 +485,11 @@ pub struct DriveConnectionState {
     pub drive_cache_used_gb: Option<f64>,
     #[serde(default)]
     pub drive_persistent_configured: bool,
+    /// The saved Drive login was made with another OAuth client than the one configured now
+    /// (`drive_client_id`): it keeps working until that client stops, but the configured client
+    /// is only used after the login is removed and made again.
+    #[serde(default)]
+    pub drive_client_reauth_needed: bool,
 }
 
 impl DriveConnectionState {
@@ -503,6 +508,7 @@ impl DriveConnectionState {
             drive_total_gb: None,
             drive_cache_used_gb: None,
             drive_persistent_configured: false,
+            drive_client_reauth_needed: false,
         }
     }
 }
@@ -548,6 +554,8 @@ pub struct DashboardState {
     pub drive_cache_used_gb: Option<f64>,
     #[serde(default)]
     pub drive_persistent_configured: bool,
+    #[serde(default)]
+    pub drive_client_reauth_needed: bool,
     #[serde(default)]
     pub accounts: Vec<ColabAccountSummary>,
     #[serde(default)]
@@ -1187,12 +1195,34 @@ impl AppState {
         base_dir.join("drive-rclone.conf")
     }
 
+    /// `(a saved Drive login exists, it was made with another OAuth client than configured)`.
+    async fn persistent_drive_login(&self) -> (bool, bool) {
+        let path = self.active_rclone_config_path().await;
+        if !path.is_file() {
+            return (false, false);
+        }
+        let saved = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|conf| crate::colab::rclone_conf_client_id(&conf));
+        let configured = self
+            .config
+            .read()
+            .await
+            .drive_client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        (true, saved != configured)
+    }
+
     pub async fn get_drive_state(&self) -> DriveConnectionState {
         let email = self.active_account_email().await;
-        let persistent = self.active_rclone_config_path().await.is_file();
+        let (persistent, reauth) = self.persistent_drive_login().await;
         let mut snap = self.drive.read().await.clone();
         snap.drive_account_email = email;
         snap.drive_persistent_configured = persistent;
+        snap.drive_client_reauth_needed = reauth;
         snap
     }
 
@@ -1217,7 +1247,7 @@ impl AppState {
         cache_path: Option<String>,
     ) -> DriveConnectionState {
         let email = self.active_account_email().await;
-        let persistent = self.active_rclone_config_path().await.is_file();
+        let (persistent, reauth) = self.persistent_drive_login().await;
         let snapshot = {
             let mut drive = self.drive.write().await;
             drive.drive_status = status;
@@ -1225,6 +1255,7 @@ impl AppState {
             drive.drive_error = error;
             drive.drive_account_email = email;
             drive.drive_persistent_configured = persistent;
+            drive.drive_client_reauth_needed = reauth;
             if let Some(path) = cache_path {
                 drive.drive_cache_path = path;
             }
@@ -2219,6 +2250,7 @@ impl AppState {
             drive_total_gb: drive.drive_total_gb,
             drive_cache_used_gb: drive.drive_cache_used_gb,
             drive_persistent_configured: drive.drive_persistent_configured,
+            drive_client_reauth_needed: drive.drive_client_reauth_needed,
             accounts,
             active_account_id,
         }

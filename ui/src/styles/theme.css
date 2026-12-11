@@ -2692,6 +2692,40 @@ body,
   line-height: 1.45;
 }
 
+.drive-inline-hint.warn {
+  color: #fbbf24;
+}
+
+.drive-inline-hint.ok {
+  color: #34d399;
+}
+
+.drive-client {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md, 8px);
+  padding: 8px 12px;
+}
+
+.drive-client > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.drive-client > summary:hover,
+.drive-client[open] > summary {
+  color: var(--text-primary);
+}
+
+.drive-client[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 12px;
+}
+
 .onboarding-card {
   margin-bottom: 16px;
   padding: 16px;

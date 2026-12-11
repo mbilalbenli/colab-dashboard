@@ -368,6 +368,13 @@ pub struct AppConfig {
     pub use_drive_cache: bool,
     #[serde(default = "default_drive_cache_path")]
     pub drive_cache_path: String,
+    /// Optional user-owned Google OAuth client for the permanent Drive login (rclone). `None`
+    /// keeps rclone's shared client. Used only when a new Drive login is made.
+    #[serde(default)]
+    pub drive_client_id: Option<String>,
+    /// Secret of `drive_client_id`. Never logged; redacted in diagnostics exports.
+    #[serde(default)]
+    pub drive_client_secret: Option<String>,
     #[serde(default)]
     pub daily_cu_limit: Option<f64>,
     #[serde(default)]
@@ -418,6 +425,8 @@ impl Default for AppConfig {
             hf_token: None,
             use_drive_cache: false,
             drive_cache_path: default_drive_cache_path(),
+            drive_client_id: None,
+            drive_client_secret: None,
             daily_cu_limit: None,
             session_cu_limit: None,
             language: default_language(),
@@ -548,6 +557,13 @@ impl AppConfig {
         }
         if self.drive_cache_path.trim().is_empty() {
             self.drive_cache_path = default_drive_cache_path();
+        }
+        for field in [&mut self.drive_client_id, &mut self.drive_client_secret] {
+            *field = field
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
         }
         // The guardrail only enforces limits > 0; a persisted 0/negative/NaN limit means
         // "unlimited", exactly as the UI saves it (None).

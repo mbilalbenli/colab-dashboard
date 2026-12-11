@@ -604,46 +604,183 @@ pub(crate) async fn mount_and_verify_drive(
     .await
 }
 
-/// One-time local `rclone` Google Drive OAuth setup (loopback, zero future prompts on new VMs).
-pub async fn setup_persistent_drive_rclone(
-    state: &Arc<AppState>,
-) -> Result<DriveConnectionState, String> {
-    let conf_path = state.active_rclone_config_path().await;
+/// A user-owned Google OAuth client for the permanent Drive login (`drive_client_id` /
+/// `drive_client_secret` in the config). Without one rclone's shared client is used.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct DriveOauthClient {
+    pub id: String,
+    pub secret: Option<String>,
+}
+
+// Hand-written so a `{:?}` in a log line or a panic message can never print the secret.
+impl std::fmt::Debug for DriveOauthClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DriveOauthClient")
+            .field("id", &self.id)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl DriveOauthClient {
+    /// The client configured by the user, if any (a secret without an id is ignored).
+    pub(crate) fn from_config(cfg: &crate::config::AppConfig) -> Option<Self> {
+        let clean = |v: &Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        Some(Self {
+            id: clean(&cfg.drive_client_id)?,
+            secret: clean(&cfg.drive_client_secret),
+        })
+    }
+}
+
+/// Name of the rclone remote the app creates and mounts.
+const RCLONE_REMOTE: &str = "gdrive";
+
+/// Lines of the `[gdrive]` section of an rclone config, as `(key, value)`.
+fn rclone_remote_entries(conf: &str) -> Vec<(String, String)> {
+    let header = format!("[{RCLONE_REMOTE}]");
+    let mut inside = false;
+    let mut out = Vec::new();
+    for line in conf.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            inside = t == header;
+            continue;
+        }
+        if inside {
+            if let Some((k, v)) = t.split_once('=') {
+                out.push((k.trim().to_string(), v.trim().to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// Whether the config holds a Drive token (a config without one cannot mount anything).
+pub(crate) fn rclone_conf_has_token(conf: &str) -> bool {
+    rclone_remote_entries(conf)
+        .iter()
+        .any(|(k, v)| k == "token" && !v.is_empty())
+}
+
+/// The OAuth client id the saved Drive login was made with (`None` = rclone's shared client).
+pub(crate) fn rclone_conf_client_id(conf: &str) -> Option<String> {
+    rclone_remote_entries(conf)
+        .into_iter()
+        .find(|(k, v)| k == "client_id" && !v.is_empty())
+        .map(|(_, v)| v)
+}
+
+/// Writes the user's OAuth client into the `[gdrive]` section. rclone refreshes the Drive token
+/// with the client stored next to it, also on the VM the config is uploaded to, so a token that
+/// was issued to the user's client is useless without these two lines.
+pub(crate) fn rclone_conf_with_client(conf: &str, client: &DriveOauthClient) -> String {
+    let header = format!("[{RCLONE_REMOTE}]");
+    let mut out = String::with_capacity(conf.len() + 128);
+    let mut inside = false;
+    for line in conf.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            inside = t == header;
+            out.push_str(line);
+            out.push('\n');
+            if inside {
+                out.push_str(&format!("client_id = {}\n", client.id));
+                if let Some(secret) = &client.secret {
+                    out.push_str(&format!("client_secret = {secret}\n"));
+                }
+            }
+            continue;
+        }
+        if inside {
+            let key = t.split_once('=').map(|(k, _)| k.trim()).unwrap_or("");
+            if key == "client_id" || key == "client_secret" {
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Removes the client secret (and id) from text that came out of rclone before it is shown.
+fn scrub_client(text: &str, client: Option<&DriveOauthClient>) -> String {
+    let Some(secret) = client.and_then(|c| c.secret.as_deref()) else {
+        return text.to_string();
+    };
+    if secret.len() < 4 {
+        return text.to_string();
+    }
+    text.replace(secret, "<REDACTED_CLIENT_SECRET>")
+}
+
+/// Runs `rclone config create` for the Drive remote and installs the result at `conf_path`.
+///
+/// - The user's OAuth client goes to rclone through its environment (`RCLONE_DRIVE_CLIENT_ID`,
+///   `RCLONE_DRIVE_CLIENT_SECRET`), never through the command line, where any local user could
+///   read the secret from the process list. rclone uses an environment client for the browser
+///   login but does not store it, so it is written into the config afterwards.
+/// - rclone works on a temporary file. `conf_path` is replaced only by a config that holds a
+///   token: a login that was abandoned, timed out or failed leaves a previous working login in
+///   place and never leaves a token-less config that would count as "connected".
+pub(crate) async fn run_rclone_drive_setup(
+    program: &std::ffi::OsStr,
+    conf_path: &std::path::Path,
+    client: Option<&DriveOauthClient>,
+    wait: Duration,
+) -> Result<(), String> {
     if let Some(parent) = conf_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create rclone config dir: {e}"))?;
     }
+    let file_name = conf_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "rclone.conf".to_string());
+    let tmp_path = conf_path.with_file_name(format!(".{file_name}.setup-{}", uuid::Uuid::new_v4()));
+    struct RemoveOnDrop(std::path::PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = RemoveOnDrop(tmp_path.clone());
 
-    state
-        .push_log(
-            None,
-            LogLevel::Info,
-            "Starting one-time persistent Google Drive authorization via rclone (browser will open once)...",
-        )
-        .await;
+    let mut cmd = Command::new(program);
+    cmd.args(["config", "create", RCLONE_REMOTE, "drive", "scope=drive", "--config"])
+        .arg(&tmp_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // An abandoned login (timeout) must not keep rclone's local callback port occupied.
+        .kill_on_drop(true);
+    if let Some(c) = client {
+        cmd.env("RCLONE_DRIVE_CLIENT_ID", &c.id);
+        match &c.secret {
+            Some(secret) => cmd.env("RCLONE_DRIVE_CLIENT_SECRET", secret),
+            None => cmd.env_remove("RCLONE_DRIVE_CLIENT_SECRET"),
+        };
+    }
 
-    let mut cmd = Command::new("rclone");
-    cmd.args([
-        "config",
-        "create",
-        "gdrive",
-        "drive",
-        "scope=drive",
-        "--config",
-        &conf_path.to_string_lossy(),
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-
-    let output = tokio::time::timeout(Duration::from_secs(180), cmd.output())
+    let output = tokio::time::timeout(wait, cmd.output())
         .await
-        .map_err(|_| "Timed out waiting for rclone browser authorization (180s).".to_string())?
+        .map_err(|_| {
+            format!(
+                "Timed out waiting for rclone browser authorization ({}s).",
+                wait.as_secs()
+            )
+        })?
         .map_err(|e| {
             format!("`rclone` is not installed or could not be started ({e}). Install rclone and retry.")
         })?;
 
-    if !output.status.success() || !conf_path.is_file() {
+    if !output.status.success() || !tmp_path.is_file() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let detail = if !stderr.trim().is_empty() {
@@ -651,14 +788,61 @@ pub async fn setup_persistent_drive_rclone(
         } else {
             stdout.trim().to_string()
         };
-        return Err(format!("rclone Google Drive setup failed: {detail}"));
+        return Err(format!(
+            "rclone Google Drive setup failed: {}",
+            scrub_client(&detail, client)
+        ));
     }
 
+    let mut conf = std::fs::read_to_string(&tmp_path)
+        .map_err(|e| format!("Failed to read the rclone config: {e}"))?;
+    if !rclone_conf_has_token(&conf) {
+        return Err(
+            "rclone Google Drive setup failed: the browser authorization did not finish, so no Drive token was saved."
+                .to_string(),
+        );
+    }
+    if let Some(c) = client {
+        conf = rclone_conf_with_client(&conf, c);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&conf_path, std::fs::Permissions::from_mode(0o600));
+        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Failed to protect the rclone config: {e}"))?;
     }
+    std::fs::write(&tmp_path, conf).map_err(|e| format!("Failed to write the rclone config: {e}"))?;
+    std::fs::rename(&tmp_path, conf_path)
+        .map_err(|e| format!("Failed to save the rclone config: {e}"))?;
+    Ok(())
+}
+
+/// One-time local `rclone` Google Drive OAuth setup (loopback, zero future prompts on new VMs).
+pub async fn setup_persistent_drive_rclone(
+    state: &Arc<AppState>,
+) -> Result<DriveConnectionState, String> {
+    let conf_path = state.active_rclone_config_path().await;
+    let client = DriveOauthClient::from_config(&*state.config.read().await);
+
+    state
+        .push_log(
+            None,
+            LogLevel::Info,
+            if client.is_some() {
+                "Starting one-time persistent Google Drive authorization via rclone with your own Google OAuth client (browser will open once)..."
+            } else {
+                "Starting one-time persistent Google Drive authorization via rclone (browser will open once)..."
+            },
+        )
+        .await;
+
+    run_rclone_drive_setup(
+        std::ffi::OsStr::new("rclone"),
+        &conf_path,
+        client.as_ref(),
+        Duration::from_secs(180),
+    )
+    .await?;
 
     state
         .push_log(
@@ -1280,3 +1464,7 @@ pub async fn confirm_drive_auth(state: &Arc<AppState>) -> Result<DriveConnection
     }
 }
 
+
+#[cfg(all(test, unix))]
+#[path = "drive_client_tests.rs"]
+mod drive_client_tests;

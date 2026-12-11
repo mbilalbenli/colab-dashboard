@@ -327,8 +327,16 @@ pub async fn handle_jsonrpc(
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let content = match uri {
-                "colab://status" => serde_json::to_string_pretty(&state.dashboard_snapshot().await)
-                    .unwrap_or_else(|_| "{}".to_string()),
+                "colab://status" => {
+                    let mut snap = state.dashboard_snapshot().await;
+                    // An AI client has no use for the Google OAuth client secret of the Drive
+                    // login; it only needs to know that one is set.
+                    if snap.config.drive_client_secret.is_some() {
+                        snap.config.drive_client_secret =
+                            Some("<REDACTED_CLIENT_SECRET>".to_string());
+                    }
+                    serde_json::to_string_pretty(&snap).unwrap_or_else(|_| "{}".to_string())
+                }
                 "colab://models" => serde_json::to_string_pretty(&state.get_catalog().await)
                     .unwrap_or_else(|_| "[]".to_string()),
                 "colab://runs" => {
@@ -1290,6 +1298,51 @@ mod tests {
             bridge_key_for_endpoint("http://example.com/mcp", Some("o"), cfg()),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn status_resource_does_not_hand_the_drive_client_secret_to_ai_clients() {
+        let secret = "fixture-drive-client-secret-0002";
+        let state = AppState::new(AppConfig {
+            drive_client_id: Some("fixture-client-id.apps.example".to_string()),
+            drive_client_secret: Some(secret.to_string()),
+            ..Default::default()
+        });
+        let req = JsonRpcRequest {
+            jsonrpc: Some("2.0".to_string()),
+            id: Some(json!(1)),
+            method: "resources/read".to_string(),
+            params: Some(json!({ "uri": "colab://status" })),
+        };
+        let resp = handle_jsonrpc(Arc::clone(&state), req, "test".to_string())
+            .await
+            .expect("resources/read answers");
+        let text = resp.result.unwrap()["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(!text.contains(secret), "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["config"]["drive_client_secret"], "<REDACTED_CLIENT_SECRET>");
+        assert_eq!(v["config"]["drive_client_id"], "fixture-client-id.apps.example");
+        assert_eq!(v["drive_client_reauth_needed"], false);
+        // The app's own copy is untouched.
+        assert_eq!(
+            state.config.read().await.drive_client_secret.as_deref(),
+            Some(secret)
+        );
+        // Nothing set: the field stays null (no fake placeholder).
+        let plain = AppState::new(AppConfig::default());
+        let req = JsonRpcRequest {
+            jsonrpc: Some("2.0".to_string()),
+            id: Some(json!(2)),
+            method: "resources/read".to_string(),
+            params: Some(json!({ "uri": "colab://status" })),
+        };
+        let resp = handle_jsonrpc(plain, req, "test".to_string()).await.unwrap();
+        let text = resp.result.unwrap()["contents"][0]["text"].as_str().unwrap().to_string();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert!(v["config"]["drive_client_secret"].is_null());
     }
 
     #[tokio::test]

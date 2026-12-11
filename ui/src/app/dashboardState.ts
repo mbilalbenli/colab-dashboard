@@ -128,6 +128,8 @@ export function applyDriveState(
     drive_cache_used_gb: drive.drive_cache_used_gb ?? prev.drive_cache_used_gb ?? null,
     drive_persistent_configured:
       drive.drive_persistent_configured ?? prev.drive_persistent_configured ?? false,
+    drive_client_reauth_needed:
+      drive.drive_client_reauth_needed ?? prev.drive_client_reauth_needed ?? false,
   };
 }
 
@@ -143,5 +145,6 @@ export function driveConnectionOf(state: DashboardState): DriveConnectionState {
     drive_total_gb: state.drive_total_gb ?? null,
     drive_cache_used_gb: state.drive_cache_used_gb ?? null,
     drive_persistent_configured: state.drive_persistent_configured ?? false,
+    drive_client_reauth_needed: state.drive_client_reauth_needed ?? false,
   };
 }

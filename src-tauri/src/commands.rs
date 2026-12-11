@@ -1030,6 +1030,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The Settings page saves the own Google OAuth client of the Drive login as a patch: the
+    /// fields must be accepted, trimmed, stored 0600 and cleared again by `null`.
+    #[tokio::test]
+    async fn update_config_accepts_and_clears_the_drive_oauth_client() {
+        let (dir, path) = temp_config_path("cfg-patch-drive-client");
+        let state = AppState::new(AppConfig::default());
+        let saved = update_config_to_path(
+            &state,
+            &patch(serde_json::json!({
+                "drive_client_id": " fixture-client-id.apps.example ",
+                "drive_client_secret": "fixture-client-secret-value\n",
+            })),
+            Some(&path),
+        )
+        .await
+        .expect("drive client patch must be accepted");
+        assert_eq!(saved.drive_client_id.as_deref(), Some("fixture-client-id.apps.example"));
+        assert_eq!(saved.drive_client_secret.as_deref(), Some("fixture-client-secret-value"));
+        let on_disk = AppConfig::load_from_path(&path);
+        assert_eq!(on_disk.drive_client_secret.as_deref(), Some("fixture-client-secret-value"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "the config holds a secret");
+        }
+        let saved = update_config_to_path(
+            &state,
+            &patch(serde_json::json!({ "drive_client_id": null, "drive_client_secret": "  " })),
+            Some(&path),
+        )
+        .await
+        .unwrap();
+        assert_eq!((saved.drive_client_id, saved.drive_client_secret), (None, None));
+        let on_disk = AppConfig::load_from_path(&path);
+        assert_eq!((on_disk.drive_client_id, on_disk.drive_client_secret), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn update_config_merges_services_per_field_and_clears_nulls() {
         let (dir, path) = temp_config_path("cfg-patch-fields");

@@ -594,6 +594,8 @@ export const mockState: {
     hf_token: null,
     use_drive_cache: false,
     drive_cache_path: '/content/drive/MyDrive/colab-dashboard-cache',
+    drive_client_id: null,
+    drive_client_secret: null,
     daily_cu_limit: 50,
     session_cu_limit: 20,
     language: 'tr',

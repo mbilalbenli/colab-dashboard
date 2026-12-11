@@ -129,6 +129,20 @@ Rollout flags are plain booleans in `config.json` (`auto_wake`, `fast_gpu_fallba
 safe/old behaviour via `#[serde(default = ...)]`, so an old config enables nothing unexpectedly and
 turning the flag off in `config.json` is the rollback.
 
+### Own Google OAuth client for the Drive login
+
+`drive_client_id` and `drive_client_secret` (both optional, default `null`) select the Google
+OAuth client of the permanent Drive login (`rclone config create`). `null` keeps rclone's shared
+client, which is the behaviour of every earlier build; an old config needs no migration. The
+values are used only when a new login is made: rclone gets them through `RCLONE_DRIVE_CLIENT_ID`
+/ `RCLONE_DRIVE_CLIENT_SECRET` (never argv) and the app writes them into the `[gdrive]` section
+of the saved login, where rclone needs them to refresh the token. The login is written to a
+temporary file and replaces the saved one only when it holds a token, so a failed or abandoned
+login keeps the previous one. `drive_client_reauth_needed` in the dashboard and Drive state is
+true while the saved login belongs to another client than the configured one. The secret is
+redacted in diagnostics exports, in rclone error text and in the MCP `colab://status` resource.
+Setup steps for users are in [docs/blender.md](blender.md#using-your-own-google-oauth-client).
+
 ## Two versions at once
 
 The desktop app is single-instance per user: the Unix socket name is derived from the config dir

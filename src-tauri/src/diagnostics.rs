@@ -66,6 +66,18 @@ pub fn redact_sensitive_with_emails(
             count += matches;
         }
     }
+    if let Some(secret) = config
+        .drive_client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.len() >= 4)
+    {
+        let matches = out.matches(secret).count();
+        if matches > 0 {
+            out = out.replace(secret, "<REDACTED_CLIENT_SECRET>");
+            count += matches;
+        }
+    }
     for email in known_emails {
         let trimmed = email.trim();
         if trimmed.len() >= 5 && trimmed.contains('@') {
@@ -202,6 +214,7 @@ const JSON_SECRET_KEYS: &[(&str, &str, usize)] = &[
     ("access_token", "<REDACTED_ACCESS_TOKEN>", 1),
     ("id_token", "<REDACTED_ID_TOKEN>", 1),
     ("client_secret", "<REDACTED_CLIENT_SECRET>", 1),
+    ("drive_client_secret", "<REDACTED_CLIENT_SECRET>", 1),
     ("code_verifier", "<REDACTED>", 1),
     ("runtime_proxy_token", "<REDACTED>", 1),
     ("x-goog-colab-token", "<REDACTED>", 1),
@@ -758,6 +771,12 @@ pub async fn build_diagnostic_export(
                 }
                 safe_cfg.hf_token = Some("<REDACTED_HF_TOKEN>".to_string());
             }
+            if let Some(ref secret) = safe_cfg.drive_client_secret {
+                if !secret.is_empty() && !secret.starts_with("<REDACTED") {
+                    total_redactions += 1;
+                }
+                safe_cfg.drive_client_secret = Some("<REDACTED_CLIENT_SECRET>".to_string());
+            }
             if let Some(ref key) = safe_cfg.api_key {
                 if !key.is_empty() && !key.starts_with("<REDACTED") {
                     total_redactions += 1;
@@ -1212,6 +1231,45 @@ Windows path: C:\\Users\\charlie\\AppData\\Local\\colab
             redacted,
             r#"url=\"https://cb.test/?code=<REDACTED>\" auth=\"Bearer <REDACTED>\""#
         );
+    }
+
+    /// The Drive OAuth client secret (`drive_client_secret`) never leaves through an export:
+    /// not as a config value, and not when rclone or a log line happens to echo it.
+    #[tokio::test]
+    async fn drive_client_secret_is_redacted_in_every_export_format() {
+        use crate::state::LogLevel;
+        let secret = "fixture-drive-client-secret-0001";
+        let state = AppState::new(AppConfig {
+            drive_client_id: Some("fixture-client-id.apps.example".to_string()),
+            drive_client_secret: Some(secret.to_string()),
+            ..Default::default()
+        });
+        state
+            .push_log(
+                None,
+                LogLevel::Error,
+                format!("rclone Google Drive setup failed: invalid_client ({secret})"),
+            )
+            .await;
+        for format in [
+            DiagnosticFormat::Json,
+            DiagnosticFormat::Markdown,
+            DiagnosticFormat::Log,
+        ] {
+            let export = build_diagnostic_export(&state, format, None).await;
+            assert!(
+                !export.content.contains(secret),
+                "{format:?} export leaks the Drive client secret"
+            );
+            assert!(export.redacted_count >= 1, "{format:?}");
+        }
+        let json = build_diagnostic_export(&state, DiagnosticFormat::Json, None).await;
+        let parsed: serde_json::Value = serde_json::from_str(&json.content).unwrap();
+        assert!(json.content.contains("<REDACTED_CLIENT_SECRET>"));
+        // The id is not a secret and helps support; it stays.
+        assert!(json.content.contains("fixture-client-id.apps.example"), "{parsed}");
+        let (text, n) = redact_sensitive(&format!("x {secret} y"), &*state.config.read().await);
+        assert_eq!((text.as_str(), n), ("x <REDACTED_CLIENT_SECRET> y", 1));
     }
 
     #[tokio::test]

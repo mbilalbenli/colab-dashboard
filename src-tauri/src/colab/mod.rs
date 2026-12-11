@@ -19,6 +19,7 @@ pub use drive::{
     clear_persistent_drive_rclone, confirm_drive_auth, connect_drive, setup_persistent_drive_rclone,
     verify_drive_mounted,
 };
+pub(crate) use drive::rclone_conf_client_id;
 pub use progress::{parse_progress_line, LiveSessionInfo, ParsedProgress};
 pub(crate) use progress::{
     evaluate_worker_health, extract_vm_resources_from_health, WorkerHealthEval,

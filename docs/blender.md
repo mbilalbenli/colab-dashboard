@@ -137,6 +137,34 @@ return exit 7.
 - Batch renders write `frame_####.png` into the output folder and resume on rerun. Frame lists use the `1-60,70` style (not `1..60`); at most 10000 frames per job, with a warning above 5000.
 - Embedded `.blend` scripts do not run unless `--trust-blend-scripts` is given.
 
+### Using your own Google OAuth client
+
+By default the saved Drive login is made with rclone's shared Google OAuth client. rclone is
+retiring that client during 2026, and it shares one request quota among all rclone users. To be
+independent of it, give the app your own client:
+
+1. In [Google Cloud Console](https://console.cloud.google.com/) create (or pick) a project and
+   enable the **Google Drive API**.
+2. Configure the OAuth consent screen (user type "External" for a personal account). Publish
+   the app ("In production"): while it is in "Testing", Google expires the login after 7 days,
+   and only listed test users can sign in. You do not need Google's verification for your own
+   use; the sign-in page shows an "unverified app" warning that you can continue past.
+3. Create credentials > OAuth client ID > application type **Desktop app**.
+4. In the app: Settings > Hugging Face and Drive Cache > "Your own Google OAuth client", enter
+   the client ID and client secret, and **Save**.
+5. If a Drive login is already saved, click "Remove permanent authorization", then "Connect
+   Drive". The card tells you when the saved login belongs to another client than the one
+   configured. A saved login keeps working with the client it was made with for as long as that
+   client exists.
+
+Leaving both fields empty keeps the default (shared client). The same values can be set as
+`drive_client_id` and `drive_client_secret` in the config file.
+
+The secret is stored in the app's `config.json` and in the saved rclone login (both readable
+only by your user), and, like the Drive token itself, it is copied to the Colab VM that mounts
+your Drive. It is passed to rclone through the environment, not the command line, and it is
+redacted from logs, diagnostics exports and the MCP `colab://status` resource.
+
 ## Stopping safely and rescue copies
 
 Before a stop (user, idle timeout, guardrail, kill-all) the app flushes Drive and, if the scene
@@ -169,6 +197,7 @@ the rescue notification says so instead of announcing a stop.
 | Exit 6 right after `start` | Boot is still running (first boot downloads Blender); wait and check `status`. |
 | "Blender GPU mismatch" (exit 6) | A session with another GPU is still running and was left untouched. Keep it (`start` without `--gpu`), or switch: `stop` (takes a rescue copy of unsaved work), `start --gpu X`, `restore latest`. The CLI prints these steps. |
 | "Google Drive is not mounted" (exit 7) | In the app: Settings > Hugging Face and Drive Cache > Connect Drive (saved rclone login). Then `stop` and `start`. |
+| Connect Drive fails with `invalid_client`, `deleted_client` or "access blocked" | The OAuth client is wrong or no longer exists. Set up [your own Google OAuth client](#using-your-own-google-oauth-client), then remove the permanent authorization and connect again. |
 | Exit 8 | VM was lost or replaced: `start`, then `restore latest`. |
 
 See also: [backend-config.md](backend-config.md) for configuration and error codes, and

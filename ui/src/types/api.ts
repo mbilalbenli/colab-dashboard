@@ -34,6 +34,8 @@ export interface DriveConnectionState {
   drive_total_gb?: number | null;
   drive_cache_used_gb?: number | null;
   drive_persistent_configured?: boolean;
+  /** The saved Drive login was made with another OAuth client than the configured one. */
+  drive_client_reauth_needed?: boolean;
 }
 
 export type BootStage =
@@ -115,6 +117,9 @@ export interface AppConfig {
   hf_token: string | null;
   use_drive_cache: boolean;
   drive_cache_path: string;
+  /** Own Google OAuth client for the permanent Drive login; null = rclone's shared client. */
+  drive_client_id?: string | null;
+  drive_client_secret?: string | null;
   daily_cu_limit: number | null;
   session_cu_limit: number | null;
   language: LanguageCode;
@@ -410,6 +415,7 @@ export interface DashboardState {
   drive_total_gb?: number | null;
   drive_cache_used_gb?: number | null;
   drive_persistent_configured?: boolean;
+  drive_client_reauth_needed?: boolean;
   accounts: ColabAccountSummary[];
   active_account_id: string | null;
 }

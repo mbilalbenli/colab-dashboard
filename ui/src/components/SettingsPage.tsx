@@ -162,6 +162,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         mcp_port: Math.max(1024, Math.min(65535, Number(draft.mcp_port ?? 8766) || 8766)),
         api_key: draft.api_key && draft.api_key.trim() ? draft.api_key.trim() : null,
         hf_token: draft.hf_token && draft.hf_token.trim() ? draft.hf_token.trim() : null,
+        drive_client_id: draft.drive_client_id?.trim() || null,
+        drive_client_secret: draft.drive_client_secret?.trim() || null,
       });
       setSavedFlag(true);
       setTimeout(() => setSavedFlag(false), 2000);

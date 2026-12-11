@@ -442,6 +442,17 @@ export interface Translations {
     hfTokenPlaceholder: string;
     useDriveCache: string;
     driveCachePath: string;
+    driveClientSection: string;
+    driveClientIntro: string;
+    driveClientId: string;
+    driveClientIdPlaceholder: string;
+    driveClientSecret: string;
+    driveClientSecretPlaceholder: string;
+    driveClientInUse: string;
+    driveClientSaveFirst: string;
+    driveClientSecretMissing: string;
+    driveClientReauth: string;
+    driveClientReauthShared: string;
     driveStatusLabel: string;
     driveStatusText: Record<DriveStatus, string>;
     driveConnect: string;
@@ -1194,6 +1205,20 @@ export const translations: Record<Language, Translations> = {
       hfTokenPlaceholder: 'hf_...',
       useDriveCache: 'Google Drive model önbelleği',
       driveCachePath: 'Drive önbellek yolu',
+      driveClientSection: 'Kendi Google OAuth istemcin (isteğe bağlı)',
+      driveClientIntro:
+        'Boş bırakırsan kalıcı Drive girişi rclone\'un ortak istemcisiyle yapılır. O istemci 2026 içinde kullanımdan kalkıyor ve yoğun saatlerde kotaya takılabiliyor. Google Cloud Console\'da Drive API\'yi açıp "Masaüstü uygulaması" türünde bir OAuth istemcisi oluştur, kimliğini ve gizli anahtarını buraya yaz.',
+      driveClientId: 'İstemci kimliği (client ID)',
+      driveClientIdPlaceholder: '…apps.googleusercontent.com',
+      driveClientSecret: 'İstemci gizli anahtarı (client secret)',
+      driveClientSecretPlaceholder: 'Yalnızca bu bilgisayarda saklanır',
+      driveClientInUse: 'Kalıcı Drive girişi bu istemciyle yapıldı.',
+      driveClientSaveFirst: 'Drive\'a bağlanmadan önce Ayarları kaydet: giriş, kayıtlı istemciyle yapılır.',
+      driveClientSecretMissing: 'Gizli anahtar boş. Google, masaüstü istemcilerinde de gizli anahtar ister; giriş büyük olasılıkla reddedilir.',
+      driveClientReauth:
+        'Kayıtlı Drive girişi başka bir istemciyle yapılmış ve o istemci çalıştıkça işlemeye devam eder. Kendi istemcini kullanmak için "Kalıcı Yetkilendirmeyi Sil"e, ardından "Drive Bağla"ya bas.',
+      driveClientReauthShared:
+        'Kayıtlı Drive girişi kendi istemcinle yapılmış ve o istemci durdukça çalışmaya devam eder. Ortak istemciye dönmek için "Kalıcı Yetkilendirmeyi Sil"e, ardından "Drive Bağla"ya bas.',
       driveStatusLabel: 'Drive Bağlantı Durumu',
       driveStatusText: {
         disabled: 'Devre dışı',
@@ -1970,6 +1995,20 @@ export const translations: Record<Language, Translations> = {
       hfTokenPlaceholder: 'hf_...',
       useDriveCache: 'Google Drive model cache',
       driveCachePath: 'Drive cache path',
+      driveClientSection: 'Your own Google OAuth client (optional)',
+      driveClientIntro:
+        'Left empty, the permanent Drive login uses rclone\'s shared client. That client is being retired during 2026 and can hit its quota at busy hours. In Google Cloud Console, enable the Drive API, create an OAuth client of type "Desktop app", and enter its ID and secret here.',
+      driveClientId: 'Client ID',
+      driveClientIdPlaceholder: '…apps.googleusercontent.com',
+      driveClientSecret: 'Client secret',
+      driveClientSecretPlaceholder: 'Stored on this computer only',
+      driveClientInUse: 'The permanent Drive login was made with this client.',
+      driveClientSaveFirst: 'Save settings before you connect Drive: the login uses the saved client.',
+      driveClientSecretMissing: 'The secret is empty. Google expects one for desktop clients too, so the login will probably be refused.',
+      driveClientReauth:
+        'The saved Drive login was made with another client and keeps working while that client does. To use your own, click "Remove permanent authorization", then "Connect Drive".',
+      driveClientReauthShared:
+        'The saved Drive login was made with your own client and keeps working while that client exists. To go back to the shared client, click "Remove permanent authorization", then "Connect Drive".',
       driveStatusLabel: 'Drive Connection Status',
       driveStatusText: {
         disabled: 'Disabled',

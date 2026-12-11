@@ -1100,3 +1100,136 @@ describe('SettingsPage error sanitizing', () => {
     expect(box.textContent).not.toMatch(/\/home\/alice|xyz\.secret/);
   });
 });
+
+describe('SettingsPage own Google OAuth client for the Drive login', () => {
+  const t = translations.en;
+  const DRIVE = {
+    drive_status: 'configured' as DriveStatus,
+    drive_auth_url: null,
+    drive_error: null,
+    drive_cache_path: '/content/drive/MyDrive/colab-dashboard-cache',
+  };
+
+  function renderPage(
+    config: AppConfig,
+    driveState: DriveConnectionState = DRIVE,
+    onSaveConfig = vi.fn().mockResolvedValue(undefined)
+  ) {
+    render(
+      <SettingsPage
+        config={config}
+        driveState={driveState}
+        t={t}
+        onSaveConfig={onSaveConfig}
+        onConnectDrive={vi.fn().mockResolvedValue(undefined)}
+        onAddCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onRemoveCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    return onSaveConfig;
+  }
+
+  it('is closed and empty by default, and saves nothing new (shared client stays)', async () => {
+    const user = userEvent.setup();
+    const onSave = renderPage(makeConfig());
+    const box = screen.getByTestId('drive-client') as HTMLDetailsElement;
+    expect(box.open).toBe(false);
+    expect(screen.queryByTestId('drive-client-reauth')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: t.settings.save }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      drive_client_id: null,
+      drive_client_secret: null,
+    });
+  });
+
+  it('saves a trimmed client, hides the secret by default and asks to save before connecting', async () => {
+    const user = userEvent.setup();
+    const onSave = renderPage(makeConfig({ use_drive_cache: true }));
+    await user.click(screen.getByText(t.settings.driveClientSection));
+    const id = screen.getByLabelText(t.settings.driveClientId) as HTMLInputElement;
+    const secret = screen.getByLabelText(t.settings.driveClientSecret) as HTMLInputElement;
+    expect(secret.type).toBe('password');
+
+    await user.type(id, '  my-client.apps.example  ');
+    expect(screen.getByTestId('drive-client-secret-missing')).toHaveTextContent(
+      t.settings.driveClientSecretMissing
+    );
+    expect(screen.getByTestId('drive-client-save-first')).toBeInTheDocument();
+    await user.type(secret, ' my-client-secret ');
+    expect(screen.queryByTestId('drive-client-secret-missing')).not.toBeInTheDocument();
+
+    const card = screen.getByTestId('drive-client');
+    await user.click(within(card).getByRole('button', { name: t.settings.showKey }));
+    expect(secret.type).toBe('text');
+
+    await user.click(screen.getByRole('button', { name: t.settings.save }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      drive_client_id: 'my-client.apps.example',
+      drive_client_secret: 'my-client-secret',
+    });
+  });
+
+  it('clearing both fields saves null again', async () => {
+    const user = userEvent.setup();
+    const onSave = renderPage(
+      makeConfig({ drive_client_id: 'my-client.apps.example', drive_client_secret: 'my-secret' })
+    );
+    expect((screen.getByTestId('drive-client') as HTMLDetailsElement).open).toBe(true);
+    await user.clear(screen.getByLabelText(t.settings.driveClientId));
+    await user.clear(screen.getByLabelText(t.settings.driveClientSecret));
+    await user.click(screen.getByRole('button', { name: t.settings.save }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0]).toMatchObject({
+      drive_client_id: null,
+      drive_client_secret: null,
+    });
+  });
+
+  it('explains what to do when the saved login belongs to another client, in both directions', () => {
+    renderPage(
+      makeConfig({
+        use_drive_cache: true,
+        drive_client_id: 'my-client.apps.example',
+        drive_client_secret: 'my-secret',
+      }),
+      { ...DRIVE, drive_persistent_configured: true, drive_client_reauth_needed: true }
+    );
+    expect(screen.getByTestId('drive-client-reauth')).toHaveTextContent(t.settings.driveClientReauth);
+    expect(screen.queryByTestId('drive-client-in-use')).not.toBeInTheDocument();
+  });
+
+  it('opens with the hint when a login made with an own client outlives the setting', () => {
+    renderPage(makeConfig({ use_drive_cache: true }), {
+      ...DRIVE,
+      drive_persistent_configured: true,
+      drive_client_reauth_needed: true,
+    });
+    expect((screen.getByTestId('drive-client') as HTMLDetailsElement).open).toBe(true);
+    expect(screen.getByTestId('drive-client-reauth')).toHaveTextContent(
+      t.settings.driveClientReauthShared
+    );
+  });
+
+  it('confirms when the saved login already uses the configured client', () => {
+    renderPage(
+      makeConfig({
+        use_drive_cache: true,
+        drive_client_id: 'my-client.apps.example',
+        drive_client_secret: 'my-secret',
+      }),
+      { ...DRIVE, drive_persistent_configured: true, drive_client_reauth_needed: false }
+    );
+    expect(screen.getByTestId('drive-client-in-use')).toHaveTextContent(t.settings.driveClientInUse);
+    expect(screen.queryByTestId('drive-client-reauth')).not.toBeInTheDocument();
+  });
+
+  it('has the same keys in Turkish', () => {
+    for (const key of Object.keys(t.settings).filter((k) => k.startsWith('driveClient'))) {
+      const tr = (translations.tr.settings as unknown as Record<string, string>)[key];
+      expect(tr, key).toBeTruthy();
+    }
+  });
+});
