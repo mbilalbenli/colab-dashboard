@@ -523,11 +523,14 @@ def test_blender_worker_test_doubles_run_blender_worker_tests_only():
     assert "colab-workers/tests" not in workers[0].argv
 
 
-def test_packaging_only_change_plans_nothing_to_run():
+def test_packaging_change_runs_the_launcher_check_in_skills_tests():
     plan = tia.plan_impact(
         REPO_ROOT, files=["src-tauri/packaging/colab-blender.sh"], skip_e2e=True
     )
-    assert plan.reason == "targeted" and plan.commands == []
+    assert plan.reason == "targeted"
+    rust = _cmd_by_suite(plan, "rust")
+    assert len(rust) == 1
+    assert _argv_tail_after_dashdash(rust[0]) == {"skills::tests"}
 
 
 def test_unmapped_colab_submodule_still_runs_full_rust_suite():

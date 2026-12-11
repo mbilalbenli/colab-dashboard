@@ -160,8 +160,9 @@ RUST_INTEGRATION_TEST_FILES: Dict[str, str] = {
 SKILL_PREFIX = "skills/"
 SKILL_TESTS = ["skills::tests"]
 
-# Files that only ship in packages (no behaviour to test here; `tauri.conf.json` is shared infra).
-NO_TEST_PREFIXES: tuple[str, ...] = ("src-tauri/packaging/",)
+# Files that only ship in packages. `skills::tests` checks the deb's `colab-blender` launcher
+# (content, exec bit and its `tauri.conf.json` mapping), so they run those tests.
+PACKAGING_PREFIXES: tuple[str, ...] = ("src-tauri/packaging/",)
 
 RUST_FULL_SUITE_MODULE_THRESHOLD = 5
 
@@ -1075,8 +1076,8 @@ def plan_impact(
             else:
                 rust_full = True
 
-        elif path.startswith(NO_TEST_PREFIXES):
-            continue
+        elif path.startswith(PACKAGING_PREFIXES):
+            rust_filters.update(SKILL_TESTS)
 
         elif _is_skill_file(path):
             rust_filters.update(SKILL_TESTS)
