@@ -138,7 +138,7 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
-          python3 -B - <<'PY' >> "$GITHUB_OUTPUT"
+          e2e/.venv/bin/python -B - <<'PY' >> "$GITHUB_OUTPUT"
           import hashlib, importlib.util, os, pathlib, subprocess, sys, urllib.request
           spec = importlib.util.spec_from_file_location("bs", "colab-workers/blender_server.py")
           mod = importlib.util.module_from_spec(spec)

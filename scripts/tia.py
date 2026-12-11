@@ -1057,7 +1057,11 @@ def plan_impact(
                 rust_full = True
             else:
                 rust_filters.update(filters)
-            e2e_files.update(RUST_E2E_MAP.get(mod_file, []))
+            # `src-tauri/src/colab/tunnel.rs` selects the e2e tests of `colab.rs`: the extracted
+            # sub-module directories (colab/, accounts/) are part of that module.
+            rel_parts = path[len("src-tauri/src/") :].split("/")
+            e2e_key = f"{rel_parts[0]}.rs" if len(rel_parts) > 1 else mod_file
+            e2e_files.update(RUST_E2E_MAP.get(e2e_key, []))
             rust_integration.update(RUST_INTEGRATION_TARGETS.get(mod_file, []))
 
         elif path.startswith("src-tauri/tests/"):
@@ -1112,9 +1116,14 @@ def plan_impact(
             elif path.endswith(".py"):
                 worker_tests.add("colab-workers/tests")
 
-            if path == "colab-workers/blender_server.py":
-                # Embedded into the binary (config::tests) and driven end to end by the app.
+            if (
+                path.endswith(".py")
+                and "/" not in path[len("colab-workers/") :]
+            ):
+                # Every top-level worker script is embedded into the binary (D12).
                 rust_filters.add("config::tests")
+            if path == "colab-workers/blender_server.py":
+                # Driven end to end by the app (token upload, reattach probe, rescue).
                 e2e_files.update(E2E_BLENDER_TESTS)
             elif path == "colab-workers/models_catalog.json":
                 rust_filters.add("config::tests")

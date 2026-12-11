@@ -271,7 +271,7 @@ def test_receipt_prevents_rerun_until_watched_file_changes_and_isolates_scopes(t
     # 1. First local run: receipt_hit is False -> executes and writes local.json receipt
     plan1 = tia.plan_impact(
         tmp_path,
-        files=["colab-workers/flux_server.py"],
+        files=["colab-workers/tests/test_flux_server.py"],
         skip_e2e=True,
         scope="local",
     )
@@ -285,7 +285,7 @@ def test_receipt_prevents_rerun_until_watched_file_changes_and_isolates_scopes(t
     # 2. Second local run without changing any file -> receipt_hit is True (skipped!)
     plan2 = tia.plan_impact(
         tmp_path,
-        files=["colab-workers/flux_server.py"],
+        files=["colab-workers/tests/test_flux_server.py"],
         skip_e2e=True,
         scope="local",
     )
@@ -295,7 +295,7 @@ def test_receipt_prevents_rerun_until_watched_file_changes_and_isolates_scopes(t
     # 3. Remote scope is completely isolated -> does NOT reuse local receipt
     plan_remote = tia.plan_impact(
         tmp_path,
-        files=["colab-workers/flux_server.py"],
+        files=["colab-workers/tests/test_flux_server.py"],
         skip_e2e=True,
         scope="remote",
     )
@@ -303,10 +303,10 @@ def test_receipt_prevents_rerun_until_watched_file_changes_and_isolates_scopes(t
     assert plan_remote.commands[0].receipt_hit is False
 
     # 4. Modifying the watched source file invalidates local receipt -> must re-run
-    src_file.write_text("VALUE = 2\n", encoding="utf-8")
+    test_file.write_text("def test_ok():\n    assert 1 == 1\n", encoding="utf-8")
     plan3 = tia.plan_impact(
         tmp_path,
-        files=["colab-workers/flux_server.py"],
+        files=["colab-workers/tests/test_flux_server.py"],
         skip_e2e=True,
         scope="local",
     )
@@ -317,14 +317,14 @@ def test_receipt_prevents_rerun_until_watched_file_changes_and_isolates_scopes(t
     test_file.write_text("def test_fail():\n    assert False\n", encoding="utf-8")
     plan_fail = tia.plan_impact(
         tmp_path,
-        files=["colab-workers/flux_server.py"],
+        files=["colab-workers/tests/test_flux_server.py"],
         skip_e2e=True,
         scope="local",
     )
     assert tia.execute_plan(plan_fail, tmp_path) != 0
     plan_after_fail = tia.plan_impact(
         tmp_path,
-        files=["colab-workers/flux_server.py"],
+        files=["colab-workers/tests/test_flux_server.py"],
         skip_e2e=True,
         scope="local",
     )
@@ -350,13 +350,13 @@ def test_local_snapshot_tracks_only_changed_files_without_git(tmp_path: Path):
     assert clean.reason == "no_changes"
     assert clean.commands == []
 
-    # Edit a single file -> strictly targeted, never full suite
-    flux.write_text("V = 2\n", encoding="utf-8")
+    # Edit a single (non-embedded) file -> strictly targeted, never full suite
+    (tests_dir / "test_flux_server.py").write_text("def test_ok():\n    assert 1 == 1\n", encoding="utf-8")
     targeted = tia.plan_impact(tmp_path, scope="local", skip_e2e=True)
     assert targeted.full_suite is False
     assert targeted.mode == "local_snapshot"
     assert targeted.reason == "targeted"
-    assert targeted.changed_files == ["colab-workers/flux_server.py"]
+    assert targeted.changed_files == ["colab-workers/tests/test_flux_server.py"]
     assert len(targeted.commands) == 1
 
 
@@ -542,3 +542,32 @@ def test_blender_changes_in_shared_modules_select_blender_e2e():
     for module in ("colab.rs", "state.rs", "api.rs", "watchdog.rs"):
         plan = tia.plan_impact(REPO_ROOT, files=[f"src-tauri/src/{module}"], skip_e2e=True)
         assert "e2e/tests/test_tier1_blender_gateway.py" in plan.impacted_e2e_files, module
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src-tauri/src/colab/provisioning.rs",  # reattach, token delivery
+        "src-tauri/src/colab/tunnel.rs",
+        "src-tauri/src/colab/worker.rs",
+    ],
+)
+def test_colab_submodule_files_select_the_colab_e2e_tests(path: str):
+    assert (REPO_ROOT / path).is_file(), "use a real file so the mapping is not tested in a vacuum"
+    plan = tia.plan_impact(REPO_ROOT, files=[path], skip_e2e=True)
+    assert "e2e/tests/test_tier1_blender_gateway.py" in plan.impacted_e2e_files
+    assert "e2e/tests/test_tier1_f1_f3_drive_onboarding.py" in plan.impacted_e2e_files
+
+
+def test_every_embedded_worker_script_runs_the_embed_tests():
+    for script in ("qwen_vl_server.py", "flux_server.py", "tts_turkish_server.py", "cache_staging.py"):
+        plan = tia.plan_impact(REPO_ROOT, files=[f"colab-workers/{script}"], skip_e2e=True)
+        rust = _cmd_by_suite(plan, "rust")
+        assert rust and "config::tests" in _argv_tail_after_dashdash(rust[0]), script
+
+
+def test_worker_unit_tests_do_not_trigger_the_embed_tests():
+    plan = tia.plan_impact(
+        REPO_ROOT, files=["colab-workers/tests/test_blender_server.py"], skip_e2e=True
+    )
+    assert _cmd_by_suite(plan, "rust") == []
