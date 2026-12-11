@@ -1,0 +1,251 @@
+# Changelog
+
+Release notes for Colab Dashboard, newest first. Each entry is written in English and then in
+Turkish (Türkçe). Older releases are described on the
+[GitHub Releases](https://github.com/mbilalbenli/colab-dashboard/releases) page.
+
+## v0.3.0 (not yet tagged)
+
+> Status: the code is on `main`, but the release has not been cut. The version files still say
+> `0.2.5`, so a build from `main` reports `0.2.5` until the version bump in `AGENTS.md`
+> ("Version Bump & Release Checklist") is done.
+
+### English
+
+#### New: Blender GPU pipeline
+
+- **Blender service.** A fourth service runs a persistent headless Blender (`bpy`) session on a
+  Colab GPU: Blender 5.2.5 LTS by default, 4.5.17 LTS as the backup build. Default GPU is L4 with
+  T4 as fallback; A100 and H100 only on request. Rendering uses Cycles (OptiX, then CUDA, then
+  CPU).
+- **CLI.** `colab-dashboard blender <command>`, also available as `colab-blender`: `status`,
+  `start`, `stop`, `restore`, `exec`, `preview`, `render`, `export` (`glb`, `obj.zip`, `fbx`,
+  `stl`, `blend`), `scene`, `reset`, `save`, `open`, `push`, `pull`, `ls`, `batch`, `job`,
+  `cancel` and `flush`. `--help` for all commands, `<command> --help` for one, `--version`.
+  The `.deb` package ships `/usr/bin/colab-blender`; other builds install the shortcut from the
+  Blender card.
+- **Agent skill.** The Blender card installs the `colab-blender` skill for Claude Code, Codex
+  (`~/.agents/skills`), Antigravity or a custom skills folder. Symlinked or externally managed
+  copies are never overwritten; edited copies are backed up first.
+- **Batch render to Google Drive.** `batch --blend drive:... --out drive:... --frames 1-60,70`
+  writes `frame_####.png` into a Drive folder and resumes on rerun.
+- **Dashboard.** A Blender service card with GPU, Blender version, render device, Drive and
+  unsaved-scene badges, a copyable CLI command, the skill dialog and the CLI shortcut button.
+
+#### CLI exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Job failed, job cancelled from another client, or `stop` failed or was declined |
+| 2 | Usage error |
+| 3 | Auth or config error |
+| 4 | Server-side timeout |
+| 5 | App not reachable |
+| 6 | Service not ready, or a start was refused |
+| 7 | Drive missing or Drive I/O error |
+| 8 | VM or job lost |
+| 75 | Job, start or stop still running |
+| 130 | Cancelled with Ctrl+C |
+
+#### Data safety
+
+- A scene that is not saved to Drive is downloaded to `<app cache>/blender-rescue/` before
+  every stop: user, idle timeout, CU guardrail and "stop all". The guardrail and "stop all"
+  paths allow 60 seconds for this, which may be too short for a large scene.
+- `colab-blender restore` loads a rescue copy into a new session. `flush` forces and verifies
+  the Drive upload.
+- Closing the app does not stop the Blender VM. After reopening the app, `start` re-attaches to
+  the running scene. A Blender VM stuck in an error state is stopped automatically after the idle
+  period.
+- `start --gpu X` is refused while a session runs on another GPU; the session is left as it is.
+- `push`, `pull` and `ls` refuse a `drive:` prefix and print the working form
+  (`--root drive`), so a file is never reported as uploaded to Drive when it is not.
+- Desktop notifications say what happened: rescue copy saved or failed, idle VM stopped, VM in
+  an error state stopped (or could not be stopped and may still be billing).
+
+#### Google Drive
+
+- **Your own Google OAuth client** for the permanent Drive login (Settings, or
+  `drive_client_id` and `drive_client_secret` in the config). Empty keeps rclone's shared
+  client. The secret reaches rclone through the environment and is redacted from logs,
+  diagnostics exports and the MCP status resource.
+- A failed, abandoned or timed-out Drive login keeps the previous login.
+- The saved login can be removed while the model cache is off.
+
+#### Security
+
+- The Blender API accepts only loopback requests with its own key (`COLAB_BLENDER_API_KEY` or
+  the `blender_api_key` file, mode 0600). It has no CORS and rejects browser requests. There is
+  no `--api-key` flag.
+- The app and the VM share a random worker token per launch. It is uploaded as a file and never
+  appears in a command line or an environment variable.
+- The Blender VM does not receive the Hugging Face token.
+- Release builds load only the worker scripts embedded in the binary.
+- `config.json` is written with mode 0600.
+- The MCP stdio bridge sends the configured API key only to a loopback address.
+- The in-app updater installs only downloads from GitHub hosts whose SHA-256 checksum verifies.
+- Blender keys and worker tokens are redacted in logs and diagnostics exports.
+
+#### App
+
+- Stable error codes: commands fail with `{code, message}` and the UI shows a localized
+  (TR/EN) text for each code. Notifications and MCP activity text are localized the same way.
+- First-run setup checklist and a short tour per page, replayable from the `?` menu.
+- One name per service everywhere, one unit for the CU rate ("CU/h", "CU/sa" in Turkish), and
+  a service grid that fits the default window.
+- Dialogs take keyboard focus, keep Tab inside, close on Escape and give focus back. Every
+  icon-only button has an accessible name.
+- The daily CU window resets at local midnight instead of UTC.
+- Gateway requests carry an `x-request-id` that also appears in worker logs.
+- Worker Python packages are pinned per service.
+- `./run.sh` restarts only the desktop app. It no longer stops the MCP bridge or a running
+  `colab-blender` command.
+
+#### Validation
+
+- Run end to end on a real Colab VM on 2026-12-11: Blender 5.2.5 on a **Tesla T4** with Cycles
+  on **OptiX**.
+- **L4, the default GPU, has not been validated on a live VM yet**, because no L4 was available
+  during the run and the app fell back to T4. A100, H100 and G4 have not been run live, and
+  neither has the 4.5 LTS backup build through the full pipeline.
+- The live run was on Linux; the Windows build has not been run against a live VM.
+
+#### Known limits
+
+- Cycles only: no EEVEE. No `.gltf` export (use `.glb`). No pass-through of raw Blender command
+  lines.
+- `exec` runs as root on the VM and can read and write the **whole** mounted Drive. Run only
+  code you trust.
+- When Drive is mounted with the notebook Drive client instead of the saved rclone login, an
+  upload cannot be verified (`unverified`), so `stop` always takes a rescue copy.
+- A100 and H100 compile Cycles kernels at first use, which can take several minutes.
+- `push` is limited to 64 MiB and writes to the VM workspace only.
+- On Windows, output in an interactive console can mix with the prompt.
+- Downgrading to an older app version drops the Blender settings from `config.json`; a copy of
+  the newer file is kept as `config.json.unreadable.<ms>`.
+
+### Türkçe
+
+#### Yeni: Blender GPU hattı
+
+- **Blender servisi.** Dördüncü servis, bir Colab GPU'sunda kalıcı ve ekransız bir Blender
+  (`bpy`) oturumu çalıştırır: varsayılan Blender 5.2.5 LTS, yedek derleme 4.5.17 LTS.
+  Varsayılan GPU L4, yedeği T4; A100 ve H100 yalnızca istenirse kullanılır. Render için Cycles
+  kullanılır (önce OptiX, sonra CUDA, sonra CPU).
+- **CLI.** `colab-dashboard blender <komut>`, kısa adıyla `colab-blender`: `status`, `start`,
+  `stop`, `restore`, `exec`, `preview`, `render`, `export` (`glb`, `obj.zip`, `fbx`, `stl`,
+  `blend`), `scene`, `reset`, `save`, `open`, `push`, `pull`, `ls`, `batch`, `job`, `cancel` ve
+  `flush`. Tüm komutlar için `--help`, tek komut için `<komut> --help`, sürüm için `--version`.
+  `.deb` paketi `/usr/bin/colab-blender` dosyasını kurar; diğer derlemelerde kısayol Blender
+  kartından kurulur.
+- **Agent skill'i.** Blender kartı `colab-blender` skill'ini Claude Code, Codex
+  (`~/.agents/skills`), Antigravity veya seçtiğiniz bir skill klasörü için kurar. Sembolik
+  bağlantılı veya başka bir araçla yönetilen kopyaların üzerine yazılmaz; elle değiştirilmiş
+  kopyalar önce yedeklenir.
+- **Google Drive'a toplu render.** `batch --blend drive:... --out drive:... --frames 1-60,70`
+  komutu `frame_####.png` dosyalarını bir Drive klasörüne yazar; yeniden çalıştırıldığında
+  kaldığı yerden devam eder.
+- **Pano.** GPU, Blender sürümü, render aygıtı, Drive ve kaydedilmemiş sahne rozetlerini,
+  kopyalanabilir CLI komutunu, skill penceresini ve CLI kısayolu düğmesini içeren bir Blender
+  servis kartı.
+
+#### CLI çıkış kodları
+
+| Kod | Anlamı |
+| --- | --- |
+| 0 | Başarılı |
+| 1 | İş başarısız oldu, başka bir istemci işi iptal etti veya `stop` başarısız oldu ya da reddedildi |
+| 2 | Kullanım hatası |
+| 3 | Kimlik doğrulama veya yapılandırma hatası |
+| 4 | Sunucu tarafında zaman aşımı |
+| 5 | Uygulamaya ulaşılamıyor |
+| 6 | Servis hazır değil veya başlatma reddedildi |
+| 7 | Drive bağlı değil veya Drive G/Ç hatası |
+| 8 | VM veya iş kayboldu |
+| 75 | İş, başlatma veya durdurma hâlâ sürüyor |
+| 130 | Ctrl+C ile iptal edildi |
+
+#### Veri güvenliği
+
+- Drive'a kaydedilmemiş sahne her durdurmadan önce `<uygulama önbelleği>/blender-rescue/`
+  klasörüne indirilir: kullanıcı durdurması, boşta kalma süresi, CU sınırı ve "tümünü durdur".
+  CU sınırı ve "tümünü durdur" yollarında bunun için 60 saniye vardır; büyük sahnelerde bu süre
+  yetmeyebilir.
+- `colab-blender restore` kurtarma kopyasını yeni bir oturuma yükler. `flush` Drive'a
+  yüklemeyi zorlar ve doğrular.
+- Uygulamayı kapatmak Blender VM'ini durdurmaz. Uygulama yeniden açıldığında `start`, çalışan
+  sahneye yeniden bağlanır. Hata durumunda kalan bir Blender VM'i boşta kalma süresi dolunca
+  kendiliğinden durdurulur.
+- Oturum başka bir GPU'da çalışırken `start --gpu X` reddedilir; oturuma dokunulmaz.
+- `push`, `pull` ve `ls` komutları `drive:` önekini reddeder ve doğru yazımı gösterir
+  (`--root drive`); böylece Drive'a ulaşmayan bir dosya için yüklendi denmez.
+- Masaüstü bildirimleri ne olduğunu söyler: kurtarma kopyası kaydedildi veya kaydedilemedi,
+  boşta kalan VM durduruldu, hata durumundaki VM durduruldu (ya da durdurulamadı ve hâlâ
+  ücretlendiriliyor olabilir).
+
+#### Google Drive
+
+- Kalıcı Drive oturumu için **kendi Google OAuth istemciniz** (Ayarlar'dan veya yapılandırmadaki
+  `drive_client_id` ve `drive_client_secret` ile). Boş bırakılırsa rclone'un ortak istemcisi
+  kullanılır. Gizli anahtar rclone'a ortam değişkeniyle verilir; günlüklerde, tanılama
+  dışa aktarımlarında ve MCP durum kaynağında gizlenir.
+- Başarısız olan, yarıda bırakılan veya zaman aşımına uğrayan bir Drive girişi önceki oturumu
+  silmez.
+- Kayıtlı oturum, model önbelleği kapalıyken de kaldırılabilir.
+
+#### Güvenlik
+
+- Blender API'si yalnızca yerel makineden (loopback) gelen ve kendi anahtarını taşıyan
+  istekleri kabul eder (`COLAB_BLENDER_API_KEY` veya 0600 izinli `blender_api_key` dosyası).
+  CORS yoktur, tarayıcı istekleri reddedilir. `--api-key` seçeneği yoktur.
+- Uygulama ile VM arasında her başlatmada rastgele bir worker token'ı kullanılır. Token dosya
+  olarak yüklenir; komut satırında veya ortam değişkeninde yer almaz.
+- Blender VM'ine Hugging Face token'ı gönderilmez.
+- Release derlemeleri yalnızca programın içine gömülü worker betiklerini yükler.
+- `config.json` 0600 izniyle yazılır.
+- MCP stdio köprüsü, yapılandırmadaki API anahtarını yalnızca yerel adrese gönderir.
+- Uygulama içi güncelleyici yalnızca GitHub'dan indirilen ve SHA-256 sağlaması doğrulanan
+  dosyaları kurar.
+- Blender anahtarları ve worker token'ları günlüklerde ve tanılama dışa aktarımlarında
+  gizlenir.
+
+#### Uygulama
+
+- Kalıcı hata kodları: komutlar `{code, message}` ile hata verir, arayüz her kod için
+  Türkçe/İngilizce bir metin gösterir. Bildirimler ve MCP etkinlik metinleri de aynı şekilde
+  çevrilir.
+- İlk çalıştırmada kurulum listesi ve her sayfa için kısa bir tur; `?` menüsünden yeniden
+  başlatılabilir.
+- Her servisin her yerde tek adı, CU hızı için tek birim ("CU/sa", İngilizcede "CU/h") ve
+  varsayılan pencereye sığan servis ızgarası.
+- Pencereler klavye odağını alır, Tab'ı içeride tutar, Escape ile kapanır ve odağı geri verir.
+  Yalnızca simgeden oluşan her düğmenin erişilebilir bir adı vardır.
+- Günlük CU penceresi UTC yerine yerel gece yarısında sıfırlanır.
+- Gateway istekleri, worker günlüklerinde de görünen bir `x-request-id` taşır.
+- Worker Python paketlerinin sürümleri servis bazında sabitlendi.
+- `./run.sh` yalnızca masaüstü uygulamasını yeniden başlatır; MCP köprüsünü veya çalışan bir
+  `colab-blender` komutunu artık durdurmaz.
+
+#### Doğrulama
+
+- 2026-12-11'de gerçek bir Colab VM'inde uçtan uca çalıştırıldı: **Tesla T4** üzerinde Blender
+  5.2.5, Cycles **OptiX** ile.
+- **Varsayılan GPU olan L4 henüz canlı bir VM'de doğrulanmadı**: çalıştırma sırasında boş L4
+  yoktu ve uygulama T4'e geçti. A100, H100 ve G4 canlı çalıştırılmadı; 4.5 LTS yedek
+  derlemesi de hattın tamamından geçirilmedi.
+- Canlı çalıştırma Linux'ta yapıldı; Windows derlemesi canlı bir VM'e karşı çalıştırılmadı.
+
+#### Bilinen kısıtlar
+
+- Yalnızca Cycles: EEVEE yok. `.gltf` dışa aktarımı yok (`.glb` kullanın). Ham Blender komut
+  satırı aktarımı yok.
+- `exec` VM'de root olarak çalışır ve bağlı Drive'ın **tamamını** okuyup yazabilir. Yalnızca
+  güvendiğiniz kodu çalıştırın.
+- Drive, kayıtlı rclone oturumu yerine not defteri Drive istemcisiyle bağlandığında yükleme
+  doğrulanamaz (`unverified`); bu yüzden `stop` her zaman kurtarma kopyası alır.
+- A100 ve H100, Cycles çekirdeklerini ilk kullanımda derler; bu birkaç dakika sürebilir.
+- `push` 64 MiB ile sınırlıdır ve yalnızca VM çalışma alanına yazar.
+- Windows'ta etkileşimli konsolda çıktı komut istemiyle karışabilir.
+- Daha eski bir uygulama sürümüne dönülürse Blender ayarları `config.json` dosyasından
+  silinir; yeni dosyanın bir kopyası `config.json.unreadable.<ms>` adıyla saklanır.
