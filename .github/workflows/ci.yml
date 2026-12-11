@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      blender_real_cpu:
+        description: "Also run the real-Blender CPU worker tests (downloads about 760 MB)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,3 +65,104 @@ jobs:
       - name: Clippy
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets
+
+  # Worker pytest (fake torch, fake `blender` double) plus a Python 3.11 syntax check of the
+  # daemon source: Blender 4.5 bundles Python 3.11 and runs that source unmodified.
+  workers-pytest:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install worker test dependencies
+        run: uv sync --project e2e --frozen
+
+      - name: Worker tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: e2e/.venv/bin/python -B -m pytest -p no:cacheprovider colab-workers/tests -q
+
+      - name: Blender daemon source compiles on Python 3.11 (Blender 4.5) and 3.13 (Blender 5.x)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          for py in 3.11 3.13; do
+            uv run --no-project --python "$py" python -B - <<'PY'
+          import ast, pathlib, sys
+          src = pathlib.Path("colab-workers/blender_server.py").read_text(encoding="utf-8")
+          parts = {}
+          for node in ast.parse(src).body:
+              if isinstance(node, ast.Assign):
+                  for t in node.targets:
+                      if getattr(t, "id", "") in ("GPU_PREFS_SOURCE", "_DAEMON_BODY"):
+                          parts[t.id] = ast.literal_eval(node.value)
+          if set(parts) != {"GPU_PREFS_SOURCE", "_DAEMON_BODY"}:
+              raise SystemExit(f"daemon source parts not found: {sorted(parts)}")
+          compile(parts["GPU_PREFS_SOURCE"] + parts["_DAEMON_BODY"], "daemon", "exec")
+          print(f"daemon source compiles on Python {sys.version_info.major}.{sys.version_info.minor}")
+          PY
+          done
+
+  # Not required for pull requests (manual `workflow_dispatch`), but it must be green at least
+  # once on the release commit: it runs the worker against REAL Blender 5.2.5 and 4.5.17 on CPU.
+  blender-real-cpu:
+    if: github.event_name == 'workflow_dispatch' && inputs.blender_real_cpu
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install worker test dependencies
+        run: uv sync --project e2e --frozen
+
+      - name: Blender runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-6 libxrender1 libxfixes3 libxi6 libxkbcommon0 libsm6 libice6 libxext6 libgl1 libegl1 libxxf86vm1
+
+      - name: Restore Blender tarball cache
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-cache
+          key: blender-real-cpu-${{ hashFiles('colab-workers/blender_server.py') }}
+
+      - name: Fetch and verify Blender builds (size and SHA-256 pinned in blender_server.py)
+        id: blender
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python3 -B - <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib, importlib.util, os, pathlib, subprocess, sys, urllib.request
+          spec = importlib.util.spec_from_file_location("bs", "colab-workers/blender_server.py")
+          mod = importlib.util.module_from_spec(spec)
+          sys.modules["bs"] = mod
+          spec.loader.exec_module(mod)
+          cache = pathlib.Path.home() / "blender-cache"
+          cache.mkdir(parents=True, exist_ok=True)
+          bins = []
+          for version, (url, size, sha) in mod.BLENDER_RELEASES.items():
+              tarball = cache / url.rsplit("/", 1)[1]
+              if not tarball.is_file() or tarball.stat().st_size != size:
+                  urllib.request.urlretrieve(url, tarball)
+              digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
+              if tarball.stat().st_size != size or digest != sha:
+                  raise SystemExit(f"{tarball.name}: size/sha256 mismatch ({digest})")
+              target = pathlib.Path.home() / f"blender-{version}"
+              target.mkdir(exist_ok=True)
+              subprocess.run(["tar", "xf", str(tarball), "-C", str(target), "--strip-components=1"], check=True)
+              bins.append(str(target / "blender"))
+          print("bins=" + ",".join(bins))
+          PY
+
+      - name: Worker tests against real Blender (CPU)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          BLENDER_REAL_BINS: ${{ steps.blender.outputs.bins }}
+        run: e2e/.venv/bin/python -B -m pytest -p no:cacheprovider colab-workers/tests/test_blender_real_cpu.py -q
