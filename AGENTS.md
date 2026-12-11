@@ -30,11 +30,16 @@ Guidance and mandatory rules for AI coding agents working in this repository.
   - `src-tauri/src/tray.rs` — System tray numeric badge renderer (live active machine count), dynamic tooltip/menu, and compact `#/tray-detail` resource window.
   - `src-tauri/src/machines.rs` — Active Colab runtime discovery (`colab sessions`), external unassign helper, and live GPU/CPU/RAM/Disk probing.
   - `src-tauri/src/watchdog.rs` — Background polling for service health, CU usage, and session ingestion.
+  - `src-tauri/src/blender_gateway.rs` — Blender `/blender/v1/*` gateway routes (CORS-free, key-guarded proxy to the VM worker) and the `pre_stop` flush/rescue hook.
+  - `src-tauri/src/blender_cli.rs` — `colab-dashboard blender ...` / `colab-blender` CLI (dispatched from `main.rs` before the GUI and `--mcp`; never calls `AppConfig::load()`).
+  - `src-tauri/src/skills.rs` — Agent skill (`skills/colab-blender/SKILL.md`) and CLI shortcut installer.
 - `ui/` — React + TypeScript + Vite frontend (`bun` preferred; `npm` supported).
   - `ui/src/main.tsx` — Entrypoint routing `#/tray-detail` to `TrayDetailView` and default to `App`.
   - `ui/src/components/TrayDetailView.tsx` — Compact tray resource monitor window.
   - `ui/src/components/MachinesPage.tsx` — Full machines & credit usage page.
-- `colab-workers/` — Remote GPU worker servers (Qwen VL, FLUX, Turkish TTS).
+- `colab-workers/` — Remote GPU worker servers (Qwen VL, FLUX, Turkish TTS, headless Blender in `blender_server.py`).
+- `skills/` — Agent skills embedded in the binary (`skills/colab-blender/SKILL.md`, `metadata.version` bumped when the text changes).
+- `docs/` — Extra documentation (`backend-config.md`, `frontend-onboarding.md`, `blender.md`).
 - `scripts/` — Setup, Linux/Windows build scripts, and helper tooling.
 - `e2e/` — End-to-end test suite.
 

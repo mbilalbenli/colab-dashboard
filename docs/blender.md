@@ -1,0 +1,160 @@
+# Blender GPU pipeline
+
+Colab Dashboard can run a persistent, headless Blender (`bpy`) session on a Colab GPU VM and
+let you or an AI coding agent drive it from the terminal. The scene lives in a long-running
+Blender process on the VM; you send Python, ask for previews and renders, and export models.
+
+- Service id: `blender` (aliases `3d`, `bpy`). Colab session name `colabdash-blender`, local tunnel port `18004`.
+- Builds: Blender 5.2 LTS (default, `blender-5.2-lts`, 5.2.5) and Blender 4.5 LTS (backup, `blender-4.5-lts`, 4.5.17). Downloads are pinned by size and SHA-256.
+- Default GPU: L4, falling back to T4. A100 and H100 are used only when requested (`start --gpu A100`).
+- Render engine: Cycles (OPTIX, then CUDA, then CPU). EEVEE is not supported in this release.
+- Operations: `exec`, `preview`, `render`, `export` (`glb`, `obj.zip`, `fbx`, `stl`, `blend`), `scene`, `reset`, `save`, `open`, `batch`, file transfer and Drive flush.
+
+## Quick start
+
+1. Start the Colab Dashboard app and sign in to a Colab account as usual.
+2. Start the service from the dashboard card, or from the CLI:
+
+   ```bash
+   colab-dashboard blender start          # or: colab-blender start
+   colab-dashboard blender status --json
+   ```
+
+3. Model and preview:
+
+   ```bash
+   colab-dashboard blender reset --empty
+   colab-dashboard blender exec --file model.py
+   colab-dashboard blender preview -o preview.png
+   colab-dashboard blender export -o model.glb
+   ```
+
+4. Stop the VM when done (it keeps billing compute units until you do):
+
+   ```bash
+   colab-dashboard blender stop
+   ```
+
+Closing the app does not stop the VM. A later `start` re-attaches to a live VM that runs the
+same worker script (new worker token, same scene); otherwise the worker restarts and loads the
+last autosave.
+
+## Installing the CLI shortcut and the agent skill
+
+From the Blender service card in the app:
+
+- **CLI shortcut** installs `colab-blender` (a tiny launcher for `colab-dashboard blender`).
+  On Linux it goes to `~/.local/bin/colab-blender`; on Windows to a `colab-blender.cmd` under
+  the user's local programs folder. Nothing is added to PATH automatically.
+- **Skill** installs `skills/colab-blender/SKILL.md` for Claude Code
+  (`~/.claude/skills/colab-blender/`), Codex (`~/.agents/skills/colab-blender/`),
+  Antigravity (`~/.gemini/config/skills/colab-blender/`) or a custom folder. Symlinked or
+  externally managed targets are never overwritten, and locally edited copies are backed up
+  before an explicit overwrite.
+
+The skill teaches an agent the status/start/stop lifecycle, the modeling loop (reset, exec,
+preview, inspect, fix), Blender 5.2 and 4.5 safe Python patterns, Drive batch recipes and the
+exit codes below.
+
+## Authentication
+
+Blender has its own API key, separate from the OpenAI/Anthropic `api_key`, because it grants
+code execution on the VM.
+
+- The app creates `blender_api_key` (mode 0600) in its config directory on first start. It is
+  not part of `config.json`, so exporting or resetting config does not touch it.
+- The CLI resolves the key from, in order: `COLAB_BLENDER_API_KEY`, `--api-key-file <path>`
+  (must not be group/world readable on Unix), then the app's `blender_api_key` file. The file
+  key is only sent to loopback `http://127.0.0.1`, `localhost` or `[::1]` URLs.
+- There is no `--api-key` flag, so the key never appears in the process list.
+- The gateway routes (`/blender/v1/*`) have no CORS, reject browser requests (any `Origin`) and
+  non-loopback `Host` headers, and require exactly one `Authorization: Bearer <key>`.
+- Between the app and the VM a random per-launch worker token is used. It is delivered by
+  file upload, never in a command line or an environment variable, and is rotated on re-attach.
+
+Connection: the CLI uses `--url` or `COLAB_DASHBOARD_URL`; otherwise `http://127.0.0.1:<api_port>`
+(default 8765) read from the app config without modifying it.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `status [--json]` | Service state, GPU, Blender version, Drive and dirty-scene flags. |
+| `start [--gpu T4\|L4\|A100\|H100\|G4] [--no-wait]` | Boot (or re-attach to) the VM. Prints the real GPU and `restored_from`. |
+| `stop [--force]` | Flush Drive, rescue an unsaved scene to the local machine, then stop. |
+| `restore [latest\|<name>]` | Upload a local rescue copy and open it. |
+| `exec (<code> \| --file p \| -) [--args json]` | Run Python in the persistent session. `ARGS` in, `RESULT` out. |
+| `preview -o out.png [--res WxH] [--samples N]` | Fast low-sample preview. |
+| `render -o out.png [--res] [--samples] [--frame] [--pre-file p] [--engine cycles]` | Full render. |
+| `export -o model.(glb\|obj.zip\|fbx\|stl\|blend) [--selected]` | Export the scene. |
+| `scene [--json]`, `reset [--empty]`, `save <name\|drive:rel>`, `open <name\|drive:rel>` | Scene operations. |
+| `push <local> [remote]`, `pull <remote> <local>`, `ls [prefix] [--root workspace\|outputs\|drive]` | File transfer (push limit 64 MiB). |
+| `batch --blend drive:.. --out drive:.. --frames 1-60,70 [--samples] [--res] [--trust-blend-scripts]` | Render frames straight to Drive. |
+| `job <id> [--wait N]`, `cancel <id>` | Follow or cancel a job. |
+| `flush` | Force and verify the Drive upload. |
+
+Add `--json` for one JSON document on stdout. The job's own stdout and stderr go to the CLI's
+stderr. Ctrl+C cancels the active job.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Job failed (bpy/script error, `frames_missing`) |
+| 2 | Usage error (bad argument; 400, 413, 422) |
+| 3 | Auth or config error (401/403, no key, non-loopback URL) |
+| 4 | Server-side timeout (job `timed_out`) |
+| 5 | Gateway unreachable (app is not running) |
+| 6 | Service not ready (not running, starting or loading; retryable) |
+| 7 | Drive missing or Drive I/O error (412, `drive_io_error`, `drive_sync_timeout`) |
+| 8 | VM or job lost (`instance_id` changed, job 404, `lost`): run `start`, then `restore latest` if needed |
+| 75 | Job or `stop` still running: reconnect with `job <id>` or check `status` |
+| 130 | Cancelled with Ctrl+C |
+
+## Google Drive
+
+`drive:` paths refer to `MyDrive` on the VM. Drive is mounted silently only when the app already
+holds a saved rclone login for Drive (set `services.blender.mount_drive` to `false` to disable
+mounting, `true` to require it). Without that login Blender still works, but `drive:` commands
+return exit 7.
+
+- The whole Drive is mounted read-write. A script run with `exec` (root on the VM) can read and
+  write any file there. Do not run untrusted code.
+- `save drive:` is not durable until upload is verified. `flush` (also run by `stop`) compares
+  checksums with rclone. When the notebook Drive client is used, sync is reported as
+  `unverified` and the scene stays dirty, so `stop` always takes a rescue copy.
+- Batch renders write `frame_####.png` into the output folder and resume on rerun. Frame lists use the `1-60,70` style (not `1..60`); at most 10000 frames per job, with a warning above 5000.
+- Embedded `.blend` scripts do not run unless `--trust-blend-scripts` is given.
+
+## Stopping safely and rescue copies
+
+Before a stop (user, idle timeout, guardrail, kill-all) the app flushes Drive and, if the scene
+changed since the last verified Drive save, downloads the autosave to
+`<app cache>/blender-rescue/<timestamp>.blend` (plus a `.deps.json` list of external files).
+A non-interactive `stop` warns and stops after the rescue. A VM that is stuck in an error state or
+orphaned is stopped automatically after the idle period, with the same rescue. Use
+`restore latest` to load the newest rescue copy into a new session.
+
+## Limits and known constraints
+
+- Cycles only; no EEVEE, no `gltf` (use `glb`).
+- Uploads are limited to 64 MiB through the CLI; use Drive for large assets.
+- A `.blend` saved with 5.2 may not open fully in 4.5.
+- A100 and H100 compile Cycles kernels at first use, which can take several minutes.
+- Downgrading to an older app version drops the `blender` entry from `config.json`.
+- On Windows the CLI works through pipes (agents); in an interactive console the output can mix with the prompt.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| Exit 5 | Start the Colab Dashboard app. |
+| Exit 3 | Set `COLAB_BLENDER_API_KEY`, or run the app once so `blender_api_key` exists. |
+| Exit 6 right after `start` | Boot is still running (first boot downloads Blender); wait and check `status`. |
+| "Blender GPU mismatch" | A VM with another GPU is still running. `stop`, then `start --gpu X`. |
+| "Google Drive is not mounted" | Enable Drive in the app (saved rclone login) and restart the service. |
+| Exit 8 | VM was lost or replaced: `start`, then `restore latest`. |
+
+See also: [backend-config.md](backend-config.md) for configuration and error codes, and
+`skills/colab-blender/SKILL.md` for the agent-facing guide.

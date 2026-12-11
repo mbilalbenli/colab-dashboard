@@ -58,11 +58,12 @@ Colab Dashboard is an open-source desktop application built with **Tauri v2, Rus
 
 ## What It Runs
 
-The app manages three independent Colab GPU workers over SSH tunnels:
+The app manages four independent Colab GPU workers over SSH tunnels:
 
 1. **Uncensored Multimodal Chat & Vision (`qwen_vl`)** — `/openai/v1/chat/completions`, `/v1/chat/completions`, and `/anthropic/v1/messages` with SSE streaming, tool calling, and base64/URL image inputs. Defaults to `huihui-ai/Huihui-Qwen3.8-27B-abliterated` on A100/H100 with Gemma-4 and Qwen3-VL options for L4/T4.
 2. **Uncensored Image Generation (`flux`)** — `/openai/v1/images/generations` and `/v1/images/generations` with safety checker disabled, 4-bit NF4 support, automatic default LoRA, and per-request Hugging Face LoRA loading. Defaults to `unsloth/Krea-2-Turbo` paired with `Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora` on A100/H100, alongside `OzzyGT/Krea_2_Turbo_bnb_nf4`, `MOSS-Image-SFT`, `Z-Image-Turbo`, `FLUX.2-dev-bnb-4bit`, `Chroma1-HD`, `FLUX.2-klein-4B`, and `FLUX.1-dev-bnb-4bit`.
 3. **Multi-Model Turkish TTS (`tts_tr`)** — `/openai/v1/audio/speech` and `/v1/audio/speech` with WAV/MP3 output and zero-shot voice cloning on Chatterbox Multilingual, Coqui XTTS-v2, and F5-TTS Turkish, plus Meta MMS-TTS and Piper ONNX.
+4. **Headless Blender GPU Pipeline (`blender`)** — a persistent `bpy` session on a Colab GPU, driven by the `colab-dashboard blender` / `colab-blender` CLI and an installable agent skill (Claude Code, Codex, Antigravity). Run Python, preview, render with Cycles (OPTIX/CUDA), export `glb`/`obj`/`fbx`/`stl`/`blend`, and batch-render frames to Google Drive. Defaults to Blender 5.2 LTS on L4 (T4 fallback), with 4.5 LTS as backup. It has its own API key and is not exposed through the OpenAI/Anthropic routes. See [docs/blender.md](docs/blender.md).
 
 Worker Python dependencies are installed on the Colab VM from the per-service files in `colab-workers/requirements/` (exact `==` pins for packages Colab does not ship, version ranges for the preinstalled torch stack, which is never reinstalled).
 
@@ -80,6 +81,12 @@ Model weights can be cached in Google Drive via `HF_HOME` and `TTS_HOME`, and cu
 - **Stable error codes:** Tauri commands reject with `{ "code": "...", "message": "..." }`; the UI maps the code to a localized (TR/EN) message and falls back to the English text for unknown codes. OS notifications and MCP activity text are localized and redacted the same way. Codes are append-only; see [docs/backend-config.md](docs/backend-config.md#error-codes).
 - **Request correlation:** Gateway requests carry an `x-request-id` (the client's value if valid, otherwise a generated `req-xxxxxxxx`) that is forwarded to the workers and appears in worker and gateway logs.
 - **Redacted diagnostics export:** The `Logs & Diagnostics` page filters live worker and CLI output by service, level, or search query, and exports `.log`, `.json`, or GitHub Issue Markdown reports. Before export, `hf_token`, `api_key`, Bearer tokens, `hf_*` tokens, OAuth codes, and OS home paths are automatically redacted.
+
+### Blender GPU Pipeline (`blender`)
+- **CLI:** `colab-dashboard blender <command>` (or the optional `colab-blender` shortcut installed from the Blender card) with `status`, `start`, `stop`, `restore`, `exec`, `preview`, `render`, `export`, `scene`, `reset`, `save`, `open`, `push`, `pull`, `ls`, `batch`, `job`, `cancel` and `flush`. Documented exit codes (0-8, 75, 130) let scripts and agents react to every failure mode.
+- **Agent skill:** one click installs `colab-blender` for Claude Code, Codex, Antigravity or a custom folder; it covers the modeling loop, Blender 5.2/4.5 safe Python and Drive batch recipes.
+- **Safety:** a dedicated Blender API key (`COLAB_BLENDER_API_KEY` or a 0600 key file; never a command-line flag), CORS-free loopback-only gateway routes, a per-launch worker token, and a stop-time rescue copy of unsaved scenes. `exec` runs as root on the VM with your whole Drive mounted, so only run code you trust.
+- Details, exit codes and limits: [docs/blender.md](docs/blender.md).
 
 ### Machines & Credits
 - Lists **every** Colab runtime assigned to the active account via `colab sessions`, including ones opened outside the app (browser notebooks, plain `colab new`, other devices). Each machine is tagged `Dashboard`, `CLI`, or `External`.
@@ -99,6 +106,8 @@ flowchart LR
     Gateway -->|SSH Tunnel :18001| Qwen["Colab VM 1 (qwen_vl_server.py)"]
     Gateway -->|SSH Tunnel :18002| Flux["Colab VM 2 (flux_server.py)"]
     Gateway -->|SSH Tunnel :18003| TTS["Colab VM 3 (tts_turkish_server.py)"]
+    Gateway -->|SSH Tunnel :18004| Blender["Colab VM 4 (blender_server.py)"]
+    BlenderCLI["colab-blender CLI / agent skill"] -->|HTTP :8765 /blender/v1 + Blender key| Gateway
     Gateway -.->|15s Watchdog & CU Limit| CLI["google-colab-cli"]
 ```
 
