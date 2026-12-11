@@ -362,9 +362,12 @@ describe('App Tauri IPC & Live Events Integration', () => {
     await waitFor(() => {
       expect(screen.getByTestId('topbar-account-switcher')).toBeInTheDocument();
     });
-    expect(window.localStorage.getItem('colab-dashboard.language')).toBe(
-      currentDashboard.config.language
-    );
+    // Cached by a passive effect, which may run just after the commit that shows the top bar.
+    await waitFor(() => {
+      expect(window.localStorage.getItem('colab-dashboard.language')).toBe(
+        currentDashboard.config.language
+      );
+    });
   });
 
   it('updates CU balance & guardrail automatically on usage-updated event and handles manual refresh', async () => {
