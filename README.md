@@ -64,6 +64,8 @@ The app manages three independent Colab GPU workers over SSH tunnels:
 2. **Uncensored Image Generation (`flux`)** — `/openai/v1/images/generations` and `/v1/images/generations` with safety checker disabled, 4-bit NF4 support, automatic default LoRA, and per-request Hugging Face LoRA loading. Defaults to `unsloth/Krea-2-Turbo` paired with `Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora` on A100/H100, alongside `OzzyGT/Krea_2_Turbo_bnb_nf4`, `MOSS-Image-SFT`, `Z-Image-Turbo`, `FLUX.2-dev-bnb-4bit`, `Chroma1-HD`, `FLUX.2-klein-4B`, and `FLUX.1-dev-bnb-4bit`.
 3. **Multi-Model Turkish TTS (`tts_tr`)** — `/openai/v1/audio/speech` and `/v1/audio/speech` with WAV/MP3 output and zero-shot voice cloning on Chatterbox Multilingual, Coqui XTTS-v2, and F5-TTS Turkish, plus Meta MMS-TTS and Piper ONNX.
 
+Worker Python dependencies are installed on the Colab VM from the per-service files in `colab-workers/requirements/` (exact `==` pins for packages Colab does not ship, version ranges for the preinstalled torch stack, which is never reinstalled).
+
 Model weights can be cached in Google Drive via `HF_HOME` and `TTS_HOME`, and custom Hugging Face repositories can be added directly from **Settings**.
 
 ---
@@ -74,14 +76,16 @@ Model weights can be cached in Google Drive via `HF_HOME` and `TTS_HOME`, and cu
 - **Concurrent multi-chat** in the Chat & Vision playground saves threads to disk (`list_chats`, `create_chat`, `save_chat`, `rename_chat`, `delete_chat`) and keeps background streams running when you switch threads or views.
 - **Single-port dual router** (`api_port`, default `8765`) with local API key authentication (`Authorization: Bearer <key>` or `x-api-key: <key>`), ready for Codex / OpenAI SDKs (`/openai/v1`) and Claude Code (`/anthropic`).
 - **Built-in Model Context Protocol (MCP) server** exposed over a configurable HTTP port (`POST http://127.0.0.1:8766/mcp` by default, hot-rebindable live from `MCP` or `Settings`, or shared with `api_port`) and stdio (`colab-dashboard --mcp`, optional `--port <PORT>` / `--url <URL>`) with 10 tools for VM lifecycle, model management, chat/vision, image generation, Turkish TTS, and run history. The `MCP` page displays live calls, optional manual approval mode (`require_approval`), and copyable `mcp_config.json` snippets.
-- **Interactive spotlight tour:** On first visit to each view (`dashboard`, `chat`, `flux`, `tts`, `mcp`, `logs`, `settings`), a spotlight coachmark tour highlights active controls and persists section completion in `config.json`. Open the `?` menu in the top bar to replay any section or reset the tour.
+- **First-run guidance:** The dashboard shows a setup checklist (Colab CLI, Colab account, recommended Drive cache) with progress and a copyable CLI install command. Once setup is usable it also offers the dashboard tour. Each view (`dashboard`, `chat`, `flux`, `tts`, `mcp`, `logs`, `settings`) has a short spotlight tour that opens on first visit; completion is stored in `config.json`. Replay any tour, the setup checklist, reset all tours or turn off all tips from the `?` menu in the top bar or from **Settings** (which shows "N of 7 page tours seen"). See [docs/frontend-onboarding.md](docs/frontend-onboarding.md).
+- **Stable error codes:** Tauri commands reject with `{ "code": "...", "message": "..." }`; the UI maps the code to a localized (TR/EN) message and falls back to the English text for unknown codes. OS notifications and MCP activity text are localized and redacted the same way. Codes are append-only; see [docs/backend-config.md](docs/backend-config.md#error-codes).
+- **Request correlation:** Gateway requests carry an `x-request-id` (the client's value if valid, otherwise a generated `req-xxxxxxxx`) that is forwarded to the workers and appears in worker and gateway logs.
 - **Redacted diagnostics export:** The `Logs & Diagnostics` page filters live worker and CLI output by service, level, or search query, and exports `.log`, `.json`, or GitHub Issue Markdown reports. Before export, `hf_token`, `api_key`, Bearer tokens, `hf_*` tokens, OAuth codes, and OS home paths are automatically redacted.
 
 ### Machines & Credits
 - Lists **every** Colab runtime assigned to the active account via `colab sessions`, including ones opened outside the app (browser notebooks, plain `colab new`, other devices). Each machine is tagged `Dashboard`, `CLI`, or `External`.
 - **Live load sampling** (enabled by default while the page is open): every 20 s each machine is sampled via a separate, temporary Jupyter kernel (never the notebook's own kernel) for GPU utilization, VRAM, temperature, power draw, CPU %, RAM, disk, and VM uptime; the temporary kernel is shut down immediately afterward.
 - **Safe remote stop:** Stop any machine after confirmation — service VMs use the standard stop path, named CLI sessions use `colab stop`, and external runtimes are unassigned via the `colab` CLI's own Python environment (supporting multi-account setups).
-- **CU usage history:** Every usage refresh is thinned (≤ 1 sample / 5 min unless changed) and stored per account in `<config>/colab-dashboard/usage_history/<account>.jsonl` (35-day retention). Displays balance, current burn rate, spend in range, projected time to empty, balance line chart, per-period spend bar chart (24 h hourly, 7 d per 6 h, 30 d daily), and table view. Balance increases are counted as top-ups rather than negative spend.
+- **CU usage history:** Every usage refresh is thinned (≤ 1 sample / 5 min unless changed) and stored per account in `<config>/colab-dashboard/usage_history/<account>.jsonl` (35-day retention). Displays balance, current burn rate, spend in range, projected time to empty, balance line chart, per-period spend bar chart (24 h hourly, 7 d per 6 h, 30 d daily), and table view. Balance increases are counted as top-ups rather than negative spend. The daily CU window (used by `daily_cu_limit` and shown as "Daily") resets at **local midnight**, not UTC.
 - Tauri commands: `list_machines`, `stop_machine`, `probe_machine_load`, `get_usage_history`; event: `machines-updated`.
 
 ---
@@ -187,6 +191,24 @@ wsl bash -lc "pip install google-colab-cli && colab auth login"
 cd ui && bun install && cd ..   # or: npm install
 cd src-tauri && cargo tauri dev
 ```
+
+Checks before committing:
+
+```bash
+cd src-tauri && cargo test && cargo clippy --all-targets
+cd ../ui && bun run test -- --run && bun run lint && bun run build   # lint = ESLint (flat config)
+cd ../e2e && uv run --frozen pytest                                  # needs a release build with --features custom-protocol
+```
+
+`src-tauri/target` grows quickly during active work because cargo keeps every past build of this project's own crates. `scripts/prune-target.sh [--dry-run]` removes the stale copies (older than `PRUNE_DAYS`, default 3, always keeping the `PRUNE_KEEP` newest, default 20) and leaves dependency builds alone.
+
+### Configuration and environment overrides
+
+Settings live in `<config dir>/colab-dashboard/config.json`. Optional environment overrides (watchdog tick, upstream timeouts, OAuth/update endpoints, notifications, log format) are validated at startup; an invalid value is logged once as `config.env_invalid` and the default is used. If a newer config has values an older build cannot parse, the parsable settings are kept and a verbatim copy is saved as `config.json.unreadable.<ms>`. All variables, rollback behaviour and the updater rules are in [docs/backend-config.md](docs/backend-config.md).
+
+### Updates
+
+The in-app updater downloads only from GitHub hosts and installs an update only after its SHA-256 checksum verifies (`<asset>.sha256` / `SHA256SUMS`, or GitHub's asset digest for unsigned builds). If no checksum is available it refuses the update and the UI says so; install manually from Releases. Builds with `COLAB_DASHBOARD_UPDATE_PUBKEY` additionally require an Ed25519-signed checksum file. Release assets get their sidecars from `scripts/release-checksums.sh`. Details: [docs/backend-config.md](docs/backend-config.md#updater-verification-releases-checksums-signing).
 
 ---
 
@@ -318,4 +340,4 @@ Mapping rules:
 
 ## License
 
-MIT License. Individual Hugging Face model weights remain subject to their respective model licenses.
+MIT License, see [LICENSE](LICENSE). Individual Hugging Face model weights remain subject to their respective model licenses.

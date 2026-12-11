@@ -48,4 +48,12 @@ unseen --first visit--> open --Got it------------> finished   (persisted)
 3. Do not add a new auto-opening tour section without updating the e2e default state
    (`completed_tour_sections` in `e2e/conftest.py` and `e2e/harness/ui_bridge.py`). Otherwise the
    modal will cover e2e clicks.
-4. Run `cd ui && bun run test -- --run && bun run build`.
+4. Run `cd ui && bun run test -- --run && bun run lint && bun run build`.
+
+## Error text in the UI
+
+Show backend errors through the shared error mapper in `ui/src/i18n/errorMessages.ts` rather than raw text. `invoke` rejects with a
+`BackendError` (`code` + `message`, see `ui/src/api/backendError.ts`); the mapper picks a localized
+string by code first, then by English message patterns, and redacts home paths and tokens. Loading
+and error states should name the context and the next step. Backend error codes are documented in
+[backend-config.md](backend-config.md#error-codes).

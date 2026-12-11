@@ -1,7 +1,7 @@
 # Backend configuration, environment overrides, and version coexistence
 
 All overrides are optional and have safe defaults. Invalid values never abort startup;
-since this release each one is reported once at startup as a `config.env_invalid: ...`
+each one is reported once at startup as a `config.env_invalid: ...`
 warning in the log (see `src-tauri/src/env_check.rs`). Secrets are never echoed.
 
 ## Environment variables
@@ -23,6 +23,25 @@ warning in the log (see `src-tauri/src/env_check.rs`). Secrets are never echoed.
 | `COLAB_DISABLE_NOTIFICATIONS` | off | `1/true/yes/on` disables OS notifications (case-insensitive). |
 | `COLAB_DASHBOARD_LOG_FORMAT` | `compact` | `json` for structured logs. |
 | `RUST_LOG` | `colab_dashboard_lib=info` | Standard tracing filter; an unparsable value is reported and the default used. |
+
+## Error codes
+
+Tauri commands reject with `{"code": "<SCREAMING_SNAKE_CASE>", "message": "<English text>"}`
+(`src-tauri/src/errors.rs`). The `message` is the same text the command returned before codes
+existed. The UI (`ui/src/api/backendError.ts`, `BackendError`) maps `code` to a TR/EN message
+and shows the sanitized `message` for `UNKNOWN` or unrecognised codes.
+
+* Codes are append-only: never rename a wire value, only add new ones. A Rust test checks that
+  the UI's code list (`BACKEND_ERROR_CODES`) matches the backend enum, so add new codes to both.
+* Codes are attached only at the Tauri boundary by `ErrorCode::classify`, which matches the message
+  constants defined in `errors.rs`; internal helpers still return `Result<_, String>`. MCP tool
+  results, the OpenAI/Anthropic gateway, logs and service status text keep their existing
+  wording. Reword a message only together with its test.
+* Families: VM stop (`VM_STOP_FAILED`, `KILL_ALL_PARTIAL`, `STOP_FAILED`, `ALREADY_STOPPED`),
+  updater (`UPDATE_*`), auth/OAuth (`AUTH_REQUIRED`, `OAUTH_*`), ports (`PORT_RANGE`, `PORT_IN_USE`,
+  `BIND_FAILED`), service state (`SERVICE_SLEEPING`, `SERVICES_ACTIVE`), worker/network
+  (`WORKER_ERROR`, `STREAM_ERROR`, `CONNECTION_REFUSED`, `TIMEOUT`), accounts (`ACCOUNT_NOT_FOUND`).
+  The full list is in `ErrorCode`.
 
 ## Updater verification (releases, checksums, signing)
 
@@ -86,6 +105,23 @@ Every key is optional (`#[serde(default)]`); a missing key takes its default.
   `config.salvaged_unreadable_values` warning is logged. Restore that copy when moving forward again.
 * A file that is not a JSON object at all is renamed to `config.json.corrupt.<ms>` as before.
 
+### Writes: `save_config` and `update_config`
+
+Writes to `config.json` are serialized, so concurrent commands cannot lose each other's updates.
+`save_config` replaces the whole config with the caller's copy (kept for compatibility).
+`update_config` takes a JSON patch of top-level fields and applies it to the latest config:
+`services` are merged per service and per field, `null` clears an optional field, unknown fields
+are rejected. The Settings page saves only the fields the user changed through `update_config`,
+so a stale UI copy cannot overwrite custom models added meanwhile by the MCP add-model tool or
+tour progress. Non-positive CU limits are normalized to "unlimited" on load.
+
+### CU usage window
+
+The daily CU spend window belongs to a calendar day in the machine's **local** time zone and resets
+at local midnight (it used to use the UTC date). Snapshots persisted with a UTC date are migrated on
+load by deriving the day from `last_updated_at`, and CU burned on earlier days is not booked as
+today's spend after a restart.
+
 ### Feature flags
 
 Rollout flags are plain booleans in `config.json` (`auto_wake`, `fast_gpu_fallback`, `mcp_enabled`,
@@ -101,8 +137,21 @@ exits, so after an update the old process must be quit first.
 Both versions share config, data, and the API/MCP ports; run them side by side only with separate
 `XDG_CONFIG_HOME`/`XDG_RUNTIME_DIR` and different `api_port`/`mcp_port`.
 
-## Known gaps
+## Worker dependencies
 
-* Colab worker VMs install their Python packages unpinned (`pip_packages_for_service` in
-  `src-tauri/src/colab/worker.rs`) because they must track Colab's preinstalled torch stack; a
-  breaking upstream release can break a fresh runtime.
+Colab worker VMs install their Python packages from `colab-workers/requirements/*.txt`
+(`qwen_vl`, `flux`, `tts_base`, `tts_xtts`, `tts_chatterbox`, `tts_f5`, `tts_piper`), embedded in the
+binary at build time (`pip_packages_for_service` in `src-tauri/src/colab/worker.rs`). Rules, also stated
+at the top of each file:
+
+* `==` pins for packages Colab does not preinstall.
+* Ranges for packages Colab does preinstall, so pip keeps the VM's copy when it satisfies the range.
+* `torch`, `torchvision` and `torchaudio` are never listed; Colab's CUDA builds must stay.
+
+Known gap: the pins were validated with `pip install --dry-run` only, not on a real Colab VM.
+
+## Child processes
+
+SSH tunnels and CLI helpers are spawned in their own process group. On Linux each child also gets
+`PR_SET_PDEATHSIG(SIGTERM)`, so a tunnel does not outlive the app when it dies without running its
+cleanup (display connection lost, crash, SIGKILL, OOM kill).
