@@ -570,13 +570,23 @@ def apt_install(pkgs: Sequence[str]) -> None:
     for pkg in pkgs:
         if pkg not in APT_MAP.values():
             raise BootError(f"refusing to install {pkg!r}")
+    if not pkgs:
+        return
+    if shutil.which("apt-get") is None:
+        logger.warning("apt-get not available; cannot install %s", " ".join(pkgs))
+        return
     env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
     cmd = ["apt-get", "install", "-y", "--no-install-recommends", *pkgs]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env, check=False)
-    if proc.returncode != 0:
-        subprocess.run(["apt-get", "update"], capture_output=True, text=True, timeout=600, env=env, check=False)
+    try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env, check=False)
+        if proc.returncode != 0:
+            subprocess.run(["apt-get", "update"], capture_output=True, text=True, timeout=600, env=env, check=False)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("apt-get install %s failed: %s", " ".join(pkgs), exc)
+        return
     if proc.returncode != 0:
+        # Not fatal: a missing library shows up as a daemon start failure with a clear log.
         logger.warning("apt-get install %s failed: %s", " ".join(pkgs), proc.stderr.strip()[-400:])
 
 
@@ -736,12 +746,19 @@ def _now() -> float:
     return time.time()
 
 
-def _assert_event_loop_thread() -> asyncio.AbstractEventLoop:
-    """Daemon/batch processes are only spawned from the event-loop thread (liveness pipe, R8)."""
+def _assert_event_loop_thread(expected: Optional[asyncio.AbstractEventLoop] = None) -> asyncio.AbstractEventLoop:
+    """Daemon/batch processes are only spawned from the worker's event-loop thread (R8).
+
+    The liveness pipe (not PR_SET_PDEATHSIG, which fires when the spawning *thread* exits) ties the
+    children to the worker process; spawning from any other thread or loop is a programming error.
+    """
     try:
-        return asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
     except RuntimeError:
         raise AssertionError("Blender subprocesses must be started from the event-loop thread") from None
+    if expected is not None and loop is not expected:
+        raise AssertionError("Blender subprocesses must be started from the worker's own event loop")
+    return loop
 
 
 # --------------------------------------------------------------------------------------------
@@ -858,7 +875,7 @@ class Daemon:
         return open(path, "ab")
 
     async def start(self, restore: bool) -> Dict[str, Any]:
-        _assert_event_loop_thread()
+        _assert_event_loop_thread(self.rt._loop)
         s = self.rt.settings
         with contextlib.suppress(FileNotFoundError):
             os.unlink(s.socket_path)
@@ -1241,8 +1258,6 @@ class Runtime:
         if restored:
             fields["restored_from"] = restored
         self.update(**fields)
-        if hello.get("quarantined"):
-            self.update(daemon_state="degraded")
         if boot and restored:
             self.mark_scene_changed()
         return restored
@@ -1625,6 +1640,9 @@ class Runtime:
         job.finished_at = _now()
         if job.progress.get("phase") == "queued":
             job.progress = {**job.progress, "text": status}
+        # Snapshot first, so a client woken by `done` already sees busy=false (R3).
+        if self.snapshot.get("active_job_id") == job.job_id:
+            self.update(busy=False, active_job_id=None)
         job.done.set()
 
     # ---------------------------------------------------------------- runner
@@ -1845,7 +1863,7 @@ class Runtime:
         except ApiError as exc:
             self._finish(job, "failed", {"code": exc.code, "message": exc.message})
             return
-        _assert_event_loop_thread()
+        _assert_event_loop_thread(self._loop)
         expected = job.params["frame_list"]
         total = len(expected)
         env = self.child_env()
@@ -2483,6 +2501,9 @@ def autosave():
         deps = sorted(set(bpy.utils.blend_paths(absolute=True)))
     except Exception:
         deps = []
+    # Bundled asset libraries (e.g. 5.x essentials brushes) live in the install dir: not user deps.
+    install = os.path.dirname(os.path.realpath(getattr(bpy.app, "binary_path", "") or "/nonexistent/x"))
+    deps = [d for d in deps if not os.path.realpath(d).startswith(install + os.sep)]
     tmp = AUTOSAVE_DEPS + ".tmp"
     with open(tmp, "w") as fh:
         json.dump({"blend_paths": deps, "saved_at": time.time()}, fh)

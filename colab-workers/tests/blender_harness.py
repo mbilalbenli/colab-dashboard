@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 HERE = Path(__file__).resolve().parent
-WORKER = HERE.parent / "blender_server.py"
+# BLENDER_WORKER_UNDER_TEST lets a reviewer run this suite against another copy (e.g. the old stub).
+WORKER = Path(os.environ.get("BLENDER_WORKER_UNDER_TEST") or HERE.parent / "blender_server.py")
 DOUBLES = HERE / "blender_doubles"
 FAKE_BLENDER = DOUBLES / "fake_blender.py"
 TOKEN = "bwt-" + "ab" * 32
