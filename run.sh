@@ -87,6 +87,24 @@ if [[ "$NO_BUILD" == "false" ]] && needs_rebuild; then
   "$ROOT_DIR/scripts/prune-target.sh" || true
 fi
 
+# PIDs of running desktop app (GUI) instances only. The MCP stdio bridge (`--mcp`) and Blender CLI
+# runs share the executable name but belong to AI clients and terminals; they are never stopped.
+gui_pids() {
+  "$ROOT_DIR/scripts/gui-pids.sh" 2>/dev/null || true
+}
+
+gui_running() {
+  [[ -n "$(gui_pids)" ]]
+}
+
+signal_gui() {
+  local sig="$1" pid
+  while IFS= read -r pid; do
+    [[ -n "$pid" ]] || continue
+    kill "-$sig" "$pid" 2>/dev/null || true
+  done < <(gui_pids)
+}
+
 running_differs() {
   local expected
   expected="$(readlink -f "$BIN_PATH" 2>/dev/null || printf '%s' "$BIN_PATH")"
@@ -99,21 +117,21 @@ running_differs() {
         return 0
       fi
     fi
-  done < <(pgrep -x colab-dashboard 2>/dev/null || true)
+  done < <(gui_pids)
   return 1
 }
 
 if [[ "$DID_REBUILD" == "true" ]] || running_differs; then
-  if pgrep -x colab-dashboard >/dev/null 2>&1; then
+  if gui_running; then
     echo "[run] Stopping older running Colab Dashboard instance..."
-    pkill -TERM -x colab-dashboard 2>/dev/null || true
+    signal_gui TERM
     # Give it up to 10 s to shut down cleanly (tunnels, child processes) before forcing it.
     for _ in $(seq 1 20); do
-      pgrep -x colab-dashboard >/dev/null 2>&1 || break
+      gui_running || break
       sleep 0.5
     done
-    if pgrep -x colab-dashboard >/dev/null 2>&1; then
-      pkill -KILL -x colab-dashboard 2>/dev/null || true
+    if gui_running; then
+      signal_gui KILL
       sleep 0.5
     fi
   fi
