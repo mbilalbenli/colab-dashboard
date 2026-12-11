@@ -115,6 +115,18 @@ fn failure_body(reason: &str, is_tr: bool) -> String {
             ErrorCode::ConnectionRefused => {
                 Some("Bağlantı reddedildi. Servisin çalıştığından emin olup tekrar deneyin.")
             }
+            ErrorCode::BlenderModelNotAllowed => Some(
+                "Bu Blender sürümü desteklenmiyor. Listeden yerleşik Blender sürümlerinden birini seçin.",
+            ),
+            ErrorCode::BlenderGpuMismatch => Some(
+                "Çalışan Blender oturumu farklı bir GPU kullanıyor. Sahneyi korumak için oturum durdurulmadı; GPU değiştirmek için önce Blender'ı durdurun.",
+            ),
+            ErrorCode::DriveNotMounted => Some(
+                "Google Drive bu VM'e bağlı değil. Drive bağlamayı açıp Blender'ı yeniden başlatın veya yerel bir yol kullanın.",
+            ),
+            ErrorCode::WorkerTokenDeliveryFailed => Some(
+                "Servis erişim anahtarı Colab VM'e iletilemedi. Servisi yeniden başlatmayı deneyin.",
+            ),
             _ => None,
         };
         if let Some(text) = tr {
@@ -533,6 +545,27 @@ async fn dispatch_os_notification(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blender_failures_have_turkish_bodies_and_labels() {
+        use crate::errors::{
+            BLENDER_GPU_MISMATCH_PREFIX, BLENDER_MODEL_NOT_ALLOWED_PREFIX, DRIVE_NOT_MOUNTED_PREFIX,
+            WORKER_TOKEN_DELIVERY_FAILED_PREFIX,
+        };
+        for (prefix, needle) in [
+            (BLENDER_GPU_MISMATCH_PREFIX, "farklı bir GPU"),
+            (BLENDER_MODEL_NOT_ALLOWED_PREFIX, "desteklenmiyor"),
+            (DRIVE_NOT_MOUNTED_PREFIX, "Google Drive"),
+            (WORKER_TOKEN_DELIVERY_FAILED_PREFIX, "iletilemedi"),
+        ] {
+            let reason = format!("{prefix}: details bwt-0123456789abcdef0123");
+            let tr = failure_body(&reason, true);
+            assert!(tr.contains(needle), "{prefix}: {tr}");
+            assert!(!tr.contains("bwt-"), "{tr}");
+        }
+        assert_eq!(service_label(ServiceId::Blender, true), "Blender 3D");
+        assert_eq!(service_label(ServiceId::Blender, false), "Blender 3D");
+    }
 
     #[test]
     fn sanitize_strips_ansi_and_truncates_cleanly() {
