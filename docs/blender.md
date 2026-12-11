@@ -10,6 +10,19 @@ Blender process on the VM; you send Python, ask for previews and renders, and ex
 - Render engine: Cycles (OPTIX, then CUDA, then CPU). EEVEE is not supported in this release.
 - Operations: `exec`, `preview`, `render`, `export` (`glb`, `obj.zip`, `fbx`, `stl`, `blend`), `scene`, `reset`, `save`, `open`, `batch`, file transfer and Drive flush.
 
+## Validation status
+
+- Validated on a real Colab VM on 2026-12-11: Blender 5.2.5 on a **Tesla T4** with Cycles on
+  **OPTIX**. The run covered start, `exec`, `preview`, `render`, `export` (`glb`, `obj.zip`),
+  `save drive:` and `flush`, a 24-frame `batch` to Drive with resume, Ctrl+C cancel, `stop` with
+  a rescue copy, re-attach after an app restart, `restore latest`, a 500 MB `pull`, and the
+  skill and CLI shortcut installers.
+- **L4 (the default GPU) has not been validated on a live VM yet**: no L4 was available during
+  the run, so the app fell back to T4 as designed. A100, H100 and G4 have not been run live
+  either, and neither has the Blender 4.5 LTS backup build through the full pipeline.
+- The live run was on Linux. The Windows build of the CLI and the installers has not been run
+  against a live VM.
+
 ## Quick start
 
 1. Start the Colab Dashboard app and sign in to a Colab account as usual.
@@ -43,12 +56,13 @@ last autosave.
 
 From the Blender service card in the app:
 
-- **CLI shortcut** installs `colab-blender` (a tiny launcher for `colab-dashboard blender`).
-  On Linux it goes to `~/.local/bin/colab-blender`; on Windows to a `colab-blender.cmd` under
+- **Install CLI Shortcut** installs `colab-blender` (a tiny launcher for `colab-dashboard blender`).
+  The `.deb` package already ships it as `/usr/bin/colab-blender`, so there the card offers no
+  separate shortcut. On Linux it goes to `~/.local/bin/colab-blender`; on Windows to a `colab-blender.cmd` under
   the user's local programs folder. Nothing is added to PATH automatically. The launcher records
-  the app version that wrote it: after an app update the card offers **Update CLI shortcut**,
-  and **Repair CLI shortcut** when it points at an app that moved or no longer exists.
-- **Skill** installs `skills/colab-blender/SKILL.md` for Claude Code
+  the app version that wrote it: after an app update the card offers **Update CLI Shortcut**,
+  and **Repair CLI Shortcut** when it points at an app that moved or no longer exists.
+- **Install / Update Skill** installs `skills/colab-blender/SKILL.md` for Claude Code
   (`~/.claude/skills/colab-blender/`), Codex (`~/.agents/skills/colab-blender/`),
   Antigravity (`~/.gemini/config/skills/colab-blender/`) or a custom folder. For a custom
   folder enter the full path of an existing skills folder; the skill goes into `colab-blender/`
@@ -84,21 +98,39 @@ Connection: the CLI uses `--url` or `COLAB_DASHBOARD_URL`; otherwise `http://127
 | Command | Purpose |
 | --- | --- |
 | `status [--json]` | Service state, GPU, Blender version, Drive and dirty-scene flags. |
-| `start [--gpu T4\|L4\|A100\|H100\|G4] [--no-wait]` | Boot (or re-attach to) the VM. Prints the real GPU and `restored_from`. |
-| `stop [--force]` | Flush Drive, rescue an unsaved scene to the local machine, then stop. |
+| `start [--gpu T4\|L4\|A100\|H100\|G4] [--no-wait] [--wait SECS]` | Boot (or re-attach to) the VM and wait until it is ready (up to 20 minutes by default, then exit 75). Prints the real GPU and `restored_from`. |
+| `stop [--force]` | Flush Drive, rescue an unsaved scene to the local machine, then stop. With unsaved changes a terminal asks first; `--force` does not ask (the rescue copy is still taken). |
 | `restore [latest\|<name>]` | Upload a local rescue copy and open it. |
-| `exec (<code> \| --file p \| -) [--args json]` | Run Python in the persistent session. `ARGS` in, `RESULT` out. |
+| `exec (<code> \| --file p \| -) [--args json]` | Run Python in the persistent session (`-` reads stdin). `ARGS` in, `RESULT` out as JSON on stdout; `print()` output and tracebacks on stderr. |
 | `preview -o out.png [--res WxH] [--samples N]` | Fast low-sample preview. |
 | `render -o out.png [--res] [--samples] [--frame] [--pre-file p] [--engine cycles]` | Full render. |
 | `export -o model.(glb\|obj.zip\|fbx\|stl\|blend) [--selected]` | Export the scene. |
 | `scene [--json]`, `reset [--empty]`, `save <name\|drive:rel>`, `open <name\|drive:rel>` | Scene operations. |
-| `push <local> [remote]`, `pull <remote> <local>`, `ls [prefix] [--root workspace\|outputs\|drive]` | File transfer (push limit 64 MiB). |
+| `push <local> [remote]` | Upload a file into the VM workspace (64 MiB limit; never to Drive). |
+| `pull <remote> <local> [--root workspace\|outputs\|drive]` | Download a file and verify its checksum. |
+| `ls [prefix] [--root workspace\|outputs\|drive] [--json]` | List files (default root: workspace). |
 | `batch --blend drive:.. --out drive:.. --frames 1-60,70 [--samples] [--res] [--trust-blend-scripts]` | Render frames straight to Drive. |
-| `job <id> [--wait N]`, `cancel <id>` | Follow or cancel a job. |
+| `job <id> [-o out] [--wait N]`, `cancel <id>` | Follow a job to its end (and save its output), or cancel it. |
 | `flush` | Force and verify the Drive upload. |
 
-Add `--json` for one JSON document on stdout. The job's own stdout and stderr go to the CLI's
-stderr. Ctrl+C cancels the active job.
+Global options, valid with every command:
+
+| Option | Meaning |
+| --- | --- |
+| `--json` | One JSON document on stdout. |
+| `--wait SECS` | How long to follow a job (default 100 s) or a start (default 1200 s) before exit 75. The job or boot keeps running. |
+| `--timeout SECS` | Server-side limit for the job; when it is reached the job ends and the CLI exits 4. |
+| `--url URL` | Gateway address (default: the app on `127.0.0.1`). |
+| `--api-key-file F` | Key file with mode 0600. |
+| `--verbose` | Show the HTTP requests (the key is never printed). |
+| `--version` | Print the version. |
+
+The job's own stdout and stderr go to the CLI's stderr. Ctrl+C cancels the active job.
+
+Path forms differ by command: `save`, `open` and `batch` take a workspace name or a `drive:`
+path. `push`, `pull` and `ls` take a plain path inside a root; for Drive that is `--root drive`
+with a path relative to MyDrive, for example `pull renders/frame_0001.png f.png --root drive`.
+A `drive:` prefix on those three commands is refused (exit 2) with the right form.
 
 `colab-blender --help` lists every command; `colab-blender <command> --help` (or
 `colab-blender help <command>`) explains one. `colab-blender --version` prints the app version
@@ -112,14 +144,14 @@ the next step to take.
 | --- | --- |
 | 0 | Success |
 | 1 | Job failed (bpy/script error, `frames_missing`), job cancelled from another client, `stop` failed (`stop_failed`) or was declined at the prompt |
-| 2 | Usage error (bad argument; 400, 413, 422) |
-| 3 | Auth or config error (401/403, no key, non-loopback URL) |
-| 4 | Server-side timeout (job `timed_out`) |
+| 2 | Usage error (bad argument, a remote file that does not exist; 400, 404, 413, 422) |
+| 3 | Auth or config error (401/403, no key, key file with a non-loopback URL) |
+| 4 | Server-side timeout (job `timed_out`, see `--timeout`) |
 | 5 | Gateway unreachable (app is not running) |
-| 6 | Service not ready (not running, starting or loading; retryable), or `start failed: ...` when a start is refused or its boot fails (not retryable as is) |
+| 6 | Service not ready (not running, starting, loading or job queue full; retryable), or `start failed: ...` when a start is refused or its boot fails (not retryable as is) |
 | 7 | Drive missing or Drive I/O error (412, `drive_io_error`, `drive_sync_timeout`) |
 | 8 | VM or job lost (`instance_id` changed, job 404, `lost`): run `start`, then `restore latest` if needed |
-| 75 | Job or `stop` still running: reconnect with `job <id>` or check `status` |
+| 75 | Job, `start` or `stop` still running (`--wait` exceeded): reconnect with `job <id>`, or check `status` |
 | 130 | Cancelled with Ctrl+C |
 
 ## Google Drive
@@ -134,6 +166,8 @@ return exit 7.
 - `save drive:` is not durable until upload is verified. `flush` (also run by `stop`) compares
   checksums with rclone. When the notebook Drive client is used, sync is reported as
   `unverified` and the scene stays dirty, so `stop` always takes a rescue copy.
+- `push` writes into the VM workspace, which is lost when the VM stops. To put a local `.blend`
+  on Drive: `push scene.blend`, `open scene.blend`, `save drive:<path>.blend`.
 - Batch renders write `frame_####.png` into the output folder and resume on rerun. Frame lists use the `1-60,70` style (not `1..60`); at most 10000 frames per job, with a warning above 5000.
 - Embedded `.blend` scripts do not run unless `--trust-blend-scripts` is given.
 
