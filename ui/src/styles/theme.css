@@ -4005,3 +4005,71 @@ select:focus-visible,
   gap: 4px;
   flex-shrink: 0;
 }
+
+/* Blender service card */
+.service-icon-box.blender {
+  background: rgba(249, 115, 22, 0.14);
+  color: #fdba74;
+}
+.blender-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 10px;
+}
+.blender-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.blender-hint {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.blender-skill-modal {
+  max-width: 560px;
+}
+.blender-skill-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-input);
+}
+.blender-skill-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.blender-skill-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.blender-skill-versions {
+  display: flex;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.blender-skill-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  color: #fbbf24;
+}
+.blender-skill-ok {
+  font-size: 12px;
+  color: #34d399;
+  word-break: break-all;
+}

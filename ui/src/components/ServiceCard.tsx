@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Box,
   Check,
   Clock,
   ExternalLink,
@@ -34,6 +35,14 @@ import { DarkSelect, type DarkSelectOption } from './DarkSelect';
 import { computeBootPercent, getBootStageLabel } from './WakeStatusCard';
 import { formatStatusMessage, formatUserError, mentionsRunningVm } from '../i18n/errorMessages';
 import { formatNumber } from '../lib/format';
+import { BlenderCardExtras } from './BlenderCardExtras';
+
+const ICON_BOX_CLASS: Record<ServiceId, string> = {
+  qwen_vl: 'qwen',
+  flux: 'flux',
+  tts_tr: 'tts',
+  blender: 'blender',
+};
 
 interface ServiceCardProps {
   serviceId: ServiceId;
@@ -190,8 +199,8 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
     badge: m.recommended_gpu,
   }));
 
-  const iconBoxClass =
-    serviceId === 'qwen_vl' ? 'qwen' : serviceId === 'flux' ? 'flux' : 'tts';
+  const iconBoxClass = ICON_BOX_CLASS[serviceId];
+  const isBlender = serviceId === 'blender';
 
   const progress = runtime.progress;
   const showProgress =
@@ -239,6 +248,7 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
             {serviceId === 'qwen_vl' && <MessageSquare size={17} />}
             {serviceId === 'flux' && <ImageIcon size={17} />}
             {serviceId === 'tts_tr' && <Volume2 size={17} />}
+            {isBlender && <Box size={17} />}
           </div>
           <h3>{meta.title}</h3>
         </div>
@@ -450,7 +460,8 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
         </div>
       )}
 
-      {useDriveCache &&
+      {!isBlender &&
+        useDriveCache &&
         driveStatus === 'auth_required' &&
         driveAuthUrl &&
         (isStarting || progress?.stage === 'mounting_drive') && (
@@ -568,7 +579,7 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
           )}
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-          {useDriveCache !== undefined && (
+          {!isBlender && useDriveCache !== undefined && (
             <span
               className={`drive-chip ${useDriveCache ? driveStatus : 'off'}`}
               data-testid="service-drive-indicator"
@@ -639,17 +650,21 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
           </button>
         )}
 
-        <button
-          type="button"
-          className="btn"
-          style={{ flex: '0 0 auto' }}
-          onClick={onOpenPlayground}
-          title={t.services.openPlayground}
-        >
-          <ExternalLink size={14} />
-          {t.services.openPlayground}
-        </button>
+        {!isBlender && (
+          <button
+            type="button"
+            className="btn"
+            style={{ flex: '0 0 auto' }}
+            onClick={onOpenPlayground}
+            title={t.services.openPlayground}
+          >
+            <ExternalLink size={14} />
+            {t.services.openPlayground}
+          </button>
+        )}
       </div>
+
+      {isBlender && <BlenderCardExtras t={t} runtime={runtime} />}
     </div>
   );
 };
