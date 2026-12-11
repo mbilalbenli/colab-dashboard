@@ -490,7 +490,12 @@ async fn check_blender_error_vm(state: &Arc<AppState>, loop_state: &mut Watchdog
         .await;
     let st = Arc::clone(state);
     tokio::spawn(async move {
-        if let Err(e) = colab::stop_service_with_reason(&st, svc, PreStopReason::Idle).await {
+        // The rescue notification (if any) only says a scene copy was taken; this one says why
+        // the VM went away, or that it could not be stopped and may still be billing.
+        let stop_error = colab::stop_service_with_reason(&st, svc, PreStopReason::Idle)
+            .await
+            .err();
+        if let Some(e) = &stop_error {
             st.push_log(
                 Some(svc),
                 LogLevel::Error,
@@ -498,6 +503,14 @@ async fn check_blender_error_vm(state: &Arc<AppState>, loop_state: &mut Watchdog
             )
             .await;
         }
+        crate::notifications::send_system_notification(
+            &st,
+            crate::notifications::NotificationEvent::BlenderErrorVmStopped {
+                minutes,
+                stop_error,
+            },
+        )
+        .await;
     });
 }
 
@@ -1123,13 +1136,25 @@ async fn check_idle_timeouts(state: &Arc<AppState>) {
             .await;
         let st = Arc::clone(state);
         tokio::spawn(async move {
-            if let Err(e) = colab::stop_service_with_reason(&st, svc, PreStopReason::Idle).await {
-                st.push_log(
-                    Some(svc),
-                    LogLevel::Error,
-                    format!("Idle auto-stop of {svc} failed: {e}"),
-                )
-                .await;
+            match colab::stop_service_with_reason(&st, svc, PreStopReason::Idle).await {
+                Ok(()) => {
+                    crate::notifications::send_system_notification(
+                        &st,
+                        crate::notifications::NotificationEvent::ServiceAutoStopped {
+                            service: svc,
+                            idle_minutes: mins,
+                        },
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    st.push_log(
+                        Some(svc),
+                        LogLevel::Error,
+                        format!("Idle auto-stop of {svc} failed: {e}"),
+                    )
+                    .await;
+                }
             }
         });
     }
@@ -2698,5 +2723,135 @@ sys.exit(0)
             ServiceStatus::Sleeping
         );
         assert_eq!(state.blender_last_rescue().unwrap().reason, "guardrail");
+    }
+
+    #[cfg(unix)]
+    async fn wait_for_notification(state: &Arc<AppState>, title: &str) -> Vec<String> {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let sent = state.sent_notifications();
+                if sent.iter().any(|n| n.title == title) {
+                    break sent.into_iter().map(|n| n.title).collect();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "no `{title}` notification; sent: {:?}",
+                state.sent_notifications()
+            )
+        })
+    }
+
+    /// D9 used to stop the VM without a word of its own: the user only saw a rescue alert (or
+    /// nothing) and a card that went back to Sleeping. An idle stop said nothing either.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_stops_notify_with_their_own_reason() {
+        use crate::test_support::{MockColabPathGuard, COLAB_PATH_LOCK};
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        // `exec` fails (no tunnel-less rescue); `stop` fails while `fail-stop` exists.
+        let mock = MockColabPathGuard::new(
+            "#!/usr/bin/env python3\nimport os, sys\nbase = os.path.dirname(os.path.abspath(__file__))\nif sys.argv[1:2] == ['exec']:\n    sys.stdin.read()\n    sys.exit(1)\nif sys.argv[1:2] == ['stop'] and os.path.exists(os.path.join(base, 'fail-stop')):\n    sys.stderr.write('boom')\n    sys.exit(1)\nsys.exit(0)\n",
+        );
+        let blender_in_error = || async {
+            let state = AppState::new(AppConfig {
+                language: "en".into(),
+                ..Default::default()
+            });
+            {
+                let mut svcs = state.services.write().await;
+                let rt = svcs.get_mut(&ServiceId::Blender).unwrap();
+                rt.status = ServiceStatus::Error;
+                rt.local_port = crate::test_support::unique_free_port();
+            }
+            state
+        };
+        let overdue = || WatchdogLoopState {
+            blender_error_episode: Some(BlenderErrorEpisode {
+                since: Utc::now() - chrono::Duration::minutes(20),
+                after_boot: false,
+            }),
+            blender_last_status: Some(ServiceStatus::Error),
+            blender_session_live: true,
+            ..Default::default()
+        };
+
+        // 1. D9 stop succeeds: its own notification names the Error state, not idleness.
+        let state = blender_in_error().await;
+        check_blender_error_vm(&state, &mut overdue()).await;
+        let titles = wait_for_notification(&state, "Blender 3D Auto-Stopped").await;
+        let sent = state.sent_notifications();
+        let own = sent
+            .iter()
+            .find(|n| n.title == "Blender 3D Auto-Stopped")
+            .unwrap();
+        assert!(own.body.contains("error state for 15 min"), "{own:?}");
+        assert_eq!(own.urgency, crate::notifications::NotificationUrgency::Normal);
+        assert!(
+            !titles.iter().any(|t| t.contains("Could Not Be Stopped")),
+            "{titles:?}"
+        );
+        // The failed rescue attempt keeps its own alert, worded for a stop.
+        let rescue = sent
+            .iter()
+            .find(|n| n.title == "Blender Scene Not Rescued")
+            .expect("rescue alert");
+        assert!(rescue.body.contains("before the VM stopped"), "{rescue:?}");
+        assert_eq!(
+            state.services.read().await[&ServiceId::Blender].status,
+            ServiceStatus::Sleeping
+        );
+
+        // 2. D9 stop fails: a critical alert says the VM may still be billing.
+        std::fs::write(mock.dir.join("fail-stop"), "").unwrap();
+        let state = blender_in_error().await;
+        check_blender_error_vm(&state, &mut overdue()).await;
+        wait_for_notification(&state, "Blender VM Could Not Be Stopped").await;
+        let sent = state.sent_notifications();
+        let failed = sent
+            .iter()
+            .find(|n| n.title == "Blender VM Could Not Be Stopped")
+            .unwrap();
+        assert_eq!(
+            failed.urgency,
+            crate::notifications::NotificationUrgency::Critical
+        );
+        assert!(failed.body.contains("may still be running"), "{failed:?}");
+        assert!(
+            !sent.iter().any(|n| n.title == "Blender 3D Auto-Stopped"),
+            "{sent:?}"
+        );
+        std::fs::remove_file(mock.dir.join("fail-stop")).unwrap();
+
+        // 3. A plain idle stop says so (the event existed but was never sent).
+        let mut cfg = AppConfig {
+            language: "en".into(),
+            ..Default::default()
+        };
+        cfg.services
+            .get_mut(&ServiceId::Blender)
+            .unwrap()
+            .idle_timeout_minutes = 5;
+        let state = AppState::new(cfg);
+        {
+            let mut svcs = state.services.write().await;
+            let rt = svcs.get_mut(&ServiceId::Blender).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.local_port = crate::test_support::unique_free_port();
+            let old = Utc::now() - chrono::Duration::minutes(30);
+            rt.started_at = Some(old);
+            rt.last_activity_at = Some(old);
+        }
+        check_idle_timeouts(&state).await;
+        wait_for_notification(&state, "Blender 3D Auto-Stopped").await;
+        let sent = state.sent_notifications();
+        let idle = sent
+            .iter()
+            .find(|n| n.title == "Blender 3D Auto-Stopped")
+            .unwrap();
+        assert!(idle.body.contains("after 5 min idle"), "{idle:?}");
     }
 }

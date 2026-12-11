@@ -40,6 +40,17 @@ pub enum NotificationEvent {
         file_name: Option<String>,
         /// Rescue error code (`budget_exceeded`, `transport_unavailable`, ...) otherwise.
         error: Option<String>,
+        /// Why the hook ran. A `Relaunch` restarts only the worker: the VM keeps running, so
+        /// the text must not say it stopped.
+        reason: crate::blender_gateway::PreStopReason,
+    },
+    /// The watchdog stopped (or failed to stop) a Blender VM that sat in Error while its Colab
+    /// session kept running and billing (D9).
+    BlenderErrorVmStopped {
+        /// Minutes Blender spent in Error before the stop.
+        minutes: u64,
+        /// Why the stop failed; `None` when the VM was stopped.
+        stop_error: Option<String>,
     },
     TestNotification,
 }
@@ -169,6 +180,67 @@ fn guardrail_body(reason: &str, is_tr: bool) -> String {
     }
 }
 
+/// A rescue error code as a short phrase the user can act on; unknown codes are shown as they
+/// are (redacted), so nothing is hidden.
+fn rescue_error_text(error: Option<&str>, is_tr: bool) -> String {
+    let code = error.unwrap_or("unknown").trim();
+    let known = match (code, is_tr) {
+        ("budget_exceeded", true) => Some("süre yetmedi"),
+        ("budget_exceeded", false) => Some("it ran out of time"),
+        ("too_large", true) => Some("dosya çok büyük"),
+        ("too_large", false) => Some("the file is too large"),
+        ("transport_unavailable", true) => Some("VM'e ulaşılamadı"),
+        ("transport_unavailable", false) => Some("the VM could not be reached"),
+        _ => None,
+    };
+    match known {
+        // The code stays visible: it is what the logs and `status --json` report.
+        Some(text) => format!("{text}: {code}"),
+        None => redact_reason(code),
+    }
+}
+
+/// Body of the Blender rescue notification, worded for what actually happens next: a stop
+/// (user, idle, guardrail, kill-all) or a worker relaunch on a VM that keeps running.
+fn blender_rescue_body(
+    file_name: Option<&str>,
+    error: Option<&str>,
+    reason: crate::blender_gateway::PreStopReason,
+    is_tr: bool,
+) -> String {
+    let relaunch = reason == crate::blender_gateway::PreStopReason::Relaunch;
+    match (file_name, relaunch, is_tr) {
+        (Some(name), false, true) => format!(
+            "VM durdurulmadan önce kaydedilmemiş sahne {name} olarak saklandı; `colab-blender restore` ile geri yükleyin."
+        ),
+        (Some(name), false, false) => format!(
+            "The unsaved scene was saved as {name} before the VM stopped; load it back with `colab-blender restore`."
+        ),
+        (Some(name), true, true) => format!(
+            "Blender yeniden başlatılıyor, VM açık kalıyor. Kaydedilmemiş sahne {name} olarak saklandı; gerekirse `colab-blender restore` ile geri yükleyin."
+        ),
+        (Some(name), true, false) => format!(
+            "Blender is restarting on the same VM, which keeps running. The unsaved scene was saved as {name}; load it back with `colab-blender restore` if needed."
+        ),
+        (None, false, true) => format!(
+            "VM durdurulmadan önce kaydedilmemiş sahne yerel olarak saklanamadı ({}).",
+            rescue_error_text(error, true)
+        ),
+        (None, false, false) => format!(
+            "The unsaved scene could not be copied locally before the VM stopped ({}).",
+            rescue_error_text(error, false)
+        ),
+        (None, true, true) => format!(
+            "Blender yeniden başlatılıyor, VM açık kalıyor. Kaydedilmemiş sahne önce yerel olarak saklanamadı ({}).",
+            rescue_error_text(error, true)
+        ),
+        (None, true, false) => format!(
+            "Blender is restarting on the same VM, which keeps running. The unsaved scene could not be copied locally first ({}).",
+            rescue_error_text(error, false)
+        ),
+    }
+}
+
 pub fn format_notification(event: &NotificationEvent, language: &str) -> NotificationPayload {
     let is_tr = language.trim().eq_ignore_ascii_case("tr");
     match event {
@@ -273,47 +345,69 @@ pub fn format_notification(event: &NotificationEvent, language: &str) -> Notific
             body: failure_body(reason, is_tr),
             urgency: NotificationUrgency::Critical,
         },
-        NotificationEvent::BlenderSceneRescued { file_name, error } => match file_name {
-            Some(name) => NotificationPayload {
-                title: if is_tr {
-                    "Blender Sahnesi Kurtarıldı".to_string()
-                } else {
-                    "Blender Scene Rescued".to_string()
-                },
+        NotificationEvent::BlenderSceneRescued {
+            file_name,
+            error,
+            reason,
+        } => {
+            let saved = file_name.is_some();
+            let title = match (saved, is_tr) {
+                (true, true) => "Blender Sahnesi Kurtarıldı",
+                (true, false) => "Blender Scene Rescued",
+                (false, true) => "Blender Sahnesi Kurtarılamadı",
+                (false, false) => "Blender Scene Not Rescued",
+            };
+            NotificationPayload {
+                title: title.to_string(),
                 body: sanitize_notification_text(
-                    &if is_tr {
-                        format!(
-                            "VM durdurulmadan önce kaydedilmemiş sahne {name} olarak saklandı; `colab-blender restore` ile geri yükleyin."
-                        )
-                    } else {
-                        format!(
-                            "The unsaved scene was saved as {name} before the VM stopped; load it back with `colab-blender restore`."
-                        )
-                    },
-                    180,
+                    &blender_rescue_body(file_name.as_deref(), error.as_deref(), *reason, is_tr),
+                    220,
                 ),
-                urgency: NotificationUrgency::Normal,
-            },
+                urgency: if saved {
+                    NotificationUrgency::Normal
+                } else {
+                    NotificationUrgency::Critical
+                },
+            }
+        }
+        NotificationEvent::BlenderErrorVmStopped {
+            minutes,
+            stop_error,
+        } => match stop_error {
             None => NotificationPayload {
                 title: if is_tr {
-                    "Blender Sahnesi Kurtarılamadı".to_string()
+                    "Blender 3D Otomatik Durduruldu".to_string()
                 } else {
-                    "Blender Scene Not Rescued".to_string()
+                    "Blender 3D Auto-Stopped".to_string()
                 },
-                body: sanitize_notification_text(
-                    &if is_tr {
-                        format!(
-                            "VM durdurulmadan önce kaydedilmemiş sahne yerel olarak saklanamadı ({}).",
-                            error.as_deref().unwrap_or("unknown")
-                        )
-                    } else {
-                        format!(
-                            "The unsaved scene could not be copied locally before the VM stopped ({}).",
-                            error.as_deref().unwrap_or("unknown")
-                        )
-                    },
-                    180,
-                ),
+                body: if is_tr {
+                    format!(
+                        "Blender {minutes} dakikadır hata durumundaydı ama Colab VM'i çalışmaya devam ediyordu. CU tasarrufu için VM durduruldu; `colab-blender start` ile yeniden başlatabilirsiniz."
+                    )
+                } else {
+                    format!(
+                        "Blender was in an error state for {minutes} min while its Colab VM kept running. The VM was stopped to save compute units; start it again with `colab-blender start`."
+                    )
+                },
+                urgency: NotificationUrgency::Normal,
+            },
+            Some(reason) => NotificationPayload {
+                title: if is_tr {
+                    "Blender VM'i Durdurulamadı".to_string()
+                } else {
+                    "Blender VM Could Not Be Stopped".to_string()
+                },
+                body: if is_tr {
+                    format!(
+                        "Blender {minutes} dakikadır hata durumunda ve Colab VM'i hâlâ çalışıp CU harcıyor olabilir. Uygulamada Durdur'u deneyin. ({})",
+                        sanitize_notification_text(&redact_reason(reason), 80)
+                    )
+                } else {
+                    format!(
+                        "Blender has been in an error state for {minutes} min and its Colab VM may still be running and using compute units. Try Stop in the app. ({})",
+                        sanitize_notification_text(&redact_reason(reason), 80)
+                    )
+                },
                 urgency: NotificationUrgency::Critical,
             },
         },
@@ -620,9 +714,11 @@ mod tests {
 
     #[test]
     fn blender_rescue_notifications_are_localized() {
+        use crate::blender_gateway::PreStopReason;
         let saved = NotificationEvent::BlenderSceneRescued {
             file_name: Some("20261211T101500123Z.blend".into()),
             error: None,
+            reason: PreStopReason::Idle,
         };
         let tr = format_notification(&saved, "tr");
         assert_eq!(tr.title, "Blender Sahnesi Kurtarıldı");
@@ -635,6 +731,7 @@ mod tests {
         let failed = NotificationEvent::BlenderSceneRescued {
             file_name: None,
             error: Some("budget_exceeded".into()),
+            reason: PreStopReason::Guardrail,
         };
         let tr = format_notification(&failed, "tr");
         assert_eq!(tr.title, "Blender Sahnesi Kurtarılamadı");
@@ -644,6 +741,100 @@ mod tests {
             format_notification(&failed, "en").title,
             "Blender Scene Not Rescued"
         );
+    }
+
+    /// A relaunch restarts the worker on a VM that keeps running: the notification must not
+    /// claim the VM stopped. Every real stop reason keeps the "before the VM stopped" wording.
+    #[test]
+    fn blender_rescue_notification_matches_the_reason() {
+        use crate::blender_gateway::PreStopReason;
+        let name = "20261211T101500123Z.blend";
+        let event = |reason, saved: bool| NotificationEvent::BlenderSceneRescued {
+            file_name: saved.then(|| name.to_string()),
+            error: (!saved).then(|| "transport_unavailable".to_string()),
+            reason,
+        };
+        for saved in [true, false] {
+            for reason in [
+                PreStopReason::User,
+                PreStopReason::Idle,
+                PreStopReason::Guardrail,
+                PreStopReason::KillAll,
+            ] {
+                let en = format_notification(&event(reason, saved), "en").body;
+                assert!(en.contains("before the VM stopped"), "{reason:?}: {en}");
+                assert!(!en.contains("keeps running"), "{reason:?}: {en}");
+                let tr = format_notification(&event(reason, saved), "tr").body;
+                assert!(tr.contains("VM durdurulmadan önce"), "{reason:?}: {tr}");
+                assert!(!tr.contains("açık kalıyor"), "{reason:?}: {tr}");
+            }
+            let en = format_notification(&event(PreStopReason::Relaunch, saved), "en").body;
+            assert!(!en.contains("VM stopped"), "{en}");
+            assert!(en.contains("restarting") && en.contains("keeps running"), "{en}");
+            let tr = format_notification(&event(PreStopReason::Relaunch, saved), "tr").body;
+            assert!(!tr.contains("durdurulmadan"), "{tr}");
+            assert!(tr.contains("yeniden başlatılıyor") && tr.contains("VM açık kalıyor"), "{tr}");
+            for body in [&en, &tr] {
+                // Nothing is cut off: the file name / error code and the last word survive.
+                assert!(!body.ends_with('…'), "{body}");
+                if saved {
+                    assert!(body.contains(name) && body.contains("colab-blender restore"), "{body}");
+                } else {
+                    assert!(body.contains("transport_unavailable"), "{body}");
+                }
+            }
+        }
+        // Known error codes are explained in the user's language; the code stays visible.
+        let failed = |code: &str, lang: &str| {
+            format_notification(
+                &NotificationEvent::BlenderSceneRescued {
+                    file_name: None,
+                    error: Some(code.to_string()),
+                    reason: PreStopReason::User,
+                },
+                lang,
+            )
+            .body
+        };
+        assert!(failed("budget_exceeded", "tr").contains("süre yetmedi: budget_exceeded"));
+        assert!(failed("budget_exceeded", "en").contains("ran out of time: budget_exceeded"));
+        assert!(failed("too_large", "tr").contains("dosya çok büyük"));
+        assert!(failed("too_large", "en").contains("too large"));
+        assert!(failed("transport_unavailable", "tr").contains("VM'e ulaşılamadı"));
+        // Free-form errors are redacted like every other tool output.
+        let odd = failed("cannot write rescue file: /home/someone/x bwt-0123456789abcdef0123", "en");
+        assert!(!odd.contains("bwt-0123") && !odd.contains("/home/someone"), "{odd}");
+    }
+
+    #[test]
+    fn blender_error_vm_stop_notification_is_localized() {
+        let stopped = NotificationEvent::BlenderErrorVmStopped {
+            minutes: 15,
+            stop_error: None,
+        };
+        let en = format_notification(&stopped, "en");
+        assert_eq!(en.title, "Blender 3D Auto-Stopped");
+        assert!(en.body.contains("error state for 15 min"), "{en:?}");
+        assert!(en.body.contains("colab-blender start"), "{en:?}");
+        assert!(!en.body.contains("idle"), "an Error stop is not an idle stop: {en:?}");
+        assert_eq!(en.urgency, NotificationUrgency::Normal);
+        let tr = format_notification(&stopped, "tr");
+        assert_eq!(tr.title, "Blender 3D Otomatik Durduruldu");
+        assert!(tr.body.contains("15 dakikadır hata durumundaydı"), "{tr:?}");
+        assert!(!tr.body.contains("boşta"), "{tr:?}");
+
+        let failed = NotificationEvent::BlenderErrorVmStopped {
+            minutes: 5,
+            stop_error: Some("colab stop failed: Bearer abcdefghijklmnop123456".into()),
+        };
+        let en = format_notification(&failed, "en");
+        assert_eq!(en.title, "Blender VM Could Not Be Stopped");
+        assert_eq!(en.urgency, NotificationUrgency::Critical);
+        assert!(en.body.contains("may still be running"), "{en:?}");
+        assert!(!en.body.contains("abcdefghijklmnop123456"), "{en:?}");
+        let tr = format_notification(&failed, "tr");
+        assert_eq!(tr.title, "Blender VM'i Durdurulamadı");
+        assert!(tr.body.contains("CU harcıyor olabilir"), "{tr:?}");
     }
 
     #[test]

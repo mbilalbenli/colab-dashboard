@@ -1719,6 +1719,41 @@ async fn pre_stop_colab_fallback_failures_are_reported_not_fatal() {
     assert_eq!(notifications(&state).len(), 2);
 }
 
+/// A worker relaunch runs the same hook but the VM keeps running: neither the saved nor the
+/// failed rescue alert may say the VM stopped (it used to, for every reason).
+#[tokio::test]
+async fn pre_stop_for_a_relaunch_does_not_announce_a_vm_stop() {
+    let dir = TempDir::new();
+    let state = keyed_state();
+    set_status(&state, ServiceStatus::Error, unused_port()).await;
+    let mut env = test_env(&dir.0);
+
+    env.runner = Arc::new(FakeRunner::with_content(b"scene-bytes"));
+    let out = pre_stop_with(&state, PreStopReason::Relaunch, ServiceStatus::Error, &env).await;
+    assert!(out.rescue_path.is_some(), "{out:?}");
+    env.runner = Arc::new(FakeRunner {
+        exec_fails: true,
+        ..FakeRunner::with_content(b"x")
+    });
+    let out = pre_stop_with(&state, PreStopReason::Relaunch, ServiceStatus::Error, &env).await;
+    assert_eq!(out.rescue_error.as_deref(), Some("transport_unavailable"));
+    // The same failure before a real stop, for contrast.
+    pre_stop_with(&state, PreStopReason::Idle, ServiceStatus::Error, &env).await;
+
+    let notes = notifications(&state);
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    assert_eq!(notes[0].title, "Blender Sahnesi Kurtarıldı");
+    assert_eq!(notes[1].title, "Blender Sahnesi Kurtarılamadı");
+    for relaunch in &notes[..2] {
+        assert!(!relaunch.body.contains("durdurulmadan"), "{relaunch:?}");
+        assert!(relaunch.body.contains("VM açık kalıyor"), "{relaunch:?}");
+    }
+    assert!(notes[0].body.contains(".blend"), "{notes:?}");
+    assert!(notes[1].body.contains("transport_unavailable"), "{notes:?}");
+    assert!(notes[2].body.contains("VM durdurulmadan önce"), "{notes:?}");
+    assert_eq!(state.blender_last_rescue().unwrap().reason, "idle");
+}
+
 fn notifications(state: &Arc<AppState>) -> Vec<crate::notifications::NotificationPayload> {
     state
         .notification_log

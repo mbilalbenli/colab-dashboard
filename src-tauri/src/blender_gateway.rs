@@ -2174,6 +2174,7 @@ pub(crate) async fn pre_stop_with(
                 crate::notifications::NotificationEvent::BlenderSceneRescued {
                     file_name,
                     error: rescue_error.clone(),
+                    reason,
                 },
             )
             .await;
