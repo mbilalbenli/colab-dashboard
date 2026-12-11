@@ -2966,6 +2966,8 @@ with open(os.path.join(base, "commands.log"), "a") as f:
 if cmd == "exec":
     with open(os.path.join(base, "exec_stdin.log"), "a") as f:
         f.write(stdin + "\n----\n")
+    if os.path.exists(os.path.join(base, "FAIL_PREP")):
+        sys.exit(1)
     if "__CBP_RUN_DIR_OK__" in stdin:
         print("__CBP_RUN_DIR_OK__")
     sys.exit(0)
@@ -3027,6 +3029,19 @@ sys.exit(0)
             staged_token_files().is_empty(),
             "local token file must be gone"
         );
+
+        // An unconfirmed run-dir prep is only a warning: the upload decides.
+        std::fs::write(mock.dir.join("FAIL_PREP"), "1").unwrap();
+        let second = deliver_blender_worker_token(&state, "colabdash-blender", &invoker, None)
+            .await
+            .expect("upload still succeeds");
+        assert_ne!(second, token, "every delivery uses a fresh token");
+        assert!(state
+            .logs
+            .read()
+            .await
+            .iter()
+            .any(|l| l.message.contains("uploading the worker token anyway")));
 
         // A failed upload is a WORKER_TOKEN_DELIVERY_FAILED and still removes the local file.
         std::fs::write(mock.dir.join("FAIL_UPLOAD"), "1").unwrap();

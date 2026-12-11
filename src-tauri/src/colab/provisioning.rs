@@ -405,7 +405,9 @@ pub(super) async fn deliver_blender_worker_token(
     let prep = format!(
         "import os\nos.makedirs('{BLENDER_RUN_DIR}', mode=0o700, exist_ok=True)\nos.chmod('{BLENDER_RUN_DIR}', 0o700)\nprint('__CBP_RUN_DIR_OK__')\n"
     );
-    let (ok, stdout, stderr) = run_colab_capture_with_stdin_auth_and_pgids(
+    // Not fatal on its own (the directory may already exist, e.g. on reattach); a missing
+    // directory makes the upload below fail, and that error is reported.
+    let prep_detail = match run_colab_capture_with_stdin_auth_and_pgids(
         &["exec", "-s", session_name, "--timeout", "15"],
         prep.as_bytes(),
         25,
@@ -413,16 +415,23 @@ pub(super) async fn deliver_blender_worker_token(
         Some(Arc::clone(&state.child_pgids)),
     )
     .await
-    .map_err(token_delivery_error)?;
-    if !ok || !stdout.contains("__CBP_RUN_DIR_OK__") {
-        let detail = if stderr.trim().is_empty() {
-            stdout.trim()
+    {
+        Ok((true, stdout, _)) if stdout.contains("__CBP_RUN_DIR_OK__") => None,
+        Ok((_, stdout, stderr)) => Some(if stderr.trim().is_empty() {
+            stdout.trim().to_string()
         } else {
-            stderr.trim()
-        };
-        return Err(token_delivery_error(format!(
-            "could not prepare {BLENDER_RUN_DIR} on the VM: {detail}"
-        )));
+            stderr.trim().to_string()
+        }),
+        Err(e) => Some(e),
+    };
+    if let Some(detail) = prep_detail.as_deref() {
+        state
+            .push_log(
+                Some(ServiceId::Blender),
+                LogLevel::Warn,
+                format!("Could not confirm {BLENDER_RUN_DIR} on the VM ({detail}); uploading the worker token anyway."),
+            )
+            .await;
     }
 
     let staged =
@@ -444,8 +453,11 @@ pub(super) async fn deliver_blender_worker_token(
             } else {
                 stderr.trim().to_string()
             };
+            let hint = prep_detail
+                .map(|p| format!(" (preparing {BLENDER_RUN_DIR} also failed: {p})"))
+                .unwrap_or_default();
             Err(token_delivery_error(format!(
-                "`colab upload` failed: {detail}"
+                "`colab upload` failed: {detail}{hint}"
             )))
         }
         Err(e) => Err(token_delivery_error(format!("`colab upload` failed: {e}"))),
