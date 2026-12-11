@@ -230,6 +230,30 @@ def _make_blend_with_autorun(w, env, marker):
     assert w.run("save", {"target": "drive:proj/shot"})["status"] == "succeeded"
 
 
+def test_daemon_open_never_runs_embedded_scripts(make_worker, env, tmp_path):
+    w = make_worker()
+    marker = tmp_path / "autorun-marker"
+    _make_blend_with_autorun(w, env, marker)
+    j = w.run("open", {"source": "drive:proj/shot.blend"})
+    assert j["status"] == "succeeded", j["error"]
+    assert not marker.exists()
+    assert w.run("exec", {"code": "import bpy\nRESULT='auto.py' in bpy.data.texts"})["result"]["value"] is True
+
+
+def test_corrupt_autosave_is_quarantined_on_real_blender(env, real_bin):
+    env.workspace.mkdir(parents=True, exist_ok=True)
+    (env.workspace / ".autosave.blend").write_bytes(b"BLENDER-v405" + os.urandom(4096))
+    w = bh.InProcessWorker(env, real_bin).start(timeout=180)
+    try:
+        h = w.health()
+        assert h["error"] is None and h["restored_from"] is None and h["loaded"] is True
+        assert any(Path(w.settings.quarantine_dir).iterdir())
+        names = w.run("exec", {"code": "import bpy\nRESULT=sorted(o.name for o in bpy.data.objects)"})["result"]["value"]
+        assert names == ["Camera", "Cube", "Light"]
+    finally:
+        w.stop()
+
+
 def test_batch_ranges_progress_resume_and_autoexec(make_worker, env, tmp_path):
     w = make_worker()
     marker = tmp_path / "autorun-marker"
@@ -328,6 +352,13 @@ def test_full_boot_from_the_pinned_tarball_with_warmup(env, version, monkeypatch
         assert not Path(copied[0]).exists()  # the archive is removed after extraction
         assert not (Path(w.settings.content_root) / f"blender-{version}.tmp").exists()
         assert w.run("exec", {"code": "import bpy\nRESULT=bpy.app.version_string"})["result"]["value"].startswith(version)
+        # The first jobs on a freshly extracted tree: preview + every export format.
+        assert w.run("exec", {"code": SUZANNE})["status"] == "succeeded"
+        j = w.run("preview", {"res": [32, 32], "samples": 2})
+        assert j["status"] == "succeeded", j
+        for fmt in ("glb", "obj", "fbx", "stl", "blend"):
+            j = w.run("export", {"format": fmt})
+            assert j["status"] == "succeeded", (fmt, j["error"], j["stderr"][-2000:])
     finally:
         w.stop()
         shutil.rmtree(Path(w.settings.content_root) / f"blender-{version}", ignore_errors=True)

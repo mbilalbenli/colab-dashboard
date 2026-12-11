@@ -460,7 +460,7 @@ def _default_opener(url: str, timeout: float):
     if parts.scheme != "https" or parts.hostname != BLENDER_DOWNLOAD_HOST:
         raise BootError(f"Refusing to download from {parts.scheme}://{parts.hostname}")
     opener = urllib.request.build_opener(_SameHostRedirect())
-    return opener.open(urllib.request.Request(url, headers={"User-Agent": "colab-dashboard-blender"}), timeout=timeout)
+    return opener.open(urllib.request.Request(url), timeout=timeout)
 
 
 def download_release(
@@ -1271,17 +1271,22 @@ class Runtime:
                 with contextlib.suppress(OSError):
                     os.replace(path, os.path.join(s.quarantine_dir, f"{os.path.basename(path).lstrip('.')}.{stamp}"))
 
-    async def _restart_daemon(self, reason: str) -> Optional[str]:
-        """Kill + start again with autosave restore. Caller holds daemon_lock."""
+    async def _restart_daemon(self, reason: str, crashed: bool) -> Optional[str]:
+        """Kill + start again with autosave restore. Caller holds daemon_lock.
+
+        Only unexpected deaths (`crashed=True`) feed the crash-loop breaker; restarts the worker
+        causes itself (cancel, timeout, SIGINT taint) never quarantine the autosave.
+        """
         logger.warning("restarting Blender daemon: %s", reason)
         self.update(daemon_state="restarting")
         if self.daemon is not None:
             await self.daemon.kill()
         now = time.monotonic()
         self.restart_times = [t for t in self.restart_times if now - t < self.settings.crash_window_secs]
-        self.restart_times.append(now)
+        if crashed:
+            self.restart_times.append(now)
         restore = True
-        if len(self.restart_times) > self.settings.crash_max_restarts:
+        if crashed and len(self.restart_times) > self.settings.crash_max_restarts:
             logger.error("crash loop: %d restarts in %.0fs; quarantining autosave", len(self.restart_times), self.settings.crash_window_secs)
             await asyncio.to_thread(self._quarantine_autosave)
             restore = False
@@ -1297,10 +1302,10 @@ class Runtime:
             return await asyncio.wait_for(self.daemon.call(req, op, params, _now() + timeout), timeout)
         except asyncio.TimeoutError:
             self.daemon.interrupt()
-            await self._restart_daemon(f"{op} timed out")
+            await self._restart_daemon(f"{op} timed out", crashed=False)
             return {"ok": False, "error": {"code": "timeout", "message": f"{op} timed out"}}
         except DaemonDied as exc:
-            await self._restart_daemon(f"daemon died during {op}: {exc}")
+            await self._restart_daemon(f"daemon died during {op}: {exc}", crashed=True)
             return {"ok": False, "error": {"code": "daemon_crashed", "message": str(exc)}}
 
     # ---------------------------------------------------------------- background refresh
@@ -1354,15 +1359,25 @@ class Runtime:
         return out
 
     async def _refresh_loop(self) -> None:
+        pending: Optional["asyncio.Future[Dict[str, Any]]"] = None
         while True:
             try:
-                fields = await asyncio.wait_for(asyncio.to_thread(self._collect_slow), 10.0)
-                self.disk_free = fields.pop("_disk_free", None)
-                self.disk_used_frac = fields.pop("_disk_used_frac", 0.0)
-                self.update(**fields)
+                # A hung FUSE mount must not pile up executor threads: one probe at a time.
+                if pending is None or pending.done():
+                    pending = asyncio.ensure_future(asyncio.to_thread(self._collect_slow))
+                done, _ = await asyncio.wait({pending}, timeout=10.0)
+                if pending in done:
+                    fields = pending.result()
+                    pending = None
+                    self.disk_free = fields.pop("_disk_free", None)
+                    self.disk_used_frac = fields.pop("_disk_used_frac", 0.0)
+                    self.update(**fields)
+                else:
+                    logger.warning("system probe still running after 10s (Drive mount hung?)")
             except asyncio.CancelledError:
                 raise
             except Exception:
+                pending = None
                 logger.debug("refresh failed", exc_info=True)
             await asyncio.sleep(self.settings.refresh_secs)
 
@@ -1377,6 +1392,19 @@ class Runtime:
                 with contextlib.suppress(OSError):
                     os.unlink(info["abs"])
                 self.artifacts.pop(rel, None)
+        # Orphans (cancelled/failed renders, exporter temp dirs) expire by mtime.
+        known = {info["abs"] for info in self.artifacts.values()}
+        with contextlib.suppress(OSError), os.scandir(s.outputs) as it:
+            for entry in it:
+                if entry.path in known:
+                    continue
+                with contextlib.suppress(OSError):
+                    if now - entry.stat(follow_symlinks=False).st_mtime < s.output_retention_secs:
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        shutil.rmtree(entry.path, ignore_errors=True)
+                    else:
+                        os.unlink(entry.path)
         if self.disk_used_frac > s.disk_high_water:
             for rel, info in sorted(self.artifacts.items(), key=lambda kv: kv[1]["created"]):
                 with contextlib.suppress(OSError):
@@ -1681,7 +1709,8 @@ class Runtime:
         async with self.daemon_lock:
             await self._run_daemon_job(job)
             if self.daemon_tainted or self.daemon is None or not self.daemon.alive:
-                restored = await self._restart_daemon("daemon tainted by an interrupt")
+                dead = self.daemon is None or not self.daemon.alive
+                restored = await self._restart_daemon("daemon tainted by an interrupt" if not dead else "daemon gone after job", crashed=dead and not self.daemon_tainted)
                 if restored:
                     self.update(restored_from=restored)
 
@@ -1709,7 +1738,7 @@ class Runtime:
 
     async def _run_daemon_job(self, job: Job) -> None:
         if self.daemon is None or not self.daemon.alive:
-            restored = await self._restart_daemon("daemon not running")
+            restored = await self._restart_daemon("daemon not running", crashed=True)
             if self.daemon is None:
                 self._finish(job, "failed", {"code": "daemon_unavailable", "message": "Blender daemon could not be started"})
                 return
@@ -1742,7 +1771,7 @@ class Runtime:
             try:
                 final = call.result()
             except DaemonDied as exc:
-                restored = await self._restart_daemon(f"daemon died: {exc}")
+                restored = await self._restart_daemon(f"daemon died: {exc}", crashed=True)
                 job.scene_restored_from = restored
                 self._finish(job, "failed", {"code": "daemon_crashed", "message": f"Blender crashed while running the job: {exc}"})
                 return
@@ -1764,7 +1793,7 @@ class Runtime:
         call.cancel()
         with contextlib.suppress(BaseException):
             await call
-        restored = await self._restart_daemon(f"job {outcome}")
+        restored = await self._restart_daemon(f"job {outcome}", crashed=False)
         job.scene_restored_from = restored
         self._finish(job, outcome, {"code": outcome, "message": message})
 
@@ -2033,27 +2062,41 @@ class Runtime:
             except OSError:
                 local_md5[path] = ""
         verified: List[str] = [p for p, digest in local_md5.items() if not digest]
+        # One `rclone lsjson` per directory (a 1000-frame batch is one listing, not 1000 calls).
+        groups: Dict[str, List[str]] = {}
+        for path, info in items.items():
+            groups.setdefault(os.path.dirname(info["rel"]), []).append(path)
         deadline = time.monotonic() + timeout
         while True:
-            for path, info in items.items():
-                if path in verified:
+            for parent, paths in groups.items():
+                remaining = [p for p in paths if p not in verified]
+                if not remaining:
                     continue
+                target = items[remaining[0]]["rel"] if len(remaining) == 1 else parent
+                cmd = [s.rclone_bin, "lsjson", "--hash", "--hash-type", "md5", "--config", s.rclone_conf]
+                if len(remaining) > 1:
+                    cmd.append("--files-only")
+                cmd.append(s.rclone_remote + target)
                 try:
                     proc = subprocess.run(
-                        [s.rclone_bin, "lsjson", "--hash", "--hash-type", "md5", "--config", s.rclone_conf, s.rclone_remote + info["rel"]],
+                        cmd,
                         capture_output=True,
                         text=True,
-                        timeout=max(2.0, min(30.0, deadline - time.monotonic())),
+                        timeout=max(2.0, min(60.0, deadline - time.monotonic())),
                         check=False,
                     )
                     entries = json.loads(proc.stdout or "[]") if proc.returncode == 0 else []
                 except (OSError, subprocess.SubprocessError, ValueError):
                     entries = []
-                remote = ""
-                if entries and isinstance(entries, list) and isinstance(entries[0], dict):
-                    remote = str((entries[0].get("Hashes") or {}).get("md5") or "").lower()
-                if remote and remote == local_md5[path]:
-                    verified.append(path)
+                remote: Dict[str, str] = {}
+                if isinstance(entries, list):
+                    for entry in entries:
+                        if isinstance(entry, dict) and isinstance(entry.get("Path"), str):
+                            remote[os.path.basename(entry["Path"])] = str((entry.get("Hashes") or {}).get("md5") or "").lower()
+                for path in remaining:
+                    name = os.path.basename(items[path]["rel"])
+                    if remote.get(name) and remote[name] == local_md5[path]:
+                        verified.append(path)
             if len(verified) == len(items):
                 return "synced", verified
             if time.monotonic() >= deadline:
@@ -2067,7 +2110,7 @@ class Runtime:
                 await asyncio.to_thread(os.sync)
                 self._refresh_sync_fields()
                 return self._sync_body()
-            if not self.drive_mounted_now():
+            if not await asyncio.to_thread(self.drive_mounted_now):
                 raise ApiError("drive_not_mounted", "Google Drive is not mounted on the VM")
             state, verified = await asyncio.to_thread(self._flush_blocking, items, timeout)
             gens = [items[p].get("gen") for p in verified]
@@ -3065,7 +3108,7 @@ def build_app(runtime: Runtime) -> Any:
         if job is None:
             raise ApiError("job_not_found", "no such job on this worker instance")
         await _wait_job(job, _wait_param(request.query_params.get("wait_secs")))
-        return _json_response(200 if job.finished else 202, job.to_dict())
+        return _json_response(200, job.to_dict())
 
     @app.delete("/v1/blender/jobs/{job_id}")
     async def delete_job(job_id: str) -> Any:
@@ -3115,7 +3158,7 @@ def build_app(runtime: Runtime) -> Any:
                     sent += len(chunk)
                     yield chunk
             finally:
-                os.close(fd)
+                await asyncio.to_thread(os.close, fd)
             if sent >= size:
                 runtime.mark_downloaded(abs_path)
 
@@ -3157,10 +3200,14 @@ def build_app(runtime: Runtime) -> Any:
             await asyncio.to_thread(os.fsync, fd)
             ok = True
         finally:
-            os.close(fd)
-            if not ok:
-                with contextlib.suppress(OSError):
-                    os.unlink(tmp)
+
+            def _cleanup() -> None:
+                os.close(fd)
+                if not ok:
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp)
+
+            await asyncio.to_thread(_cleanup)
 
         def _commit() -> None:
             if os.path.islink(target):

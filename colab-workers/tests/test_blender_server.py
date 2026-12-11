@@ -600,6 +600,40 @@ def test_crash_loop_breaker_quarantines_autosave(worker):
     assert _names(worker) == ["Camera", "Cube", "Light"]
 
 
+def test_deliberate_restarts_never_trip_the_crash_loop_breaker(worker):
+    worker.run("exec", {"code": "import bpy\nbpy.ops.mesh.primitive_cube_add()"})
+    for _ in range(4):
+        j = worker.run("exec", {"code": "while True:\n    pass"}, timeout_secs=1)
+        assert j["status"] == "timed_out"
+    h = worker.health()
+    assert h["daemon_state"] == "ready" and "Cube.001" in _names(worker)
+    assert os.path.exists(worker.settings.autosave) and not os.path.exists(worker.settings.quarantine_dir)
+
+
+def test_batch_flush_lists_each_directory_once(worker, env, tmp_path):
+    md5_map = tmp_path / "remote.json"
+    worker.settings.findmnt_bin, worker.settings.rclone_bin = _fake_tools(tmp_path, "fuse.rclone", md5_map)
+    _fake_blend(env.drive / "s.blend")
+    j = worker.run("batch", {"blend": "drive:s.blend", "out": "drive:frames", "frames": "1-20"})
+    assert j["status"] == "succeeded"
+    md5_map.write_text(json.dumps({f"frames/frame_{n:04d}.png": hashlib.md5((env.drive / "frames" / f"frame_{n:04d}.png").read_bytes()).hexdigest() for n in range(1, 21)}))
+    with worker.client() as c:
+        r = c.post("/v1/blender/flush", json={"timeout_secs": 5})
+    assert r.status_code == 200 and r.json()["drive_sync_pending"] is False
+    calls = Path(str(md5_map) + ".calls").read_text().splitlines()
+    assert len(calls) == 1 and "--files-only" in calls[0] and calls[0].endswith("gdrive:frames")
+
+
+def test_orphan_outputs_expire_by_mtime(make_worker):
+    w = make_worker(output_retention_secs=1.0)
+    orphan = Path(w.settings.outputs) / "cbp-obj-dead"
+    orphan.mkdir()
+    (orphan / "model.obj").write_text("o x")
+    stale = Path(w.settings.outputs) / "cancelled.png"
+    stale.write_bytes(b"x")
+    assert bh.wait_until(lambda: not orphan.exists() and not stale.exists(), 5)
+
+
 def test_boot_restore_loads_the_autosave_and_marks_dirty(make_worker, env):
     _fake_blend(env.workspace / ".autosave.blend", names=("Cube", "Restored"))
     w = make_worker()
@@ -656,8 +690,11 @@ def _fake_tools(tmp_path, fstype, md5_map_path):
     rclone = tmp_path / "rclone"
     rclone.write_text(
         "#!/bin/sh\n"
-        f'exec "{sys.executable}" -c "import json,sys; m=json.load(open(\'{md5_map_path}\')); rel=sys.argv[-1].split(\':\',1)[1]; '
-        "print(json.dumps([{'Path': rel, 'Hashes': {'md5': m[rel]}}] if rel in m else []))\" \"$@\"\n"
+        f'echo "$@" >> {md5_map_path}.calls\n'
+        f'exec "{sys.executable}" -c "import json,os,sys; m=json.load(open(\'{md5_map_path}\')); rel=sys.argv[-1].split(\':\',1)[1]; '
+        "out=[{'Path': os.path.basename(rel), 'Hashes': {'md5': m[rel]}}] if rel in m else "
+        "[{'Path': os.path.basename(k), 'Hashes': {'md5': v}} for k, v in m.items() if os.path.dirname(k) == rel]; "
+        "print(json.dumps(out))\" \"$@\"\n"
     )
     rclone.chmod(0o755)
     return str(findmnt), str(rclone)
@@ -912,6 +949,10 @@ def test_put_limits(worker, env):
     status, _ = _raw_put(worker.port, "/v1/blender/files/short.bin", {"Authorization": auth, "Content-Length": "100"}, b"x" * 10, close_early=True)
     assert bh.wait_until(lambda: not list(env.workspace.glob(".upload-*")), 3)
     assert not (env.workspace / "short.bin").exists()
+    # Body longer than Content-Length: HTTP framing ends the body at the declared length, so the
+    # stored file is exactly that long and the surplus is never written (the connection is dropped).
+    status, _ = _raw_put(worker.port, "/v1/blender/files/long.bin", {"Authorization": auth, "Content-Length": "5"}, b"y" * 5000)
+    assert status == 200 and (env.workspace / "long.bin").read_bytes() == b"y" * 5
     with worker.client() as c:
         r = c.put("/v1/blender/files/.hidden", content=b"x")
         assert r.status_code == 400 and r.json()["error"]["code"] == "path_invalid"
