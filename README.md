@@ -86,7 +86,7 @@ Model weights can be cached in Google Drive via `HF_HOME` and `TTS_HOME`, and cu
 
 ### Blender GPU Pipeline (`blender`)
 
-<img src="docs/screenshots/blender.png" alt="Blender service card with GPU, render device, Blender version, Drive and scene badges (sample data)" width="398" align="right" />
+<p align="center"><img src="docs/screenshots/blender.png" alt="Blender service card with GPU, render device, Blender version, Drive and scene badges (sample data)" width="398" /></p>
 
 - **CLI:** `colab-dashboard blender <command>` (or the `colab-blender` shortcut) with `status`, `start`, `stop`, `restore`, `exec`, `preview`, `render`, `export`, `scene`, `reset`, `save`, `open`, `push`, `pull`, `ls`, `batch`, `job`, `cancel` and `flush`. `colab-blender --help` lists them; `colab-blender <command> --help` explains one.
 - **Agent skill:** the Blender card's **Install / Update Skill** button installs `colab-blender` for Claude Code, Codex, Antigravity or a custom skills folder; it covers the modeling loop, Blender 5.2/4.5 safe Python and Drive batch recipes.
