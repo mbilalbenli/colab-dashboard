@@ -453,6 +453,7 @@ export interface Translations {
     driveClientSecretMissing: string;
     driveClientReauth: string;
     driveClientReauthShared: string;
+    driveClientConnectNeedsCache: string;
     driveStatusLabel: string;
     driveStatusText: Record<DriveStatus, string>;
     driveConnect: string;
@@ -1217,6 +1218,8 @@ export const translations: Record<Language, Translations> = {
       driveClientSecretMissing: 'Gizli anahtar boş. Google, masaüstü istemcilerinde de gizli anahtar ister; giriş büyük olasılıkla reddedilir.',
       driveClientReauth:
         'Kayıtlı Drive girişi başka bir istemciyle yapılmış ve o istemci çalıştıkça işlemeye devam eder. Kendi istemcini kullanmak için "Kalıcı Yetkilendirmeyi Sil"e, ardından "Drive Bağla"ya bas.',
+      driveClientConnectNeedsCache:
+        '"Drive Bağla" düğmesi, Google Drive model önbelleği anahtarı açıkken görünür.',
       driveClientReauthShared:
         'Kayıtlı Drive girişi kendi istemcinle yapılmış ve o istemci durdukça çalışmaya devam eder. Ortak istemciye dönmek için "Kalıcı Yetkilendirmeyi Sil"e, ardından "Drive Bağla"ya bas.',
       driveStatusLabel: 'Drive Bağlantı Durumu',
@@ -2007,6 +2010,8 @@ export const translations: Record<Language, Translations> = {
       driveClientSecretMissing: 'The secret is empty. Google expects one for desktop clients too, so the login will probably be refused.',
       driveClientReauth:
         'The saved Drive login was made with another client and keeps working while that client does. To use your own, click "Remove permanent authorization", then "Connect Drive".',
+      driveClientConnectNeedsCache:
+        '"Connect Drive" is shown while the Google Drive model cache switch is on.',
       driveClientReauthShared:
         'The saved Drive login was made with your own client and keeps working while that client exists. To go back to the shared client, click "Remove permanent authorization", then "Connect Drive".',
       driveStatusLabel: 'Drive Connection Status',

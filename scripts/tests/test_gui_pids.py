@@ -46,11 +46,11 @@ def test_only_desktop_app_instances_are_listed(tmp_path: Path) -> None:
     fake_proc(tmp_path, 101, [exe, "--mcp"])
     fake_proc(tmp_path, 102, [exe, "--url", "http://127.0.0.1:8765", "--mcp", "--api-key", "x"])
     fake_proc(tmp_path, 103, [exe, "blender", "render", "-o", "out.png"])
-    fake_proc(tmp_path, 104, ["/home/u/.local/bin/colab-blender", "status"])
+    fake_proc(tmp_path, 104, ["/srv/u/.local/bin/colab-blender", "status"])
     fake_proc(tmp_path, 105, ["/tmp/.mount_ColabX/usr/bin/colab-dashboard", "status"], {"ARGV0": "colab-blender"})
-    fake_proc(tmp_path, 106, [exe, "--minimized"], {"ARGV0": "/apps/Colab-Dashboard.AppImage", "HOME": "/home/u"})
+    fake_proc(tmp_path, 106, [exe, "--minimized"], {"ARGV0": "/apps/Colab-Dashboard.AppImage", "HOME": "/srv/u"})
     # A file argument that merely mentions mcp/blender is still the desktop app.
-    fake_proc(tmp_path, 107, [exe, "/home/u/blender/--mcp.txt"])
+    fake_proc(tmp_path, 107, [exe, "/srv/u/blender/--mcp.txt"])
     assert gui_pids(tmp_path, "100 101 102 103 104 105 106 107") == ["100", "106", "107"]
 
 

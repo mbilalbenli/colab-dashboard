@@ -225,6 +225,7 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
             {savedClientId !== null
               ? t.settings.driveClientReauth
               : t.settings.driveClientReauthShared}
+            {!draft.use_drive_cache && ` ${t.settings.driveClientConnectNeedsCache}`}
           </p>
         )}
         {clientInUse && (
@@ -312,7 +313,8 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
             {storageParts.length > 0 ? storageParts.join(' · ') : '—'}
           </strong>
         </span>
-        {draft.use_drive_cache && driveState?.drive_persistent_configured && (
+        {/* Also with the model cache off: Blender uses the saved login on its own. */}
+        {driveState?.drive_persistent_configured && (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
             <span className="drive-status-badge mounted">{t.settings.drivePersistentReady}</span>
             <button

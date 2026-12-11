@@ -2320,6 +2320,16 @@ mod tests {
         assert!(out.contains("<REDACTED_BLENDER_API_KEY>") && out.contains("<REDACTED_WORKER_TOKEN>"));
     }
 
+    #[test]
+    fn structured_logs_never_carry_the_drive_client_secret() {
+        let state = AppState::new(AppConfig {
+            drive_client_secret: Some("fixture-drive-client-secret-0003".to_string()),
+            ..Default::default()
+        });
+        let out = state.redact_for_structured_log("rclone said: fixture-drive-client-secret-0003");
+        assert_eq!(out, "rclone said: <REDACTED_CLIENT_SECRET>");
+    }
+
     #[tokio::test]
     async fn blender_state_defaults_and_constructors() {
         let state = AppState::new(AppConfig::default());

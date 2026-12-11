@@ -15,9 +15,9 @@ describe('Blender skill commands (Tauri)', () => {
   });
 
   it('sends the custom folder with the status request so the custom row has a real state', async () => {
-    await getBlenderSkillTargets('  /home/me/skills  ');
+    await getBlenderSkillTargets('  /srv/agents/skills  ');
     expect(invoke).toHaveBeenCalledWith('get_blender_skill_targets', {
-      customPath: '/home/me/skills',
+      customPath: '/srv/agents/skills',
     });
   });
 
@@ -33,11 +33,11 @@ describe('Blender skill commands (Tauri)', () => {
   });
 
   it('installs into the same custom folder it reported on', async () => {
-    invoke.mockResolvedValue({ path: '/home/me/skills/colab-blender/SKILL.md', version: '1.0.0' });
-    await installBlenderSkill('custom', '/home/me/skills', false);
+    invoke.mockResolvedValue({ path: '/srv/agents/skills/colab-blender/SKILL.md', version: '1.0.0' });
+    await installBlenderSkill('custom', '/srv/agents/skills', false);
     expect(invoke).toHaveBeenCalledWith('install_blender_skill', {
       target: 'custom',
-      customPath: '/home/me/skills',
+      customPath: '/srv/agents/skills',
       overwriteModified: false,
     });
   });

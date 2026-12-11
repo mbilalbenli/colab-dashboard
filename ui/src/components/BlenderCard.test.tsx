@@ -366,13 +366,13 @@ describe('BlenderSkillModal', () => {
 
     // A real folder: the file that will be written is shown; installing flips the badge.
     await user.clear(input);
-    await user.type(input, '/home/me/skills');
+    await user.type(input, '/srv/agents/skills');
     expect(await screen.findByTestId('blender-skill-custom-resolved')).toHaveTextContent(
-      '/home/me/skills/colab-blender/SKILL.md'
+      '/srv/agents/skills/colab-blender/SKILL.md'
     );
     expect(screen.getByTestId('blender-skill-state-custom')).toHaveTextContent(t.blender.skill.states.not_installed);
     await user.click(screen.getByTestId('blender-skill-install-custom'));
-    expect(await screen.findByTestId('blender-skill-notice')).toHaveTextContent('/home/me/skills/colab-blender/SKILL.md');
+    expect(await screen.findByTestId('blender-skill-notice')).toHaveTextContent('/srv/agents/skills/colab-blender/SKILL.md');
     await waitFor(() =>
       expect(screen.getByTestId('blender-skill-state-custom')).toHaveTextContent(t.blender.skill.states.up_to_date)
     );

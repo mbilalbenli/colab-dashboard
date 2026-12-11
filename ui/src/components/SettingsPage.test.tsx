@@ -1212,6 +1212,18 @@ describe('SettingsPage own Google OAuth client for the Drive login', () => {
     );
   });
 
+  it('with the model cache off the saved login can still be removed and the hint says where Connect is', () => {
+    renderPage(
+      makeConfig({ drive_client_id: 'my-client.apps.example', drive_client_secret: 'my-secret' }),
+      { ...DRIVE, drive_persistent_configured: true, drive_client_reauth_needed: true }
+    );
+    expect(screen.getByRole('button', { name: t.settings.drivePersistentClear })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: t.settings.driveConnect })).not.toBeInTheDocument();
+    const hint = screen.getByTestId('drive-client-reauth');
+    expect(hint).toHaveTextContent(t.settings.driveClientReauth);
+    expect(hint).toHaveTextContent(t.settings.driveClientConnectNeedsCache);
+  });
+
   it('confirms when the saved login already uses the configured client', () => {
     renderPage(
       makeConfig({
