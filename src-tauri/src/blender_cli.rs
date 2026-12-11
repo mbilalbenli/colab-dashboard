@@ -2575,6 +2575,18 @@ mod tests {
             );
             assert_eq!(run_cli(&t, &m, &["exec", "x"]), want, "{code}");
         }
+
+        // A start the gateway refused before it began (409 start_failed) is exit 6, not 1.
+        let m = Mock::start();
+        m.script(
+            "POST /blender/v1/start",
+            vec![Reply::Json(
+                409,
+                json!({"error":{"code":"start_failed","message":"Blender model not allowed: x","retryable":false},
+                       "error_code":"BLENDER_MODEL_NOT_ALLOWED"}),
+            )],
+        );
+        assert_eq!(run_cli(&t, &m, &["start"]), EXIT_NOT_READY);
     }
 
     #[test]
