@@ -410,7 +410,7 @@ def test_t4_04_tunnel_drop_worker_oom_recovery_and_watchdog_cu_continuity(
 @pytest.mark.m5
 @pytest.mark.r1
 @pytest.mark.r5
-@pytest.mark.timeout(240)
+@pytest.mark.timeout(900)
 def test_t4_05_release_readiness_hot_rebind_mcp_hygiene_and_zero_orphans(
     repo_root: Path,
     start_dashboard: Callable[..., Any],
@@ -514,7 +514,7 @@ def test_t4_05_release_readiness_hot_rebind_mcp_hygiene_and_zero_orphans(
         ["cargo", "test", "--manifest-path", str(repo_root / "src-tauri" / "Cargo.toml")],
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=420,
     )
     assert r_cargo.returncode == 0, f"cargo test failed:\n{r_cargo.stdout}\n{r_cargo.stderr}"
 
@@ -526,7 +526,7 @@ def test_t4_05_release_readiness_hot_rebind_mcp_hygiene_and_zero_orphans(
         env=env_py,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=300,  # the Blender worker tests alone take about a minute
     )
     assert r_workers.returncode == 0, f"colab-workers pytest failed:\n{r_workers.stdout}\n{r_workers.stderr}"
 

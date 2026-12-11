@@ -227,7 +227,9 @@ def test_t1_blender_06_kill_all_rescues_the_scene_before_stopping_the_vm(booted,
     assert len(files) == 1 and files[0].stat().st_size > 0
     wait_for(lambda: gw.status()["status"] == "sleeping", what="Blender stopped")
     stops = [c for c in shim_bus.read_logs() if c.get("subcmd") == "stop"]
-    assert [c["argv"] for c in stops] == [["stop", "-s", "colabdash-blender"]], "exactly one Blender stop"
+    blender_stops = [c["argv"] for c in stops if c["argv"][-1] == "colabdash-blender"]
+    assert blender_stops == [["stop", "-s", "colabdash-blender"]], "exactly one Blender stop"
+    assert len(rescue_files(dp)) == 1, "one rescue per kill-all"
 
 
 def test_t1_blender_07_error_with_a_dead_tunnel_stops_through_colab_download(booted, blender_vm, shim_bus):

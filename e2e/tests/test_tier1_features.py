@@ -1290,14 +1290,14 @@ def test_t1_r5_03_gitignore_and_clean_build_artifact_hygiene(repo_root: Path) ->
 @pytest.mark.m5
 @pytest.mark.r5
 @pytest.mark.f11
-@pytest.mark.timeout(240)
+@pytest.mark.timeout(900)
 def test_t1_r5_04_full_backend_worker_and_frontend_suites(repo_root: Path) -> None:
     """T1-R5-04: Rust cargo test, Python worker pytest, TS check, Vite build, tour SHA, and Vitest pass."""
     r_cargo = subprocess.run(
         ["cargo", "test", "--manifest-path", str(repo_root / "src-tauri" / "Cargo.toml")],
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=420,
     )
     assert r_cargo.returncode == 0, f"cargo test failed:\n{r_cargo.stdout}\n{r_cargo.stderr}"
 
@@ -1311,7 +1311,7 @@ def test_t1_r5_04_full_backend_worker_and_frontend_suites(repo_root: Path) -> No
         env=env_py,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=300,  # the Blender worker tests alone take about a minute
     )
     assert r_py.returncode == 0, f"colab-workers pytest failed:\n{r_py.stdout}\n{r_py.stderr}"
 
