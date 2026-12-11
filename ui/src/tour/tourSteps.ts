@@ -35,12 +35,12 @@ export const TOUR_STEPS: Record<TourSectionId, TourStep[]> = {
       id: 'dash-topbar-api',
       target: 'topbar-api',
       title: {
-        tr: 'OpenAI ve Anthropic API adresleri',
-        en: 'OpenAI and Anthropic API URLs',
+        tr: 'Router & API sayfası',
+        en: 'Router & API page',
       },
       body: {
-        tr: 'Açılır menüden /openai/v1 (Codex) veya /anthropic (Claude Code) adresini kopyalayın. Ayarlardan port ve API anahtarını yönetebilirsiniz.',
-        en: 'Open the menu to copy the /openai/v1 (Codex) or /anthropic (Claude Code) router URL. Configure the shared port and API key in Settings.',
+        tr: 'Yerel /openai/v1 (Codex) ve /anthropic (Claude Code) adreslerini bu sayfadan kopyalayın. Port ve API anahtarı da burada.',
+        en: 'Copy the local /openai/v1 (Codex) and /anthropic (Claude Code) URLs from this page. The port and API key are here too.',
       },
     },
     {
@@ -220,7 +220,7 @@ export const TOUR_STEPS: Record<TourSectionId, TourStep[]> = {
       },
       body: {
         tr: 'Her servisin kaç dakika işlem görmeden açık kalacağını ayrı ayrı belirleyin.',
-        en: 'Set independent idle shutdown timers in minutes for Chat, Image, and Turkish TTS.',
+        en: 'Set how many minutes each service may sit idle before it shuts down.',
       },
     },
     {
