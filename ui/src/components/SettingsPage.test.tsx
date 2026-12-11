@@ -184,6 +184,33 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
     expect(screen.getByTestId('settings-guidance-progress')).toHaveTextContent('2 of 7 page tours seen');
   });
 
+  it('wraps every settings-grid card in a padded item so WebKitGTK columns stay aligned', () => {
+    const { container } = render(
+      <SettingsPage
+        config={makeConfig()}
+        driveState={{
+          drive_status: 'disabled',
+          drive_auth_url: null,
+          drive_error: null,
+          drive_cache_path: '/content/drive/MyDrive/colab-dashboard-cache',
+        }}
+        accounts={makeAccounts()}
+        activeAccountId="acc-1"
+        t={t}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        onAddCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onRemoveCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    const children = Array.from(container.querySelector('.settings-grid')!.children);
+    expect(children.length).toBeGreaterThanOrEqual(5);
+    for (const child of children) {
+      expect(child).toHaveClass('settings-grid-item');
+      expect(child.firstElementChild).toHaveClass('card');
+    }
+  });
+
   it('renders all 5 DriveStatus states, connectDrive, auth_required URL, confirmDriveAuth, and drive_error', async () => {
     const user = userEvent.setup();
     const onConnectDrive = vi.fn().mockResolvedValue(undefined);

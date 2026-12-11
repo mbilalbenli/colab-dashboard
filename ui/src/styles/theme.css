@@ -2021,9 +2021,11 @@ body,
   column-gap: 14px;
 }
 
-.settings-grid > * {
+/* The gap is padding on a wrapper, not a card margin: WebKitGTK adds the previous item's bottom
+   margin to the top of a card pushed into the next column, so columns 2 and 3 started 14px low. */
+.settings-grid-item {
   break-inside: avoid;
-  margin-bottom: 14px;
+  padding-bottom: 14px;
 }
 
 
