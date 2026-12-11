@@ -34,6 +34,7 @@ from harness.launcher import (  # noqa: E402
     cleanup_lingering_pids,
     resolve_default_model_id,
 )
+from harness.blender_vm import BlenderVm  # noqa: E402
 from harness.oauth_mock import OAuthMockServer  # noqa: E402
 from harness.state_bus import ShimStateBus  # noqa: E402
 from harness.ui_bridge import UiBridgeSession, default_ui_dashboard_state  # noqa: E402
@@ -389,3 +390,38 @@ def sample_wav_b64() -> str:
         wf.setframerate(16000)
         wf.writeframes(pcm.tobytes())
     return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+@pytest.fixture
+def blender_vm(tmp_path: Path, ephemeral_ports: Dict[str, int], shim_bus: ShimStateBus) -> Iterator[BlenderVm]:
+    """A simulated Blender VM (real worker + fake blender) wired to the colab shim."""
+    vm = BlenderVm(tmp_path / "blender_vm", ephemeral_ports["blender_worker_port"])
+    shim_bus.update({"blender_worker_port": vm.port})
+    yield vm
+    vm.cleanup()
+
+
+@pytest.fixture
+def start_blender_app(
+    start_dashboard: Callable[..., DashboardProcess],
+    blender_vm: BlenderVm,
+) -> Callable[..., DashboardProcess]:
+    """Starts the real app with the shim's remote filesystem pointed at `blender_vm`."""
+
+    def _start(
+        config_overrides: Optional[Dict[str, Any]] = None,
+        extra_env: Optional[Dict[str, str]] = None,
+        **kwargs: Any,
+    ) -> DashboardProcess:
+        overrides: Dict[str, Any] = {"services": {"blender": {"mount_drive": False}}}
+        for key, value in (config_overrides or {}).items():
+            if key == "services" and isinstance(value, dict):
+                for sk, sv in value.items():
+                    overrides["services"].setdefault(sk, {}).update(sv)
+            else:
+                overrides[key] = value
+        env = {"E2E_REMOTE_ROOT": str(blender_vm.root)}
+        env.update(extra_env or {})
+        return start_dashboard(config_overrides=overrides, extra_env=env, **kwargs)
+
+    return _start

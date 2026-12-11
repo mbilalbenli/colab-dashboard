@@ -231,8 +231,14 @@ class DashboardProcess:
             self.wait_ready(timeout=timeout)
 
     def start(self, timeout: float = 15.0) -> "DashboardProcess":
+        # COLAB_E2E_DISPLAY (e.g. ":93") runs the app against an Xvfb the caller already started
+        # instead of spawning one `xvfb-run -a` display per dashboard.
+        fixed_display = os.environ.get("COLAB_E2E_DISPLAY", "").strip()
         xvfb = shutil.which("xvfb-run")
-        if xvfb:
+        if fixed_display:
+            self.env["DISPLAY"] = fixed_display
+            cmd = [str(self.binary_path)]
+        elif xvfb:
             cmd = [xvfb, "-a", str(self.binary_path)]
         else:
             cmd = [str(self.binary_path)]

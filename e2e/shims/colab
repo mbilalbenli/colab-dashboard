@@ -75,6 +75,63 @@ def _append_audit_log(log_file: Optional[Path], entry: Dict[str, Any]) -> None:
             fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 
+# --- remote filesystem emulation (E2E_REMOTE_ROOT) ---------------------------------------------
+#
+# When E2E_REMOTE_ROOT is set the shim stands in for the VM's filesystem: `upload` copies the
+# local file to <root>/<remote path>, `download` copies it back, and the few secret-free helper
+# scripts the app runs through `colab exec` for Blender (run-dir prep, reattach probe, token
+# rotation check, tunnel-less rescue copy) are really executed here with their `/content` and
+# `/run/colab-blender` paths and the worker's `/health` port remapped into the sandbox. There is
+# NO auth bypass: the app's token reaches the real worker only through the uploaded file.
+_REMOTE_SCRIPT_MARKERS = (
+    "__COLAB_BLENDER_REATTACH__",
+    "__COLAB_BLENDER_TOKEN_ROTATED__",
+    "CBP_RESCUE ",
+    "__CBP_RUN_DIR_OK__",
+)
+
+
+def _remote_root() -> Optional[Path]:
+    raw = os.environ.get("E2E_REMOTE_ROOT", "").strip()
+    return Path(raw) if raw else None
+
+
+def _remote_target(root: Path, remote: str) -> Optional[Path]:
+    """Maps an absolute VM path into the sandbox; refuses escapes."""
+    if not remote.startswith("/"):
+        remote = "/content/" + remote
+    target = (root / remote.lstrip("/")).resolve()
+    try:
+        target.relative_to(root.resolve())
+    except ValueError:
+        return None
+    return target
+
+
+def _remap_remote_script(script: str, root: Path, worker_port: Optional[int]) -> str:
+    import re as _re
+
+    r = str(root)
+    out = _re.sub(r"(['\"])/content", lambda m: m.group(1) + r + "/content", script)
+    out = _re.sub(r"(['\"])/run/colab-blender", lambda m: m.group(1) + r + "/run/colab-blender", out)
+    if worker_port:
+        out = _re.sub(r"127\.0\.0\.1:\d+/health", f"127.0.0.1:{worker_port}/health", out)
+    return out
+
+
+def _run_remote_script(script: str, root: Path, st: Dict[str, Any]) -> Tuple[int, str, str]:
+    port = st.get("blender_worker_port")
+    remapped = _remap_remote_script(script, root, int(port) if port else None)
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", remapped],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
 def _parse_global_flags(argv: List[str]) -> Tuple[Optional[str], Optional[str], List[str]]:
     auth_mode: Optional[str] = None
     config_path: Optional[str] = None
@@ -371,17 +428,55 @@ def main() -> int:
             print(f"Upload failed: local file not found: {local_path}", file=sys.stderr)
             exit_code = 1
         else:
-            if state_file:
-                _locked_read_modify_write(
-                    state_file,
-                    lambda s: (
-                        s.setdefault("uploaded_files", []).append(
-                            {"session": sess_name, "local": local_path, "remote": remote_path}
+            root = _remote_root()
+            fail_subs = [str(x) for x in (read_state_only().get("upload_fail_remote") or [])]
+            if any(sub and sub in remote_path for sub in fail_subs):
+                print(f"Upload failed: simulated failure for {remote_path}", file=sys.stderr)
+                exit_code = 1
+            elif root is not None and local_path and remote_path:
+                target = _remote_target(root, remote_path)
+                if target is None:
+                    print(f"Upload failed: bad remote path: {remote_path}", file=sys.stderr)
+                    exit_code = 1
+                else:
+                    import shutil
+
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    # A real upload leaves the file 0644 root:root (M0 check 1b): the worker has
+                    # to tighten the mode itself.
+                    shutil.copyfile(local_path, target)
+                    os.chmod(target, 0o644)
+            if exit_code == 0:
+                if state_file:
+                    _locked_read_modify_write(
+                        state_file,
+                        lambda s: (
+                            s.setdefault("uploaded_files", []).append(
+                                {"session": sess_name, "local": local_path, "remote": remote_path}
+                            ),
+                            True,
                         ),
-                        True,
-                    ),
-                )
-            print(f"Uploaded {local_path} -> {remote_path}")
+                    )
+                print(f"Uploaded {local_path} -> {remote_path}")
+
+    elif subcmd == "download":
+        sess_name = _get_arg_value(args, "-s") or ""
+        positional = [a for a in args[1:] if a != "-s" and a != sess_name]
+        remote_path = positional[0] if len(positional) >= 1 else ""
+        local_path = positional[1] if len(positional) >= 2 else ""
+        root = _remote_root()
+        src = _remote_target(root, remote_path) if root is not None and remote_path else None
+        if src is None or not src.is_file() or not local_path:
+            print(f"Download failed: remote file not found: {remote_path}", file=sys.stderr)
+            exit_code = 1
+        else:
+            import shutil
+
+            Path(local_path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, local_path)
+            # Downloads land 0644 (M0 check 1b); the app must chmod them itself.
+            os.chmod(local_path, 0o644)
+            print(f"Downloaded {remote_path} -> {local_path}")
 
     elif subcmd == "ssh":
         st = read_state_only()
@@ -461,6 +556,11 @@ def main() -> int:
         if should_fail:
             print("Simulated colab exec failure", file=sys.stderr)
             exit_code = 1
+        elif _remote_root() is not None and any(m in cmd_str for m in _REMOTE_SCRIPT_MARKERS):
+            rc, out_txt, err_txt = _run_remote_script(stdin_txt if stdin_txt.strip() else cmd_str, _remote_root(), st)
+            sys.stdout.write(out_txt)
+            sys.stderr.write(err_txt)
+            exit_code = rc
         elif "__COLAB_EXEC_STATUS__" in cmd_str:
             exec_cfg = st.get("exec_worker_status") or {}
             alive = bool(exec_cfg.get("alive", True))
