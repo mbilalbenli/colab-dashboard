@@ -556,6 +556,35 @@ def _format_tools_system_appendix(
     )
 
 
+def _has_chat_template(target: Any) -> bool:
+    """False only when the tokenizer/processor (and a processor's tokenizer) expose a
+    `chat_template` attribute and none of them is set. Objects without the attribute are
+    trusted to template themselves."""
+    known = False
+    for obj in (target, getattr(target, "tokenizer", None)):
+        if obj is None or not hasattr(obj, "chat_template"):
+            continue
+        known = True
+        if obj.chat_template:
+            return True
+    return not known
+
+
+def _chatml_prompt(messages: List[Dict[str, Any]]) -> str:
+    """ChatML prompt for base models that ship without a chat template (e.g. BİLGE 9B base,
+    whose tokenizer uses <|im_start|>/<|im_end|> as BOS/EOS). Text parts only."""
+    parts: List[str] = []
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, list):
+            content = "".join(
+                str(p.get("text", "")) for p in content if isinstance(p, dict) and p.get("type") == "text"
+            )
+        parts.append(f"<|im_start|>{msg.get('role', 'user')}\n{content or ''}<|im_end|>\n")
+    parts.append("<|im_start|>assistant\n")
+    return "".join(parts)
+
+
 def _inject_tools_into_messages(
     messages: List[Dict[str, Any]],
     tools: List[Dict[str, Any]],
@@ -1254,6 +1283,10 @@ class ModelRuntime:
             "add_generation_prompt": True,
         }
         active_tools = tools if (tools and not _is_tool_choice_none(tool_choice)) else None
+        if not _has_chat_template(target):
+            if active_tools:
+                messages = _inject_tools_into_messages(messages, active_tools, tool_choice=tool_choice)
+            return _chatml_prompt(messages)
         if active_tools:
             kwargs["tools"] = active_tools
             if tool_choice is not None:
@@ -1341,6 +1374,10 @@ class ModelRuntime:
                     min(2.0, 1.0 + 0.1 * (pos_presence + pos_freq)),
                     4,
                 )
+            elif not _has_chat_template(self.tokenizer):
+                # Base models without a template (BİLGE 9B base) default to 1.1, which
+                # suppresses <|im_end|> and makes answers run on.
+                gen_kwargs["repetition_penalty"] = 1.0
 
         stop_sequences = _normalize_stop_sequences(req.stop)
         if (

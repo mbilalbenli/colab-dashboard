@@ -169,6 +169,15 @@ flowchart LR
 | `qwen_vl` | `huihui-qwen3-vl-8b-abliterated` | `huihui-ai/Huihui-Qwen3-VL-8B-Instruct-abliterated` | L4 | 18 GB | Balanced 8B uncensored VLM for L4/T4 |
 | `qwen_vl` | `gemma-4-e4b-ultra-uncensored` | `llmfan46/gemma-4-E4B-it-ultra-uncensored-heretic` | T4 | 6 GB | Lightweight uncensored Gemma 4 E4B VLM |
 | `qwen_vl` | `huihui-qwen3-vl-4b-abliterated` | `huihui-ai/Huihui-Qwen3-VL-4B-Instruct-abliterated` | T4 | 6 GB | Ultra-fast 4B uncensored VLM for T4 |
+| `qwen_vl` | `qwen38-27b` | `Qwen/Qwen3.8-27B` | A100 | 20 GB | Official Qwen3.8 27B VLM (original alignment) |
+| `qwen_vl` | `qwen3-vl-32b-instruct` | `Qwen/Qwen3-VL-32B-Instruct` | A100 | 24 GB | Official 32B VLM |
+| `qwen_vl` | `qwen36-35b-a3b` | `Qwen/Qwen3.6-35B-A3B` | H100 | 70 GB | Official 35B MoE, multimodal |
+| `qwen_vl` | `gemma-4-12b-it` | `google/gemma-4-12B-it` | L4 | 10 GB | Official Gemma 4 12B |
+| `qwen_vl` | `qwen3-vl-8b-instruct` | `Qwen/Qwen3-VL-8B-Instruct` | L4 | 18 GB | Official 8B VLM |
+| `qwen_vl` | `gemma-4-e4b-it` | `google/gemma-4-E4B-it` | T4 | 6 GB | Official Gemma 4 E4B |
+| `qwen_vl` | `qwen3-vl-4b-instruct` | `Qwen/Qwen3-VL-4B-Instruct` | T4 | 6 GB | Official 4B VLM |
+| `qwen_vl` | `bilge-9b-base` | `BILGEM-AI/Bilge-9B-base` | L4 | 18 GB | TÜBİTAK BİLGEM Turkish 9B **base** model (not chat-tuned; ChatML prompt). Gated: HF token + Bilge Community License |
+| `qwen_vl` | `bilge-gemma3-27b-translate` | `BILGEM-AI/Bilge-gemma3-27b-translate` | A100 | 20 GB | TÜBİTAK BİLGEM TR↔EN translation (Gemma 3 27B, accepts images). Gated: HF token + Bilge and Gemma terms |
 | `flux` | `krea-2-turbo-uncensored` *(Default)* | `unsloth/Krea-2-Turbo` | A100 | 34 GB | 8-step Krea 2 + `Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora` |
 | `flux` | `krea-2-turbo-bnb-4bit` | `OzzyGT/Krea_2_Turbo_bnb_nf4` | L4 | 12 GB | 4-bit NF4 Krea-2-Turbo + TextFusion refusal LoRA |
 | `flux` | `moss-image-sft` | `OpenMOSS-Team/MOSS-Image-SFT` | L4 | 16 GB | Apache-2.0 native out-of-the-box uncensored model |
@@ -177,6 +186,8 @@ flowchart LR
 | `flux` | `chroma1-hd` | `lodestones/Chroma1-HD` | A100 | 28 GB | Fully uncensored Apache-2.0 FLUX-family + negative prompt |
 | `flux` | `flux-2-klein-4b` | `black-forest-labs/FLUX.2-klein-4B` | T4 | 13 GB | Lightweight 4-step FLUX.2 model |
 | `flux` | `flux-1-dev-bnb-4bit` | `diffusers/FLUX.1-dev-bnb-4bit` | T4 | 12 GB | Legacy 4-bit NF4 FLUX.1-dev T4 fallback |
+| `flux` | `krea-2-turbo-standard` | `unsloth/Krea-2-Turbo` | A100 | 34 GB | Krea 2 Turbo as released, no refusal-reduction LoRA |
+| `flux` | `krea-2-turbo-bnb-4bit-standard` | `OzzyGT/Krea_2_Turbo_bnb_nf4` | L4 | 12 GB | 4-bit Krea 2 Turbo, no refusal-reduction LoRA |
 | `tts_tr` | `chatterbox-multilingual-tr` | `ResembleAI/chatterbox` | T4 | 4 GB | MIT, native Turkish `tr` + voice clone |
 | `tts_tr` | `coqui-xtts-v2-tr` *(Default)* | `coqui/XTTS-v2` | T4 | 4 GB | Turkish + 6s reference voice clone |
 | `tts_tr` | `f5-tts-turkish` | `marduk-ra/F5-TTS-Turkish` | T4 | 4 GB | Turkish fine-tuned F5-TTS + voice clone |
@@ -184,6 +195,8 @@ flowchart LR
 | `tts_tr` | `piper-tr-dfki` | `rhasspy/piper-voices` | T4 | 1 GB | ONNX `tr_TR-dfki-medium` voice |
 | `blender` | `blender-5.2-lts` *(Default)* | `blender/5.2.5` (a Blender build from download.blender.org, not a Hugging Face repo) | L4 | 8 GB | Blender 5.2.5 LTS, Cycles on OptiX/CUDA |
 | `blender` | `blender-4.5-lts` | `blender/4.5.17` (same) | T4 | 6 GB | Blender 4.5.17 LTS backup build |
+
+Each chat and image entry carries an `uncensored` flag (the app shows **Uncensored** or **Official** next to the model). When an A100/H100 model has no capacity, the automatic L4 fallback keeps the flag: official models fall back to `gemma-4-12b-it` / `krea-2-turbo-bnb-4bit-standard`, uncensored ones to their uncensored counterparts, and BİLGE models never fall back to another family. Work built with BİLGE must carry the "Built with Bilge" attribution required by its license.
 
 ### Model Selection Rationale
 

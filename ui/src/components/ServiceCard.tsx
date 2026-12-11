@@ -287,6 +287,14 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
               {selectedModel.requires_hf_token && (
                 <span className="meta-tag warn">{t.services.hfTokenTag}</span>
               )}
+              {(serviceId === 'qwen_vl' || serviceId === 'flux') && !selectedModel.is_custom && (
+                <span
+                  className={`meta-tag${selectedModel.uncensored ? ' warn' : ''}`}
+                  data-testid={`model-censor-tag-${serviceId}`}
+                >
+                  {selectedModel.uncensored ? t.services.uncensoredTag : t.services.standardTag}
+                </span>
+              )}
             </span>
           )}
         </label>

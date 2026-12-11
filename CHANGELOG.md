@@ -4,6 +4,37 @@ Release notes for Colab Dashboard, newest first. Each entry is written in Englis
 Turkish (Türkçe). Older releases are described on the
 [GitHub Releases](https://github.com/mbilalbenli/colab-dashboard/releases) page.
 
+## Unreleased
+
+### English
+
+- **Official (censored) models.** The chat catalog now also lists the vendors' original releases
+  next to the abliterated ones: Qwen3.8 27B, Qwen3-VL 32B / 8B / 4B Instruct, Qwen3.6 35B-A3B,
+  Gemma 4 12B IT and Gemma 4 E4B IT. Image generation gains Krea 2 Turbo without the
+  refusal-reduction LoRA (A100 and 4-bit L4 builds).
+- **BİLGE (TÜBİTAK BİLGEM).** `BILGEM-AI/Bilge-9B-base` (Turkish 9B base model, not chat-tuned)
+  and `BILGEM-AI/Bilge-gemma3-27b-translate` (TR↔EN translation, accepts images), released on
+  11 December 2026. Both are gated: accept the Bilge Community License on Hugging Face and set a
+  token. Base models without a chat template get a ChatML prompt and no repetition penalty.
+- **Uncensored / Official tag.** Every chat and image model carries an `uncensored` flag, shown on
+  the service card. The automatic L4 capacity fallback keeps it, and never moves a BİLGE request
+  to another model family.
+
+### Türkçe
+
+- **Resmî (sansürlü) modeller.** Sohbet kataloğu artık sansürsüz sürümlerin yanında üreticilerin
+  orijinal sürümlerini de listeliyor: Qwen3.8 27B, Qwen3-VL 32B / 8B / 4B Instruct, Qwen3.6
+  35B-A3B, Gemma 4 12B IT ve Gemma 4 E4B IT. Görsel üretime ret azaltma LoRA'sı olmayan Krea 2
+  Turbo eklendi (A100 ve 4-bit L4).
+- **BİLGE (TÜBİTAK BİLGEM).** 11 Aralık 2026'da yayımlanan `BILGEM-AI/Bilge-9B-base` (Türkçe 9B
+  temel model, sohbet için eğitilmemiş) ve `BILGEM-AI/Bilge-gemma3-27b-translate` (TR↔EN çeviri,
+  görsel kabul eder). İkisi de erişim onaylı: Hugging Face'te Bilge Topluluk Lisansı'nı kabul edip
+  token girin. Sohbet şablonu olmayan temel modeller ChatML istemiyle ve tekrar cezası olmadan
+  çalışır.
+- **Sansürsüz / Resmî etiketi.** Her sohbet ve görsel modelinde `uncensored` bayrağı var; servis
+  kartında gösterilir. Otomatik L4 kapasite yedeği bu bayrağı korur ve bir BİLGE isteğini başka
+  model ailesine taşımaz.
+
 ## v0.3.0 (2026-12-11)
 
 ### English

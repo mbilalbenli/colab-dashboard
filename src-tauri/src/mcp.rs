@@ -136,7 +136,8 @@ pub fn mcp_tool_definitions() -> Value {
                     "supports_voice_clone": { "type": "boolean" },
                     "default_voice": { "type": "string" },
                     "default_lora": { "type": "string" },
-                    "requires_hf_token": { "type": "boolean" }
+                    "requires_hf_token": { "type": "boolean" },
+                    "uncensored": { "type": "boolean" }
                 }
             }
         },
@@ -700,6 +701,10 @@ async fn dispatch_tool(
                     .map(str::to_string),
                 requires_hf_token: args
                     .get("requires_hf_token")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                uncensored: args
+                    .get("uncensored")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 custom_allowed: true,

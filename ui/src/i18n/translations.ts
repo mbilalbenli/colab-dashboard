@@ -207,6 +207,8 @@ export interface Translations {
     stopping: string;
     openPlayground: string;
     hfTokenTag: string;
+    uncensoredTag: string;
+    standardTag: string;
     driveStatus: Record<DriveStatus | 'off', string>;
     resources: {
       panelTitle: string;
@@ -959,6 +961,8 @@ export const translations: Record<Language, Translations> = {
       stopping: 'Durduruluyor',
       openPlayground: 'Aç',
       hfTokenTag: 'HF Token',
+      uncensoredTag: 'Sansürsüz',
+      standardTag: 'Resmî',
       driveStatus: {
         disabled: 'Drive: Kapalı',
         configured: 'Drive: Hazır',
@@ -1757,6 +1761,8 @@ export const translations: Record<Language, Translations> = {
       stopping: 'Stopping',
       openPlayground: 'Open',
       hfTokenTag: 'HF Token',
+      uncensoredTag: 'Uncensored',
+      standardTag: 'Official',
       driveStatus: {
         disabled: 'Drive: Disabled',
         configured: 'Drive: Ready',

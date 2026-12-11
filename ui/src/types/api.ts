@@ -96,6 +96,8 @@ export interface ModelEntry {
   default_voice: string | null;
   default_lora?: string | null;
   requires_hf_token: boolean;
+  /** Abliterated/heretic/uncensored weights or LoRA; official releases are false. */
+  uncensored?: boolean;
   custom_allowed: boolean;
   is_custom: boolean;
   is_default?: boolean;

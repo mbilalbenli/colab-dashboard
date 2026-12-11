@@ -551,3 +551,37 @@ describe('ServiceCard copy', () => {
     }
   });
 });
+
+describe('ServiceCard censorship tag', () => {
+  const renderWith = (model: ModelEntry, lang: 'en' | 'tr' = 'en') =>
+    render(
+      <ServiceCard
+        serviceId="qwen_vl"
+        config={{ ...baseConfig, selected_model_id: model.id }}
+        runtime={baseRuntime}
+        models={[model]}
+        t={translations[lang]}
+        busy={false}
+        useDriveCache={false}
+        driveStatus="disabled"
+        onConfigChange={vi.fn()}
+        onStart={vi.fn()}
+        onStop={vi.fn()}
+        onOpenPlayground={vi.fn()}
+      />,
+    );
+
+  it('marks an uncensored model and an official one', () => {
+    const { unmount } = renderWith({ ...models[0], uncensored: true });
+    expect(screen.getByTestId('model-censor-tag-qwen_vl')).toHaveTextContent('Uncensored');
+    unmount();
+    renderWith({ ...models[0], id: 'bilge-9b-base', uncensored: false, requires_hf_token: true }, 'tr');
+    expect(screen.getByTestId('model-censor-tag-qwen_vl')).toHaveTextContent('Resmî');
+    expect(screen.getByText('HF Token')).toBeInTheDocument();
+  });
+
+  it('shows no tag for a custom model', () => {
+    renderWith({ ...models[0], is_custom: true, uncensored: false });
+    expect(screen.queryByTestId('model-censor-tag-qwen_vl')).not.toBeInTheDocument();
+  });
+});

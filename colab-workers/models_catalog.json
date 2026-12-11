@@ -14,7 +14,8 @@
     "default_lora": null,
     "is_default": true,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
   },
   {
     "id": "qwen38-27b-heretic-ara",
@@ -31,7 +32,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
   },
   {
     "id": "huihui-qwen3-vl-32b-abliterated",
@@ -48,7 +50,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
   },
   {
     "id": "qwen36-35b-a3b-text-abliterated",
@@ -65,7 +68,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
   },
   {
     "id": "gemma-4-12b-it-uncensored",
@@ -82,7 +86,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
   },
   {
     "id": "huihui-qwen3-vl-8b-abliterated",
@@ -99,7 +104,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
   },
   {
     "id": "gemma-4-e4b-ultra-uncensored",
@@ -116,7 +122,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
   },
   {
     "id": "huihui-qwen3-vl-4b-abliterated",
@@ -133,7 +140,170 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
+  },
+  {
+    "id": "qwen38-27b",
+    "service": "qwen_vl",
+    "name": "Qwen3.8 27B (Official, Vision)",
+    "hf_repo": "Qwen/Qwen3.8-27B",
+    "recommended_gpu": "A100",
+    "vram_gb": 20,
+    "description_en": "Official Qwen3.8 27B vision-language model with the vendor's original safety alignment. Runs 4-bit on A100 or BF16 on H100.",
+    "description_tr": "Üreticinin orijinal güvenlik hizalamasıyla resmî Qwen3.8 27B görsel-dil modeli. A100'de 4-bit, H100'de BF16 çalışır.",
+    "supports_vision": true,
+    "supports_voice_clone": false,
+    "default_voice": null,
+    "default_lora": null,
+    "is_default": false,
+    "requires_hf_token": false,
+    "custom_allowed": true,
+    "uncensored": false
+  },
+  {
+    "id": "qwen3-vl-32b-instruct",
+    "service": "qwen_vl",
+    "name": "Qwen3-VL 32B Instruct (Official)",
+    "hf_repo": "Qwen/Qwen3-VL-32B-Instruct",
+    "recommended_gpu": "A100",
+    "vram_gb": 24,
+    "description_en": "Official high-capacity 32B Qwen3-VL instruct model with its original alignment, for detailed image and document understanding.",
+    "description_tr": "Orijinal hizalamasıyla resmî yüksek kapasiteli 32B Qwen3-VL instruct modeli; ayrıntılı görsel ve belge analizi için.",
+    "supports_vision": true,
+    "supports_voice_clone": false,
+    "default_voice": null,
+    "default_lora": null,
+    "is_default": false,
+    "requires_hf_token": false,
+    "custom_allowed": true,
+    "uncensored": false
+  },
+  {
+    "id": "qwen36-35b-a3b",
+    "service": "qwen_vl",
+    "name": "Qwen3.6 35B-A3B (Official, Vision)",
+    "hf_repo": "Qwen/Qwen3.6-35B-A3B",
+    "recommended_gpu": "H100",
+    "vram_gb": 70,
+    "description_en": "Official sparse MoE (35B total / 3B active) multimodal model with its original alignment. BF16 on H100, 4-bit on A100.",
+    "description_tr": "Orijinal hizalamasıyla resmî seyrek MoE (35B toplam / 3B aktif) çok kipli model. H100'de BF16, A100'de 4-bit.",
+    "supports_vision": true,
+    "supports_voice_clone": false,
+    "default_voice": null,
+    "default_lora": null,
+    "is_default": false,
+    "requires_hf_token": false,
+    "custom_allowed": true,
+    "uncensored": false
+  },
+  {
+    "id": "gemma-4-12b-it",
+    "service": "qwen_vl",
+    "name": "Gemma 4 12B IT (Official)",
+    "hf_repo": "google/gemma-4-12B-it",
+    "recommended_gpu": "L4",
+    "vram_gb": 10,
+    "description_en": "Google's official Gemma 4 12B instruction-tuned multimodal model with its original safety tuning. Fast on L4.",
+    "description_tr": "Google'ın orijinal güvenlik ayarlı resmî Gemma 4 12B talimat modeli (çok kipli). L4'te hızlıdır.",
+    "supports_vision": true,
+    "supports_voice_clone": false,
+    "default_voice": null,
+    "default_lora": null,
+    "is_default": false,
+    "requires_hf_token": false,
+    "custom_allowed": true,
+    "uncensored": false
+  },
+  {
+    "id": "qwen3-vl-8b-instruct",
+    "service": "qwen_vl",
+    "name": "Qwen3-VL 8B Instruct (Official)",
+    "hf_repo": "Qwen/Qwen3-VL-8B-Instruct",
+    "recommended_gpu": "L4",
+    "vram_gb": 18,
+    "description_en": "Official balanced 8B Qwen3-VL instruct model with its original alignment, for L4/T4 GPUs.",
+    "description_tr": "Orijinal hizalamasıyla resmî dengeli 8B Qwen3-VL instruct modeli; L4/T4 GPU'lar için.",
+    "supports_vision": true,
+    "supports_voice_clone": false,
+    "default_voice": null,
+    "default_lora": null,
+    "is_default": false,
+    "requires_hf_token": false,
+    "custom_allowed": true,
+    "uncensored": false
+  },
+  {
+    "id": "gemma-4-e4b-it",
+    "service": "qwen_vl",
+    "name": "Gemma 4 E4B IT (Official)",
+    "hf_repo": "google/gemma-4-E4B-it",
+    "recommended_gpu": "T4",
+    "vram_gb": 6,
+    "description_en": "Google's official lightweight Gemma 4 E4B instruction-tuned multimodal model with its original safety tuning.",
+    "description_tr": "Google'ın orijinal güvenlik ayarlı, hafif resmî Gemma 4 E4B talimat modeli (çok kipli).",
+    "supports_vision": true,
+    "supports_voice_clone": false,
+    "default_voice": null,
+    "default_lora": null,
+    "is_default": false,
+    "requires_hf_token": false,
+    "custom_allowed": true,
+    "uncensored": false
+  },
+  {
+    "id": "qwen3-vl-4b-instruct",
+    "service": "qwen_vl",
+    "name": "Qwen3-VL 4B Instruct (Official)",
+    "hf_repo": "Qwen/Qwen3-VL-4B-Instruct",
+    "recommended_gpu": "T4",
+    "vram_gb": 6,
+    "description_en": "Official ultra-fast 4B Qwen3-VL instruct model with its original alignment, for T4.",
+    "description_tr": "Orijinal hizalamasıyla resmî, çok hızlı 4B Qwen3-VL instruct modeli; T4 için.",
+    "supports_vision": true,
+    "supports_voice_clone": false,
+    "default_voice": null,
+    "default_lora": null,
+    "is_default": false,
+    "requires_hf_token": false,
+    "custom_allowed": true,
+    "uncensored": false
+  },
+  {
+    "id": "bilge-9b-base",
+    "service": "qwen_vl",
+    "name": "BİLGE 9B Base (TÜBİTAK BİLGEM)",
+    "hf_repo": "BILGEM-AI/Bilge-9B-base",
+    "recommended_gpu": "L4",
+    "vram_gb": 18,
+    "description_en": "TÜBİTAK BİLGEM's Turkish-first 9B base model (Qwen3 architecture), released 11 Dec 2026. Base model: it continues text and is not chat-tuned. Gated: accept the Bilge Community License on Hugging Face and set a token. Derivative works must say 'Built with Bilge'.",
+    "description_tr": "TÜBİTAK BİLGEM'in Türkçe öncelikli 9B temel modeli (Qwen3 mimarisi), 11 Aralık 2026'da yayımlandı. Temel modeldir: metni sürdürür, sohbet için eğitilmemiştir. Erişim için Hugging Face'te Bilge Topluluk Lisansı'nı kabul edip token girin. Türetilen işlerde 'Bilge ile geliştirilmiştir' atfı zorunludur.",
+    "supports_vision": false,
+    "supports_voice_clone": false,
+    "default_voice": null,
+    "default_lora": null,
+    "is_default": false,
+    "requires_hf_token": true,
+    "custom_allowed": true,
+    "uncensored": false
+  },
+  {
+    "id": "bilge-gemma3-27b-translate",
+    "service": "qwen_vl",
+    "name": "BİLGE Gemma3 27B Translate (TÜBİTAK BİLGEM)",
+    "hf_repo": "BILGEM-AI/Bilge-gemma3-27b-translate",
+    "recommended_gpu": "A100",
+    "vram_gb": 20,
+    "description_en": "TÜBİTAK BİLGEM's Turkish-English translation model fine-tuned from Gemma 3 27B, released 11 Dec 2026. Accepts images. 4-bit on A100, BF16 on H100. Gated: accept the Bilge Community License and Gemma terms on Hugging Face and set a token.",
+    "description_tr": "TÜBİTAK BİLGEM'in Gemma 3 27B'den ince ayarlanmış Türkçe-İngilizce çeviri modeli, 11 Aralık 2026'da yayımlandı. Görsel girdi kabul eder. A100'de 4-bit, H100'de BF16. Erişim için Hugging Face'te Bilge Topluluk Lisansı ve Gemma şartlarını kabul edip token girin.",
+    "supports_vision": true,
+    "supports_voice_clone": false,
+    "default_voice": null,
+    "default_lora": null,
+    "is_default": false,
+    "requires_hf_token": true,
+    "custom_allowed": true,
+    "uncensored": false
   },
   {
     "id": "krea-2-turbo-uncensored",
@@ -152,7 +322,8 @@
     "default_lora": "Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora",
     "is_default": true,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
   },
   {
     "id": "krea-2-turbo-bnb-4bit",
@@ -171,7 +342,8 @@
     "default_lora": "Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora",
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
   },
   {
     "id": "moss-image-sft",
@@ -190,7 +362,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
   },
   {
     "id": "z-image-turbo",
@@ -207,7 +380,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": false
   },
   {
     "id": "flux-2-dev-bnb-4bit",
@@ -226,7 +400,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": false
   },
   {
     "id": "chroma1-hd",
@@ -243,7 +418,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": true
   },
   {
     "id": "flux-2-klein-4b",
@@ -262,7 +438,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": false
   },
   {
     "id": "flux-1-dev-bnb-4bit",
@@ -279,7 +456,48 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": false
+  },
+  {
+    "id": "krea-2-turbo-standard",
+    "service": "flux",
+    "name": "Krea 2 Turbo (Standard, A100)",
+    "hf_repo": "unsloth/Krea-2-Turbo",
+    "recommended_gpu": "A100",
+    "vram_gb": 34,
+    "description_en": "Krea 2 Turbo as released, without the refusal-reduction LoRA: the model's own content behaviour, 8-step photorealism on A100/H100.",
+    "description_tr": "Ret azaltma LoRA'sı olmadan, yayımlandığı haliyle Krea 2 Turbo: modelin kendi içerik davranışı, A100/H100'de 8 adımda fotogerçekçilik.",
+    "supports_vision": false,
+    "supports_voice_clone": false,
+    "supports_image_reference": true,
+    "max_reference_images": 4,
+    "default_voice": null,
+    "default_lora": "none",
+    "is_default": false,
+    "requires_hf_token": false,
+    "custom_allowed": true,
+    "uncensored": false
+  },
+  {
+    "id": "krea-2-turbo-bnb-4bit-standard",
+    "service": "flux",
+    "name": "Krea 2 Turbo (NF4 4-bit, Standard)",
+    "hf_repo": "OzzyGT/Krea_2_Turbo_bnb_nf4",
+    "recommended_gpu": "L4",
+    "vram_gb": 12,
+    "description_en": "Pre-quantized 4-bit NF4 Krea 2 Turbo without the refusal-reduction LoRA, for L4/T4 GPUs.",
+    "description_tr": "Ret azaltma LoRA'sı olmadan ön-kuantize 4-bit NF4 Krea 2 Turbo; L4/T4 GPU'lar için.",
+    "supports_vision": false,
+    "supports_voice_clone": false,
+    "supports_image_reference": true,
+    "max_reference_images": 4,
+    "default_voice": null,
+    "default_lora": "none",
+    "is_default": false,
+    "requires_hf_token": false,
+    "custom_allowed": true,
+    "uncensored": false
   },
   {
     "id": "chatterbox-multilingual-tr",
@@ -296,7 +514,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": false
   },
   {
     "id": "coqui-xtts-v2-tr",
@@ -313,7 +532,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": false
   },
   {
     "id": "f5-tts-turkish",
@@ -330,7 +550,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": false
   },
   {
     "id": "mms-tts-tur",
@@ -347,7 +568,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": false
   },
   {
     "id": "piper-tr-dfki",
@@ -364,7 +586,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": true
+    "custom_allowed": true,
+    "uncensored": false
   },
   {
     "id": "blender-5.2-lts",
@@ -381,7 +604,8 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": false
+    "custom_allowed": false,
+    "uncensored": false
   },
   {
     "id": "blender-4.5-lts",
@@ -398,6 +622,7 @@
     "default_lora": null,
     "is_default": false,
     "requires_hf_token": false,
-    "custom_allowed": false
+    "custom_allowed": false,
+    "uncensored": false
   }
 ]

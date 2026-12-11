@@ -1079,7 +1079,7 @@ def test_models_catalog_json_f8_invariants():
 
     catalog_path = Path(__file__).resolve().parent.parent / "models_catalog.json"
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-    assert len(catalog) == 23
+    assert len(catalog) == 34
     ids = [e["id"] for e in catalog]
     assert len(ids) == len(set(ids))
     repos = {e["hf_repo"] for e in catalog}
@@ -1336,3 +1336,64 @@ def test_request_id_is_echoed_and_logged_for_correlation(caplog):
     # Health polling must not flood the log.
     assert not any("corr-health" in m for m in lines)
     assert health.status_code == 200
+
+
+def test_base_model_without_chat_template_gets_chatml_prompt_and_no_repetition_penalty():
+    """BİLGE 9B base ships ChatML special tokens but no chat template."""
+
+    class BaseTokenizer:
+        chat_template = None
+
+        def apply_chat_template(self, *a, **k):  # pragma: no cover - must not be reached
+            raise AssertionError("no template: ChatML fallback expected")
+
+    messages = [
+        {"role": "system", "content": "Kısa cevap ver."},
+        {"role": "user", "content": [{"type": "text", "text": "Başkent?"}]},
+    ]
+    prompt = qvl.ModelRuntime._apply_chat_template(BaseTokenizer(), messages)
+    assert prompt == (
+        "<|im_start|>system\nKısa cevap ver.<|im_end|>\n"
+        "<|im_start|>user\nBaşkent?<|im_end|>\n"
+        "<|im_start|>assistant\n"
+    )
+    assert qvl._has_chat_template(BaseTokenizer()) is False
+
+    class Templated:
+        chat_template = "{{ messages }}"
+
+    class NoAttr:
+        pass
+
+    assert qvl._has_chat_template(Templated()) is True
+    assert qvl._has_chat_template(NoAttr()) is True
+
+    class Proc:
+        chat_template = None
+        tokenizer = Templated()
+
+    assert qvl._has_chat_template(Proc()) is True
+
+
+def test_catalog_bilge_and_official_entries_are_well_formed():
+    import json
+    import pathlib
+
+    catalog = json.loads(
+        (pathlib.Path(qvl.__file__).parent / "models_catalog.json").read_text(encoding="utf-8")
+    )
+    by_id = {m["id"]: m for m in catalog}
+    bilge = [m for m in catalog if m["hf_repo"].startswith("BILGEM-AI/")]
+    assert {m["id"] for m in bilge} == {"bilge-9b-base", "bilge-gemma3-27b-translate"}
+    for m in bilge:
+        assert m["requires_hf_token"] and not m["uncensored"] and not m["is_default"]
+    assert by_id["bilge-9b-base"]["supports_vision"] is False
+    assert by_id["bilge-gemma3-27b-translate"]["supports_vision"] is True
+    for m in catalog:
+        if m["service"] in ("qwen_vl", "flux"):
+            assert isinstance(m.get("uncensored"), bool), m["id"]
+    for official in ("qwen38-27b", "qwen3-vl-32b-instruct", "qwen36-35b-a3b", "gemma-4-12b-it",
+                     "qwen3-vl-8b-instruct", "gemma-4-e4b-it", "qwen3-vl-4b-instruct"):
+        assert by_id[official]["uncensored"] is False
+    assert by_id["krea-2-turbo-standard"]["default_lora"] == "none"
+    assert by_id["krea-2-turbo-bnb-4bit-standard"]["default_lora"] == "none"

@@ -332,6 +332,11 @@ pub struct ModelEntry {
     pub default_lora: Option<String>,
     #[serde(default)]
     pub requires_hf_token: bool,
+    /// The weights or a default LoRA remove the vendor's refusal/safety tuning (abliterated,
+    /// heretic or uncensored fine-tunes). Official releases are `false`. Capacity fallbacks
+    /// never cross this line.
+    #[serde(default)]
+    pub uncensored: bool,
     #[serde(default = "default_true")]
     pub custom_allowed: bool,
     #[serde(default)]
@@ -452,19 +457,36 @@ pub fn fast_tier_fallback_model_id(
     current_model_id: &str,
     catalog: &[ModelEntry],
 ) -> Option<&'static str> {
-    let cur_vram = catalog
-        .iter()
-        .find(|m| m.id == current_model_id)
-        .map(|m| m.vram_gb)
-        .unwrap_or(0.0);
+    let current = catalog.iter().find(|m| m.id == current_model_id);
+    let cur_vram = current.map(|m| m.vram_gb).unwrap_or(0.0);
+    // Known built-in ids count as uncensored even when the catalog lacks them (old fallbacks).
+    let cur_uncensored = current.map_or(
+        matches!(
+            current_model_id,
+            "huihui-qwen38-27b-abliterated"
+                | "qwen38-27b-heretic-ara"
+                | "huihui-qwen3-vl-32b-abliterated"
+                | "krea-2-turbo-uncensored"
+                | "chroma1-hd"
+        ),
+        |m| m.uncensored,
+    );
     match service {
         ServiceId::Flux => {
             if matches!(
                 current_model_id,
-                "krea-2-turbo-uncensored" | "flux-2-dev-bnb-4bit" | "chroma1-hd"
+                "krea-2-turbo-uncensored"
+                    | "krea-2-turbo-standard"
+                    | "flux-2-dev-bnb-4bit"
+                    | "chroma1-hd"
             ) || cur_vram > 24.0
             {
-                Some("krea-2-turbo-bnb-4bit")
+                // A standard (official) model only falls back to the standard 4-bit build.
+                Some(if cur_uncensored {
+                    "krea-2-turbo-bnb-4bit"
+                } else {
+                    "krea-2-turbo-bnb-4bit-standard"
+                })
             } else {
                 None
             }
@@ -477,14 +499,26 @@ pub fn fast_tier_fallback_model_id(
             if is_text_only {
                 return None;
             }
+            // BİLGE models have no same-family small sibling: a translate request must not
+            // silently land on a general chat model.
+            if current.is_some_and(|m| m.hf_repo.starts_with("BILGEM-AI/")) {
+                return None;
+            }
             if matches!(
                 current_model_id,
                 "huihui-qwen38-27b-abliterated"
                     | "qwen38-27b-heretic-ara"
                     | "huihui-qwen3-vl-32b-abliterated"
+                    | "qwen38-27b"
+                    | "qwen3-vl-32b-instruct"
             ) || cur_vram >= 20.0
             {
-                Some("gemma-4-12b-it-uncensored")
+                // An official model only falls back to an official one, and vice versa.
+                Some(if cur_uncensored {
+                    "gemma-4-12b-it-uncensored"
+                } else {
+                    "gemma-4-12b-it"
+                })
             } else {
                 None
             }
@@ -1063,6 +1097,7 @@ fn fallback_catalog() -> Vec<ModelEntry> {
             default_voice: None,
             default_lora: None,
             requires_hf_token: false,
+            uncensored: true,
             custom_allowed: true,
             is_custom: false,
             is_default: true,
@@ -1083,6 +1118,7 @@ fn fallback_catalog() -> Vec<ModelEntry> {
             default_voice: None,
             default_lora: Some("Quiho/Krea2_TextFusion_Refusal-Reduction_LoRA_v1.0_lora".to_string()),
             requires_hf_token: false,
+            uncensored: true,
             custom_allowed: true,
             is_custom: false,
             is_default: true,
@@ -1103,6 +1139,7 @@ fn fallback_catalog() -> Vec<ModelEntry> {
             default_voice: None,
             default_lora: None,
             requires_hf_token: false,
+            uncensored: false,
             custom_allowed: true,
             is_custom: false,
             is_default: false,
@@ -1123,6 +1160,7 @@ fn fallback_catalog() -> Vec<ModelEntry> {
             default_voice: Some("Claribel Dervla".to_string()),
             default_lora: None,
             requires_hf_token: false,
+            uncensored: false,
             custom_allowed: true,
             is_custom: false,
             is_default: false,
@@ -1173,6 +1211,7 @@ fn blender_fallback_entry(
         default_voice: None,
         default_lora: None,
         requires_hf_token: false,
+        uncensored: false,
         custom_allowed: false,
         is_custom: false,
         is_default: false,
@@ -1866,10 +1905,41 @@ mod tests {
     }
 
     #[test]
+    fn capacity_fallback_keeps_censorship_and_never_leaves_bilge() {
+        let shipped = parse_catalog_json(include_str!("../../colab-workers/models_catalog.json"))
+            .expect("shipped catalog parses");
+        let fb = |service, id: &str| fast_tier_fallback_model_id(service, id, &shipped);
+        // Uncensored stays uncensored, official stays official.
+        assert_eq!(fb(ServiceId::QwenVl, "huihui-qwen38-27b-abliterated"), Some("gemma-4-12b-it-uncensored"));
+        assert_eq!(fb(ServiceId::QwenVl, "qwen38-27b"), Some("gemma-4-12b-it"));
+        assert_eq!(fb(ServiceId::QwenVl, "qwen3-vl-32b-instruct"), Some("gemma-4-12b-it"));
+        assert_eq!(fb(ServiceId::Flux, "krea-2-turbo-uncensored"), Some("krea-2-turbo-bnb-4bit"));
+        assert_eq!(fb(ServiceId::Flux, "krea-2-turbo-standard"), Some("krea-2-turbo-bnb-4bit-standard"));
+        // A BİLGE request is never swapped for another model family.
+        assert_eq!(fb(ServiceId::QwenVl, "bilge-gemma3-27b-translate"), None);
+        assert_eq!(fb(ServiceId::QwenVl, "bilge-9b-base"), None);
+        // Every fallback target exists with the same flag and keeps vision.
+        for m in shipped.iter().filter(|m| matches!(m.service, ServiceId::QwenVl | ServiceId::Flux)) {
+            if let Some(target) = fb(m.service, &m.id) {
+                let t = shipped.iter().find(|x| x.id == target).expect(target);
+                assert_eq!(t.uncensored, m.uncensored, "{} -> {target}", m.id);
+                assert!(!m.supports_vision || t.supports_vision, "{} -> {target}", m.id);
+            }
+        }
+        // Official and BİLGE entries are not flagged; BİLGE is gated.
+        for id in ["qwen38-27b", "gemma-4-12b-it", "krea-2-turbo-standard", "bilge-9b-base"] {
+            assert!(!shipped.iter().find(|m| m.id == id).unwrap().uncensored, "{id}");
+        }
+        for m in shipped.iter().filter(|m| m.hf_repo.starts_with("BILGEM-AI/")) {
+            assert!(m.requires_hf_token, "{}", m.id);
+        }
+    }
+
+    #[test]
     fn shipped_catalog_parses_with_blender_entries_and_is_used_instead_of_fallback() {
         let shipped = parse_catalog_json(include_str!("../../colab-workers/models_catalog.json"))
             .expect("models_catalog.json must parse; a missing `name` drops the whole file");
-        assert_eq!(shipped.len(), 23);
+        assert_eq!(shipped.len(), 34);
         let blender: Vec<&ModelEntry> =
             shipped.iter().filter(|m| m.service == ServiceId::Blender).collect();
         assert_eq!(blender.len(), 2);
