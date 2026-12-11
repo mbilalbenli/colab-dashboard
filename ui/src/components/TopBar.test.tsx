@@ -422,6 +422,9 @@ describe('TopBar', () => {
     const dialog = screen.getByTestId('shutdown-confirm-dialog');
     expect(dialog).toHaveTextContent(t.services.qwen_vl.title);
     expect(dialog).toHaveTextContent(t.services.tts_tr.title);
+    // Named for screen readers, and keyboard focus is inside it rather than on the page behind.
+    expect(screen.getByRole('dialog', { name: t.topbar.shutdownConfirmTitle })).toBe(dialog);
+    expect(dialog.contains(document.activeElement)).toBe(true);
     expect(dialog).not.toHaveTextContent(t.services.flux.title);
     expect(onStopServices).not.toHaveBeenCalled();
 

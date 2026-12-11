@@ -1,12 +1,11 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// @vitest-environment node
+/// <reference types="vite/client" />
 import { describe, expect, it } from 'vitest';
+// @ts-expect-error -- the UI has no Node typings; vitest itself runs on Node. (Vitest serves an
+// empty string for CSS imports, `?raw` included, so the file is read from disk.)
+import { readFileSync } from 'node:fs';
 
-const css = readFileSync(
-  resolve(dirname(fileURLToPath(import.meta.url)), 'theme.css'),
-  'utf8'
-);
+const css: string = readFileSync(new URL('./theme.css', import.meta.url), 'utf8');
 
 /** Body of the first rule whose selector list is exactly `selector`. */
 function rule(selector: string): string {

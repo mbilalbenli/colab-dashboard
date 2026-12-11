@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Loader2, X } from 'lucide-react';
+import { AlertTriangle, Download, Loader2, X } from 'lucide-react';
 import { getBlenderSkillTargets, installBlenderSkill } from '../api/blender';
 import { formatUserError } from '../i18n/errorMessages';
+import { useModalFocus } from '../lib/useModalFocus';
 import type { Translations } from '../i18n/translations';
 import type { SkillTargetId, SkillTargetState, SkillTargetStatus } from '../types/api';
 
@@ -78,6 +79,8 @@ export const BlenderSkillModal: React.FC<BlenderSkillModalProps> = ({ t, onClose
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   // Always the latest typed folder, and a counter so a slow answer for an older folder is dropped.
   const customPathRef = useRef(customPath);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(cardRef, true);
   const loadSeq = useRef(0);
   const firstLoad = useRef(true);
 
@@ -156,8 +159,13 @@ export const BlenderSkillModal: React.FC<BlenderSkillModalProps> = ({ t, onClose
       aria-modal="true"
       aria-label={tb.title}
       data-testid="blender-skill-modal"
+      onMouseDown={(e) => {
+        // Like the other dialogs, a click on the dimmed area closes; a drag that starts inside
+        // the card (selecting a path) does not.
+        if (e.target === e.currentTarget && busyId === null) onClose();
+      }}
     >
-      <div className="modal-card blender-skill-modal">
+      <div className="modal-card blender-skill-modal" ref={cardRef} tabIndex={-1}>
         <div className="modal-header">
           <h3 style={{ margin: 0, fontSize: 15 }}>{tb.title}</h3>
           <button type="button" className="btn btn-sm" onClick={onClose} aria-label={tb.close}>
@@ -305,7 +313,7 @@ export const BlenderSkillModal: React.FC<BlenderSkillModalProps> = ({ t, onClose
                         else void runInstall(row, false);
                       }}
                     >
-                      {isBusy ? <Loader2 size={12} className="spin" /> : <Check size={12} />}
+                      {isBusy ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
                       {isBusy ? tb.installing : actionLabel(row.state, tb)}
                     </button>
                   </div>

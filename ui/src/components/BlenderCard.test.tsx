@@ -268,6 +268,29 @@ describe('Blender service card', () => {
     await user.click(screen.getByTestId('blender-open-skill'));
     expect(await screen.findByTestId('blender-skill-modal')).toBeInTheDocument();
   });
+
+  it('moves focus into the skill dialog and gives it back to the button on Escape', async () => {
+    const user = userEvent.setup();
+    renderCard(runtime());
+    const opener = screen.getByTestId('blender-open-skill');
+    await user.click(opener);
+    const modal = await screen.findByTestId('blender-skill-modal');
+    expect(modal.contains(document.activeElement)).toBe(true);
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('blender-skill-modal')).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+  });
+
+  it('closes the skill dialog on a click on the dimmed backdrop, not on a click inside it', async () => {
+    const user = userEvent.setup();
+    renderCard(runtime());
+    await user.click(screen.getByTestId('blender-open-skill'));
+    const modal = await screen.findByTestId('blender-skill-modal');
+    await user.click(await screen.findByTestId('blender-skill-custom-path'));
+    expect(screen.getByTestId('blender-skill-modal')).toBeInTheDocument();
+    await user.click(modal);
+    expect(screen.queryByTestId('blender-skill-modal')).not.toBeInTheDocument();
+  });
 });
 
 describe('service view routing', () => {

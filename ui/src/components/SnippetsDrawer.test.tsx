@@ -103,4 +103,19 @@ describe('SnippetsDrawer', () => {
     await user.click(screen.getByRole('button', { name: 'Claude Code' }));
     expect(drawer).toHaveTextContent('http://127.0.0.1:8888/anthropic');
   });
+
+  it('takes keyboard focus when it opens', () => {
+    render(
+      <SnippetsDrawer
+        open={true}
+        apiBaseUrl="http://127.0.0.1:8765/v1"
+        qwenModel="q"
+        fluxModel="f"
+        ttsModel="t"
+        t={t}
+        onClose={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('snippets-drawer').contains(document.activeElement)).toBe(true);
+  });
 });

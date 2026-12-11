@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Code2, X } from 'lucide-react';
 import type { Translations } from '../i18n/translations';
 import { useCopyFeedback } from '../lib/useCopyFeedback';
+import { useModalFocus } from '../lib/useModalFocus';
 import { CopyIcon, copyLabel } from './CopyIcon';
 
 interface SnippetsDrawerProps {
@@ -33,6 +34,8 @@ export const SnippetsDrawer: React.FC<SnippetsDrawerProps> = ({
 }) => {
   const [tab, setTab] = useState<SnippetTab>('chat');
   const { copy, statusFor } = useCopyFeedback(1600);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(panelRef, open);
 
   useEffect(() => {
     if (!open) return;
@@ -192,6 +195,8 @@ print(msg.content[0].text)`,
     <div className="drawer-backdrop" onClick={onClose}>
       <div
         className="drawer-panel"
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={t.snippets.title}

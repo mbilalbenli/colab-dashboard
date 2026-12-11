@@ -720,7 +720,8 @@ body,
 
 .dark-select-value {
   flex: 1;
-  min-width: 0;
+  /* Room for a short value such as "A100": a long badge gives way before the value does. */
+  min-width: 4.5ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -733,7 +734,11 @@ body,
   border-radius: 4px;
   background: rgba(99, 102, 241, 0.16);
   color: #a5b4fc;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dark-select-chevron {
@@ -1536,6 +1541,12 @@ body,
   justify-content: center;
   z-index: 1000;
   padding: 20px;
+}
+
+/* Dialogs take focus themselves when they open (see useModalFocus); no ring on the container. */
+.modal-card:focus,
+.drawer-panel:focus {
+  outline: none;
 }
 
 .modal-card {

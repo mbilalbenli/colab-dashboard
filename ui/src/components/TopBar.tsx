@@ -28,6 +28,7 @@ import type {
 import { SERVICE_IDS } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { TOUR_SECTION_ORDER } from '../tour/tourSteps';
+import { useModalFocus } from '../lib/useModalFocus';
 import { formatClockTime } from '../lib/datetime';
 import { formatGuardrailReason, formatUserError } from '../i18n/errorMessages';
 import { useCopyFeedback } from '../lib/useCopyFeedback';
@@ -106,6 +107,8 @@ export const TopBar: React.FC<TopBarProps> = ({
     mode: 'selected' | 'all';
     ids: ServiceId[];
   } | null>(null);
+  const confirmDialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(confirmDialogRef, pendingConfirm !== null);
   const [killing, setKilling] = useState(false);
   const [tourMenuOpen, setTourMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -877,15 +880,21 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <div
             className="modal-card"
+            ref={confirmDialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
+            aria-labelledby="shutdown-confirm-title"
             data-testid="shutdown-confirm-dialog"
             style={{ maxWidth: 440 }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
-              <h3 style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#f87171' }}>
-                <PowerOff size={17} />
+              <h3
+                id="shutdown-confirm-title"
+                style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#f87171' }}
+              >
+                <PowerOff size={17} aria-hidden="true" />
                 {t.topbar.shutdownConfirmTitle}
               </h3>
             </div>
