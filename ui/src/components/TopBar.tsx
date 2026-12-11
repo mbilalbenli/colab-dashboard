@@ -514,8 +514,8 @@ export const TopBar: React.FC<TopBarProps> = ({
               onClick={onOpenSnippets}
               title={t.dashboard.apiSnippets}
             >
-              <Code2 size={13} />
-              <span>{t.topbar.snippetsBtn}</span>
+              <Code2 size={13} aria-hidden="true" />
+              <span className="topbar-snippets-label">{t.topbar.snippetsBtn}</span>
             </button>
           )}
           <div className="account-menu-wrap" ref={accountMenuRef}>
@@ -685,14 +685,14 @@ export const TopBar: React.FC<TopBarProps> = ({
           {updateInfo?.update_available && updateInfo.latest_version && (
             <button
               type="button"
-              className="btn btn-sm btn-primary"
+              className="btn btn-sm btn-primary topbar-update-pill"
               data-testid="topbar-update-pill"
               title={t.updates.topbarPillTitle}
               onClick={() => (onOpenUpdateSettings ?? onOpenAccountSettings)?.()}
               style={{ gap: 5, padding: '4px 10px' }}
             >
               <Download size={13} />
-              <span>v{updateInfo.latest_version}</span>
+              <span className="topbar-update-version">v{updateInfo.latest_version}</span>
             </button>
           )}
 

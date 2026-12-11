@@ -1842,7 +1842,8 @@ body,
   line-height: 1.5;
 }
 
-.empty-state svg {
+/* Only the state's own icon: an icon inside one of its buttons keeps the button's size. */
+.empty-state > svg {
   color: #818cf8;
   opacity: 0.7;
   padding: 14px;
@@ -3254,7 +3255,8 @@ body,
 
 .active-vm-metrics {
   display: grid;
-  grid-template-columns: minmax(90px, 120px) repeat(3, minmax(110px, 1fr)) minmax(72px, 90px);
+  /* First column: wide enough for the longest GPU name shown ("NVIDIA A100-SXM4-80GB"). */
+  grid-template-columns: minmax(90px, 150px) repeat(3, minmax(110px, 1fr)) minmax(72px, 90px);
   align-items: center;
   gap: 12px;
 }
@@ -3491,6 +3493,28 @@ body,
   .account-pill-email {
     max-width: 96px;
   }
+
+  .topbar-update-version {
+    display: none;
+  }
+}
+
+/* While the update pill is showing, a narrow bar needs its width back earlier: the e-mail is cut
+   sooner and the snippets button keeps only its icon (its name stays in the title, and the same
+   button with its label is at the bottom of the sidebar). */
+@media (max-width: 1100px) {
+  .topbar-actions:has(.topbar-update-pill) .account-pill-email {
+    max-width: 96px;
+  }
+
+  .topbar-actions:has(.topbar-update-pill) .topbar-snippets-label {
+    display: none;
+  }
+}
+
+/* A link styled as a button is not underlined like a text link. */
+a.btn {
+  text-decoration: none;
 }
 
 .sr-only {

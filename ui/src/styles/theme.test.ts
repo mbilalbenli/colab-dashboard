@@ -54,4 +54,23 @@ describe('theme layout guards (jsdom has no layout, so these read the stylesheet
     expect(Number(wrap![1])).toBeGreaterThanOrEqual(1240);
     expect(Number(wrap![2])).toBeGreaterThanOrEqual(150);
   });
+
+  it('keeps room for the VM count on a narrow top bar, also with the update pill showing', () => {
+    expect(css).toMatch(
+      /\.topbar-actions:has\(\.topbar-update-pill\) \.topbar-snippets-label \{\s*display: none;/
+    );
+    expect(css).toMatch(
+      /\.topbar-actions:has\(\.topbar-update-pill\) \.account-pill-email \{\s*max-width:/
+    );
+    expect(css).toMatch(/\.topbar-update-version \{\s*display: none;/);
+  });
+
+  it('sizes only the empty state\'s own icon, not the icons of buttons inside it', () => {
+    expect(rule('.empty-state > svg')).toMatch(/width:\s*60px/);
+    expect(css).not.toMatch(/\.empty-state svg\s*\{/);
+  });
+
+  it('does not underline a link that is styled as a button', () => {
+    expect(rule('a.btn')).toMatch(/text-decoration:\s*none/);
+  });
 });
