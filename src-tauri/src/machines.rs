@@ -1406,13 +1406,23 @@ srv.shutdown()
             .trim()
             .parse()
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let alive = std::process::Command::new("kill")
-            .args(["-0", &descendant.to_string()])
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+        // A killed descendant can linger as a zombie until its reaper runs (slow on CI
+        // runners), and `kill -0` succeeds on zombies: poll, and count state Z as dead.
+        let is_running = |pid: u32| match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .is_some_and(|state| state != "Z" && state != "X"),
+            Err(_) => false,
+        };
+        let mut alive = true;
+        for _ in 0..50 {
+            alive = is_running(descendant);
+            if !alive {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         if alive {
             let _ = std::process::Command::new("kill").arg(descendant.to_string()).status();
         }
