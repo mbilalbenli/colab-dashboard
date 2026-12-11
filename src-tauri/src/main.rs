@@ -1,7 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut all = std::env::args();
+    let argv0 = all.next();
+    let args: Vec<String> = all.collect();
+
+    // Blender CLI (`colab-blender ...` / `colab-dashboard blender ...`). Runs before `--mcp`
+    // and before Tauri / the single-instance lock; it never loads or writes the app config.
+    let argv0_env = std::env::var("ARGV0").ok();
+    if let Some(rest) = colab_dashboard_lib::blender_cli::dispatch_args(
+        argv0.as_deref(),
+        argv0_env.as_deref(),
+        &args,
+    ) {
+        colab_dashboard_lib::blender_cli::attach_parent_console();
+        std::process::exit(colab_dashboard_lib::blender_cli::run(rest));
+    }
+
     if args.iter().any(|a| a == "--mcp") {
         let mut url_override: Option<String> = None;
         let mut port_override: Option<u16> = None;
