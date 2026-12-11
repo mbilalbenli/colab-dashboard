@@ -177,6 +177,122 @@ pub struct ServiceRuntimeState {
     /// snapshots, which keep their existing shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<crate::errors::ErrorCode>,
+    /// Blender worker details (device, Drive, dirty scene...). Like `error_code` this is only
+    /// filled on desktop-UI payloads ([`Self::with_ui_extras`]); the canonical `services` map
+    /// keeps it `None`, so `/health`, `/v1/services/status`, MCP and diagnostics never carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blender_meta: Option<BlenderRuntimeMeta>,
+}
+
+/// Blender runtime details mirrored from the worker's `/health`. The canonical copy lives in
+/// [`AppState::blender_meta`]; UI payloads get a copy through [`ServiceRuntimeState::with_ui_extras`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BlenderRuntimeMeta {
+    #[serde(default)]
+    pub blender_version: Option<String>,
+    /// `"OPTIX" | "CUDA" | "CPU"`.
+    #[serde(default)]
+    pub cycles_device: Option<String>,
+    #[serde(default)]
+    pub drive_mounted: Option<bool>,
+    #[serde(default)]
+    pub drive_sync_pending: Option<bool>,
+    /// `"synced" | "pending" | "unverified"`.
+    #[serde(default)]
+    pub drive_sync_state: Option<String>,
+    /// Scene changed since the last Drive save whose upload completed. `None` = unknown.
+    #[serde(default)]
+    pub dirty_scene: Option<bool>,
+    #[serde(default)]
+    pub busy: bool,
+    /// `"starting" | "ready" | "restarting" | "degraded"`.
+    #[serde(default)]
+    pub daemon_state: Option<String>,
+    /// Worker process instance; changes when the worker restarts (jobs are lost).
+    #[serde(default)]
+    pub instance_id: Option<String>,
+    #[serde(default)]
+    pub warmup_secs: Option<f64>,
+    /// `"autosave@<mtime>"` when the worker booted from the autosave.
+    #[serde(default)]
+    pub restored_from: Option<String>,
+    #[serde(default)]
+    pub last_rescue: Option<RescueInfo>,
+    /// `dirty_scene` as last seen before the worker became unreachable (Error). Kept so a later
+    /// stop still knows whether a rescue is needed; `None` = unknown.
+    #[serde(default)]
+    pub last_known_dirty: Option<bool>,
+}
+
+impl BlenderRuntimeMeta {
+    /// Whether a stop must treat the scene as unsaved: the live flag, else the last known one,
+    /// else `true` (unknown counts as dirty).
+    pub fn assume_dirty(&self) -> bool {
+        self.dirty_scene.or(self.last_known_dirty).unwrap_or(true)
+    }
+
+    /// The worker stopped answering (service went to Error): nothing can be running any more,
+    /// but the dirty state is kept for the next stop/rescue decision.
+    pub fn mark_unreachable(&mut self) {
+        if self.dirty_scene.is_some() {
+            self.last_known_dirty = self.dirty_scene;
+        }
+        self.busy = false;
+    }
+}
+
+/// Result of the last pre-stop rescue download of the Blender autosave.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RescueInfo {
+    pub at: DateTime<Utc>,
+    /// Why the stop happened: `"user" | "idle" | "guardrail" | "kill_all" | "relaunch"`.
+    pub reason: String,
+    /// Local `<app_cache>/blender-rescue/<ts>.blend`, set only after size + SHA-256 verified.
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+    #[serde(default)]
+    pub deps_path: Option<PathBuf>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// e.g. `"transport_unavailable"`, `"budget_exceeded"`.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Bearer token the dashboard sends to the Blender worker (`bwt-` + 64 hex chars). `Debug`
+/// never prints the value; use [`WorkerToken::expose`] only where the header is built.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WorkerToken(String);
+
+impl WorkerToken {
+    pub const PREFIX: &'static str = "bwt-";
+
+    /// 256 bits from the OS CSPRNG.
+    pub fn generate() -> Result<Self, String> {
+        use ring::rand::SecureRandom;
+        let mut bytes = [0u8; 32];
+        ring::rand::SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| "Failed to generate a worker token".to_string())?;
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Self(format!("{}{hex}", Self::PREFIX)))
+    }
+
+    pub fn from_string(value: String) -> Self {
+        Self(value)
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for WorkerToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorkerToken(<redacted>)")
+    }
 }
 
 impl ServiceRuntimeState {
@@ -187,6 +303,17 @@ impl ServiceRuntimeState {
             .as_deref()
             .map(crate::errors::ErrorCode::classify);
         self
+    }
+
+    /// Copy for the desktop UI: `error_code` plus, for Blender, the worker details.
+    pub fn with_ui_extras(self, blender_meta: Option<&BlenderRuntimeMeta>) -> Self {
+        let mut out = self.with_error_code();
+        out.blender_meta = if out.service == ServiceId::Blender {
+            blender_meta.cloned()
+        } else {
+            None
+        };
+        out
     }
 
     /// Drops the live per-VM telemetry (GPU/RAM/disk numbers) when the VM is stopping, gone or
@@ -211,6 +338,7 @@ impl ServiceRuntimeState {
             progress: ServiceBootProgress::default(),
             resources: None,
             error_code: None,
+            blender_meta: None,
         }
     }
 }
@@ -517,6 +645,17 @@ pub struct AppState {
     /// even though the guardrail is already marked triggered.
     pub guardrail_kill_pending: std::sync::atomic::AtomicBool,
     request_activity: std::sync::Mutex<HashMap<ServiceId, RequestActivity>>,
+    /// Key for the `/blender/v1/*` gateway (`<app_config_dir>/blender_api_key`). Empty means
+    /// the Blender gateway refuses every request (fail-closed).
+    pub blender_api_key: String,
+    /// Token for the current Blender worker launch; rotated on every launch/reattach.
+    pub blender_worker_token: std::sync::RwLock<Option<WorkerToken>>,
+    /// Canonical Blender worker details (see [`BlenderRuntimeMeta`]).
+    pub blender_meta: std::sync::RwLock<Option<BlenderRuntimeMeta>>,
+    /// Outcome of the last pre-stop rescue (also returned by `POST /blender/v1/stop`).
+    pub blender_last_rescue: std::sync::RwLock<Option<RescueInfo>>,
+    /// Number of `blender_gateway::pre_stop` runs (per state, so parallel tests do not race).
+    pub pre_stop_calls: AtomicU64,
     /// Test hook: every notification payload dispatched through `send_system_notification`.
     #[cfg(test)]
     pub(crate) notification_log: std::sync::Mutex<Vec<crate::notifications::NotificationPayload>>,
@@ -591,6 +730,30 @@ impl AppState {
         config: AppConfig,
         accounts_store: AccountsStore,
         day_clock: DayClock,
+    ) -> Arc<Self> {
+        Self::build(config, accounts_store, day_clock, String::new())
+    }
+
+    /// Production constructor: like [`Self::new_with_accounts`] plus the Blender gateway key
+    /// from [`crate::config::ensure_blender_api_key`].
+    pub fn new_with_accounts_and_blender_key(
+        config: AppConfig,
+        accounts_store: AccountsStore,
+        blender_api_key: String,
+    ) -> Arc<Self> {
+        Self::build(config, accounts_store, DayClock::Local, blender_api_key)
+    }
+
+    /// [`Self::new`] with a Blender gateway key (tests of the Blender gateway/CLI).
+    pub fn new_with_blender_key(config: AppConfig, blender_api_key: String) -> Arc<Self> {
+        Self::new_with_accounts_and_blender_key(config, AccountsStore::empty(), blender_api_key)
+    }
+
+    fn build(
+        config: AppConfig,
+        accounts_store: AccountsStore,
+        day_clock: DayClock,
+        blender_api_key: String,
     ) -> Arc<Self> {
         let mut services = HashMap::new();
         let mut start_locks = HashMap::new();
@@ -700,6 +863,11 @@ impl AppState {
             alert_cooldowns: std::sync::Mutex::new(HashMap::new()),
             guardrail_kill_pending: std::sync::atomic::AtomicBool::new(false),
             request_activity: std::sync::Mutex::new(HashMap::new()),
+            blender_api_key,
+            blender_worker_token: std::sync::RwLock::new(None),
+            blender_meta: std::sync::RwLock::new(None),
+            blender_last_rescue: std::sync::RwLock::new(None),
+            pre_stop_calls: AtomicU64::new(0),
             #[cfg(test)]
             notification_log: std::sync::Mutex::new(Vec::new()),
         })
@@ -922,7 +1090,7 @@ impl AppState {
             services.get(&service).cloned()
         };
         if let (Some(rt), Some(handle)) = (payload, self.app_handle.read().await.as_ref()) {
-            let _ = handle.emit("service-state-changed", rt.with_error_code());
+            let _ = handle.emit("service-state-changed", self.ui_service_copy(rt));
         }
     }
 
@@ -1172,7 +1340,7 @@ impl AppState {
         };
 
         if let (Some(rt), Some(handle)) = (updated, self.app_handle.read().await.as_ref()) {
-            let _ = handle.emit("service-state-changed", rt.with_error_code());
+            let _ = handle.emit("service-state-changed", self.ui_service_copy(rt));
         }
     }
 
@@ -1195,7 +1363,7 @@ impl AppState {
             }
         };
         if let (Some(rt), Some(handle)) = (updated, self.app_handle.read().await.as_ref()) {
-            let _ = handle.emit("service-state-changed", rt.with_error_code());
+            let _ = handle.emit("service-state-changed", self.ui_service_copy(rt));
         }
     }
 
@@ -1234,7 +1402,7 @@ impl AppState {
         };
 
         if let (Some(rt), Some(handle)) = (updated, self.app_handle.read().await.as_ref()) {
-            let _ = handle.emit("service-state-changed", rt.with_error_code());
+            let _ = handle.emit("service-state-changed", self.ui_service_copy(rt));
         }
     }
 
@@ -1918,13 +2086,78 @@ impl AppState {
         load_merged_catalog(&cfg.custom_models)
     }
 
+    /// Copy of `rt` for desktop-UI payloads (`error_code`, Blender details).
+    pub fn ui_service_copy(&self, rt: ServiceRuntimeState) -> ServiceRuntimeState {
+        let meta = self.blender_meta_snapshot();
+        rt.with_ui_extras(meta.as_ref())
+    }
+
+    pub fn blender_meta_snapshot(&self) -> Option<BlenderRuntimeMeta> {
+        self.blender_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Replaces the canonical Blender details (`None` clears them).
+    pub fn set_blender_meta(&self, meta: Option<BlenderRuntimeMeta>) {
+        *self.blender_meta.write().unwrap_or_else(|e| e.into_inner()) = meta;
+    }
+
+    /// Applies `f` to the canonical Blender details, creating them if absent.
+    pub fn update_blender_meta(&self, f: impl FnOnce(&mut BlenderRuntimeMeta)) {
+        let mut guard = self.blender_meta.write().unwrap_or_else(|e| e.into_inner());
+        f(guard.get_or_insert_with(BlenderRuntimeMeta::default));
+    }
+
+    pub fn blender_worker_token(&self) -> Option<WorkerToken> {
+        self.blender_worker_token
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_blender_worker_token(&self, token: Option<WorkerToken>) {
+        *self
+            .blender_worker_token
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = token;
+    }
+
+    pub fn blender_last_rescue(&self) -> Option<RescueInfo> {
+        self.blender_last_rescue
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The Blender worker stopped answering (service went to Error): see
+    /// [`BlenderRuntimeMeta::mark_unreachable`]. The details are kept, never deleted.
+    pub fn mark_blender_unreachable(&self) {
+        let mut guard = self.blender_meta.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(meta) = guard.as_mut() {
+            meta.mark_unreachable();
+        }
+    }
+
+    /// Records a rescue outcome in both the dedicated slot and the UI meta.
+    pub fn set_blender_last_rescue(&self, rescue: Option<RescueInfo>) {
+        *self
+            .blender_last_rescue
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = rescue.clone();
+        if rescue.is_some() {
+            self.update_blender_meta(|m| m.last_rescue = rescue);
+        }
+    }
+
     /// [`Self::dashboard_snapshot`] for the desktop UI: services carry `error_code`.
     pub async fn ui_dashboard_snapshot(&self) -> DashboardState {
         let mut snap = self.dashboard_snapshot().await;
         snap.services = snap
             .services
             .into_iter()
-            .map(|(id, rt)| (id, rt.with_error_code()))
+            .map(|(id, rt)| (id, self.ui_service_copy(rt)))
             .collect();
         snap
     }
@@ -1966,6 +2199,135 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_blender_meta() -> BlenderRuntimeMeta {
+        BlenderRuntimeMeta {
+            blender_version: Some("5.2.5".to_string()),
+            cycles_device: Some("OPTIX".to_string()),
+            drive_mounted: Some(true),
+            dirty_scene: Some(true),
+            busy: true,
+            daemon_state: Some("ready".to_string()),
+            instance_id: Some("inst-1".to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn worker_token_debug_never_prints_the_secret() {
+        let token = WorkerToken::generate().unwrap();
+        let raw = token.expose().to_string();
+        assert!(raw.starts_with("bwt-"));
+        assert_eq!(raw.len(), 4 + 64);
+        assert!(raw[4..].chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(WorkerToken::generate().unwrap(), token);
+        let dbg = format!("{token:?} {:?}", Some(token.clone()));
+        assert!(!dbg.contains(&raw[4..]), "{dbg}");
+        assert!(dbg.contains("<redacted>"));
+    }
+
+    #[test]
+    fn blender_meta_unreachable_keeps_dirty_and_clears_busy() {
+        let mut meta = sample_blender_meta();
+        meta.mark_unreachable();
+        assert!(!meta.busy);
+        assert_eq!(meta.last_known_dirty, Some(true));
+        assert_eq!(meta.dirty_scene, Some(true), "details are kept, not deleted");
+        assert!(meta.assume_dirty());
+        assert!(BlenderRuntimeMeta::default().assume_dirty(), "unknown counts as dirty");
+        let clean = BlenderRuntimeMeta {
+            dirty_scene: Some(false),
+            ..Default::default()
+        };
+        assert!(!clean.assume_dirty());
+    }
+
+    #[tokio::test]
+    async fn blender_state_defaults_and_constructors() {
+        let state = AppState::new(AppConfig::default());
+        assert!(state.blender_api_key.is_empty(), "default is fail-closed");
+        assert!(state.blender_worker_token().is_none());
+        assert!(state.blender_meta_snapshot().is_none());
+        assert!(state.blender_last_rescue().is_none());
+        assert_eq!(state.pre_stop_calls.load(Ordering::Relaxed), 0);
+        assert!(state.services.read().await.contains_key(&ServiceId::Blender));
+        assert!(state.start_locks.contains_key(&ServiceId::Blender));
+
+        let keyed = AppState::new_with_blender_key(AppConfig::default(), "sk-colab-b".to_string());
+        assert_eq!(keyed.blender_api_key, "sk-colab-b");
+
+        let rescue = RescueInfo {
+            at: Utc::now(),
+            reason: "user".to_string(),
+            path: Some(PathBuf::from("rescue.blend")),
+            deps_path: None,
+            size_bytes: Some(10),
+            sha256: None,
+            error: None,
+        };
+        keyed.set_blender_last_rescue(Some(rescue.clone()));
+        assert_eq!(keyed.blender_last_rescue(), Some(rescue.clone()));
+        assert_eq!(keyed.blender_meta_snapshot().unwrap().last_rescue, Some(rescue));
+        keyed.mark_blender_unreachable();
+        assert!(keyed.blender_meta_snapshot().is_some(), "meta is never deleted on Error");
+    }
+
+    /// `blender_meta` reaches the desktop UI only; every other serialization of the service
+    /// map (dashboard `/health`, `/v1/services/status`, MCP, diagnostics) keeps its old shape.
+    #[tokio::test]
+    async fn blender_meta_only_in_ui_payloads() {
+        let state = AppState::new(AppConfig::default());
+        state.set_blender_meta(Some(sample_blender_meta()));
+        {
+            let mut services = state.services.write().await;
+            let rt = services.get_mut(&ServiceId::Blender).unwrap();
+            rt.status = ServiceStatus::Error;
+            rt.error_message = Some(format!(
+                "{}: requested A100",
+                crate::errors::BLENDER_GPU_MISMATCH_PREFIX
+            ));
+        }
+
+        let ui = serde_json::to_value(state.ui_dashboard_snapshot().await).unwrap();
+        assert_eq!(ui["services"]["blender"]["blender_meta"]["cycles_device"], "OPTIX");
+        assert_eq!(ui["services"]["blender"]["error_code"], "BLENDER_GPU_MISMATCH");
+        assert!(ui["services"]["qwen_vl"].get("blender_meta").is_none());
+
+        let plain = serde_json::to_string(&state.dashboard_snapshot().await).unwrap();
+        assert!(!plain.contains("blender_meta"), "{plain}");
+        let canonical = serde_json::to_string(&*state.services.read().await).unwrap();
+        assert!(!canonical.contains("blender_meta"));
+
+        let gw = crate::api::build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, gw).await;
+        });
+        let client = reqwest::Client::new();
+        for path in ["/health", "/v1/services/status", "/openai/v1/services/status"] {
+            let body = client
+                .get(format!("http://{addr}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(body.contains("\"blender\""), "{path}: {body}");
+            assert!(!body.contains("blender_meta"), "{path}: {body}");
+        }
+        server.abort();
+
+        let export = crate::diagnostics::build_diagnostic_export(
+            &state,
+            crate::diagnostics::DiagnosticFormat::Json,
+            None,
+        )
+        .await;
+        assert!(!export.content.contains("blender_meta"));
+        assert!(!export.content.contains("OPTIX"));
+    }
 
     fn mcp_record(id: &str, status: McpCallStatus) -> McpCallRecord {
         McpCallRecord {

@@ -26,7 +26,10 @@ pub(crate) use progress::{
 };
 pub use provisioning::{start_service, start_service_with_options};
 pub(crate) use tunnel::kill_tunnel;
-pub use tunnel::{ensure_tunnel_healthy, kill_all_vms, stop_service, stop_services};
+pub use tunnel::{
+    ensure_tunnel_healthy, kill_all_vms, kill_all_vms_with_reason, stop_service,
+    stop_service_with_reason, stop_services,
+};
 pub use worker::{
     build_remote_exec_launch_script, build_remote_launch_command, pip_packages_for_service,
 };

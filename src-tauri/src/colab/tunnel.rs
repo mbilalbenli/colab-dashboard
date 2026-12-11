@@ -10,6 +10,7 @@ use super::progress::{
 use super::provisioning::start_service_with_options;
 use super::{apply_non_interactive_ssh_env, resolve_ssh_identity, SSH_NULL_HOSTS};
 use crate::accounts::ColabAccountContext;
+use crate::blender_gateway::PreStopReason;
 use crate::config::ServiceId;
 use crate::process::{configure_detached_session, ManagedChild};
 use crate::state::{AppState, BootStage, LogLevel, ServiceStatus};
@@ -595,6 +596,16 @@ pub async fn stop_service(state: &Arc<AppState>, service: ServiceId) -> Result<(
     stop_service_inner(state, service, true).await
 }
 
+/// [`stop_service`] with an explicit reason for the Blender pre-stop hook (idle stop, D9
+/// orphan stop, ...). Public because `stop_service_inner*` is private to `colab`.
+pub async fn stop_service_with_reason(
+    state: &Arc<AppState>,
+    service: ServiceId,
+    reason: PreStopReason,
+) -> Result<(), String> {
+    stop_service_inner_with_reason(state, service, true, reason).await
+}
+
 pub async fn stop_services(state: &Arc<AppState>, services: Vec<ServiceId>) -> Result<(), String> {
     let mut unique: Vec<ServiceId> = Vec::new();
     for svc in services {
@@ -647,6 +658,17 @@ pub(super) async fn stop_service_inner(
     state: &Arc<AppState>,
     service: ServiceId,
     refresh_usage: bool,
+) -> Result<(), String> {
+    stop_service_inner_with_reason(state, service, refresh_usage, PreStopReason::User).await
+}
+
+/// Single stop path for every caller. `reason` selects the Blender pre-stop budget; the
+/// hook itself is wired in by the lifecycle package.
+pub(super) async fn stop_service_inner_with_reason(
+    state: &Arc<AppState>,
+    service: ServiceId,
+    refresh_usage: bool,
+    _reason: PreStopReason,
 ) -> Result<(), String> {
     // Whether a VM may exist for this service; decides if a failed `colab stop` is an error.
     let had_vm = {
@@ -801,6 +823,14 @@ pub(super) async fn stop_service_inner(
 }
 
 pub async fn kill_all_vms(state: &Arc<AppState>) -> Result<(), String> {
+    kill_all_vms_with_reason(state, PreStopReason::KillAll).await
+}
+
+/// [`kill_all_vms`] with an explicit reason (the CU guardrail passes `Guardrail`).
+pub async fn kill_all_vms_with_reason(
+    state: &Arc<AppState>,
+    reason: PreStopReason,
+) -> Result<(), String> {
     state.cancel_pending_drive_auth().await;
     state
         .push_log(
@@ -815,7 +845,9 @@ pub async fn kill_all_vms(state: &Arc<AppState>) -> Result<(), String> {
         let st = Arc::clone(state);
         handles.push((
             svc,
-            tokio::spawn(async move { stop_service_inner(&st, svc, false).await }),
+            tokio::spawn(
+                async move { stop_service_inner_with_reason(&st, svc, false, reason).await },
+            ),
         ));
     }
     let mut failures: Vec<String> = Vec::new();

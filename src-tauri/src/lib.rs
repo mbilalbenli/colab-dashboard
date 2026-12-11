@@ -1,6 +1,8 @@
 pub mod accounts;
 pub mod anthropic;
 pub mod api;
+pub mod blender_cli;
+pub mod blender_gateway;
 pub mod chats;
 pub mod colab;
 pub mod commands;
@@ -11,6 +13,7 @@ pub mod machines;
 pub mod mcp;
 pub mod notifications;
 pub mod process;
+pub mod skills;
 pub mod state;
 pub mod tray;
 pub mod env_check;
@@ -372,8 +375,18 @@ pub fn run() {
     env_check::warn_on_bad_environment();
 
     let cfg = AppConfig::load();
+    // Separate from config.json so config commands, diagnostics and downgrade salvage never
+    // see it. On failure the Blender gateway stays closed (empty key) instead of aborting.
+    let blender_api_key = match config::ensure_blender_api_key(&AppConfig::app_config_dir()) {
+        Ok(key) => key,
+        Err(e) => {
+            tracing::error!(error = %e, "blender_api_key.unavailable: Blender gateway disabled");
+            String::new()
+        }
+    };
     let accounts_store = accounts::AccountsStore::load_from_default_dir();
-    let app_state = AppState::new_with_accounts(cfg, accounts_store);
+    let app_state =
+        AppState::new_with_accounts_and_blender_key(cfg, accounts_store, blender_api_key);
     let _ = EXIT_CLEANUP_STATE.set(Arc::clone(&app_state));
     #[cfg(unix)]
     unsafe {

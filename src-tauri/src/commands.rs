@@ -272,7 +272,7 @@ pub async fn start_service_with_options(
         .await
         .get(&service)
         .cloned()
-        .map(ServiceRuntimeState::with_error_code)
+        .map(|rt| state.ui_service_copy(rt))
         .ok_or_else(|| format!("Missing runtime state for {service}"))
         .map_err(CommandError::from)
 }
