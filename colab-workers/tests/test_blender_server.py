@@ -371,6 +371,21 @@ def test_token_upload_is_moved_private_and_rotates(worker):
     assert not os.path.exists(s.token_upload)
 
 
+def test_world_readable_token_upload_is_rewritten_private(tmp_path):
+    # M0 check 1b: `colab upload` lands the file as root 0644; the worker must rewrite it 0600.
+    run = tmp_path / "run"
+    store = MOD.TokenStore(str(run / "token"), str(run / "token.upload"))
+    os.makedirs(run, mode=0o700)
+    up = run / "token.upload"
+    up.write_text(bh.TOKEN)
+    os.chmod(up, 0o644)
+    store.poll()
+    assert not up.exists()
+    assert stat.S_IMODE(os.stat(run / "token").st_mode) == 0o600
+    assert (run / "token").read_text() == bh.TOKEN
+    assert store.check("Bearer " + bh.TOKEN)
+
+
 def test_symlinked_token_upload_is_not_followed(worker, tmp_path):
     s = worker.settings
     evil = tmp_path / "evil-token"

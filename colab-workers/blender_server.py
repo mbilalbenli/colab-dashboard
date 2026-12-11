@@ -75,6 +75,16 @@ BLENDER_RELEASES: Dict[str, Tuple[str, int, str]] = {
     ),
 }
 DEFAULT_MODEL = "blender/5.2.5"
+# Live M0 (T4 VM, Ubuntu 24.04, 2026-12-11) findings applied here:
+#  - All APT_MAP packages are preinstalled and `ldd blender` is clean for both releases, so apt only
+#    runs when ldd/ldconfig report something missing (APT_MAP stays a fallback).
+#  - 4.5.17 bundles Python 3.11.15 and ships a native sm_89 cubin (5.2.5 does not; it uses sm_86 + PTX).
+#  - /run/colab-blender is writable (0700); `colab upload` creates the file 0644, so TokenStore
+#    always rewrites it 0600 and unlinks the upload. /content is not a separate mount.
+#  - OptiX/CUDA warm-up took <= 5 s on T4; the 300 s (900 s on A100/H100) timeouts are generous.
+#  - EEVEE under Mesa llvmpipe needed 66-89 s for a 16x16 frame, so it stays unsupported.
+#  - A second SIGINT kills the daemon (exit 2): one SIGINT, then restart the daemon.
+#  - L4 numbers are NOT measured (the allocation was refused during M0); they stay unverified.
 
 # Shared-library name -> Ubuntu package (F17). Only packages from this table are ever installed.
 # libEGL is dlopen()ed (not visible to ldd); EEVEE is out of scope for the MVP but the package is
