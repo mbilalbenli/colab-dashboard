@@ -1051,6 +1051,13 @@ async fn request_stays_in_flight_until_the_body_is_streamed() {
     assert!(state.request_activity(ServiceId::Blender).in_flight >= 1);
     let body = resp.bytes().await.unwrap();
     assert_eq!(body.len(), 12);
+    // The server drops the guard just after the last byte is written; poll for it.
+    for _ in 0..100 {
+        if state.request_activity(ServiceId::Blender).in_flight == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(state.request_activity(ServiceId::Blender).in_flight, 0);
     assert!(state
         .request_activity(ServiceId::Blender)
@@ -1414,6 +1421,63 @@ async fn pre_stop_flushes_first_and_skips_the_rescue_once_synced() {
     assert!(listing(&dir.0).is_empty());
     assert!(state.blender_last_rescue().is_none());
     assert_eq!(state.pre_stop_calls.load(Ordering::Relaxed), 1);
+}
+
+/// A flush that hangs only gets a third of the budget; the rescue still runs afterwards.
+#[tokio::test]
+async fn pre_stop_rescues_after_a_hanging_flush_within_the_budget() {
+    let worker = Router::new()
+        .route(
+            "/health",
+            get(|| async { Json(health_json(true, "pending")) }),
+        )
+        .route(
+            "/v1/blender/flush",
+            post(|| async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Json(json!({}))
+            }),
+        )
+        .route(
+            "/v1/blender/files/*p",
+            get(|AxPath(p): AxPath<String>| async move {
+                if p == ".autosave.blend" {
+                    (StatusCode::OK, Bytes::from_static(b"scene")).into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }),
+        );
+    let (state, log, _) = running_with_worker(worker).await;
+    let dir = TempDir::new();
+    let mut env = test_env(&dir.0);
+    env.budget_override = Some(Duration::from_secs(3));
+    let started = std::time::Instant::now();
+    let out = pre_stop_with(&state, PreStopReason::KillAll, ServiceStatus::Running, &env).await;
+    assert!(
+        started.elapsed() < Duration::from_millis(2900),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(!out.flushed);
+    assert_eq!(
+        std::fs::read(out.rescue_path.expect("rescued")).unwrap(),
+        b"scene"
+    );
+    let paths = log.paths();
+    assert_eq!(
+        paths[..3],
+        [
+            "/health",
+            "/v1/blender/flush",
+            "/v1/blender/files/.autosave.blend"
+        ]
+    );
+    let flush: Value = serde_json::from_slice(&log.all()[1].body).unwrap();
+    assert_eq!(
+        flush["timeout_secs"], 1,
+        "the worker is told the short limit too"
+    );
 }
 
 #[tokio::test]

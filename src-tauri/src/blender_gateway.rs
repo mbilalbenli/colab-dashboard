@@ -1921,6 +1921,7 @@ async fn colab_rescue(
 async fn run_pre_stop(
     state: &Arc<AppState>,
     env: &GatewayEnv,
+    budget: Duration,
     stem_time: chrono::DateTime<chrono::Utc>,
     progress: &std::sync::Mutex<PreStopProgress>,
 ) {
@@ -1954,10 +1955,12 @@ async fn run_pre_stop(
             || meta.drive_sync_pending == Some(true);
         if pending {
             let url = worker_url(port, &["v1", "blender", "flush"], &[]);
-            let secs = 60u64;
+            // At most a third of the budget, so a slow Drive sync still leaves time to rescue.
+            let share = budget / 3;
+            let secs = share.as_secs().saturating_sub(5).clamp(1, MAX_FLUSH_SECS);
             let res = upstream_request(Method::POST, url, tok)
                 .json(&json!({"timeout_secs": secs}))
-                .timeout(Duration::from_secs(secs) + t.flush_slack)
+                .timeout(share.max(Duration::from_millis(100)))
                 .send()
                 .await;
             if res.map(|r| r.status().is_success()).unwrap_or(false) {
@@ -2054,7 +2057,7 @@ pub(crate) async fn pre_stop_with(
     let budget = env.budget_override.unwrap_or_else(|| reason.budget());
     let now = chrono::Utc::now();
     let progress = std::sync::Mutex::new(PreStopProgress::default());
-    let timed_out = tokio::time::timeout(budget, run_pre_stop(state, env, now, &progress))
+    let timed_out = tokio::time::timeout(budget, run_pre_stop(state, env, budget, now, &progress))
         .await
         .is_err();
     let p = progress.into_inner().unwrap_or_else(|e| e.into_inner());
