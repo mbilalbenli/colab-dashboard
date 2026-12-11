@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -15,7 +16,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 HERE = Path(__file__).resolve().parent
 # BLENDER_WORKER_UNDER_TEST lets a reviewer run this suite against another copy (e.g. the old stub).
@@ -228,20 +229,42 @@ def start_worker_subprocess(env: Env, blender_bin: str, extra_env: Optional[Dict
     )
     child_env.update(extra_env or {})
     log = open(env.base / "worker.log", "w")
-    proc = subprocess.Popen(
+    proc = popen_tied(
         [sys.executable, "-B", str(WORKER), "--host", "127.0.0.1", "--port", str(port), "--model", "blender/5.2.5"],
         env=child_env,
         stdout=log,
         stderr=subprocess.STDOUT,
-        start_new_session=True,
     )
     return proc, f"http://127.0.0.1:{port}", log
 
 
+# Runs in the child before the real program: asks the kernel to SIGKILL it when the test process
+# dies, then execs the program (same pid; the setting survives execve). Without it a pytest that is
+# killed (timeout, SIGTERM) skips its `finally` blocks and leaves the worker listening on its port,
+# because the worker runs in its own session.
+_TIE_AND_EXEC = (
+    "import ctypes, os, signal, sys\n"
+    "parent = int(sys.argv[1])\n"
+    "if sys.platform.startswith('linux'):\n"
+    "    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL, 0, 0, 0)\n"  # PR_SET_PDEATHSIG
+    "    if os.getppid() != parent:\n"
+    "        os._exit(0)\n"
+    "os.execv(sys.argv[2], sys.argv[2:])\n"
+)
+
+
+def popen_tied(argv: List[str], **kwargs: Any) -> subprocess.Popen:
+    """`Popen(argv)` in its own session (so `stop_subprocess` can kill the whole group) that also
+    dies with the calling test process, however that process ends."""
+    stub = [sys.executable, "-B", "-c", _TIE_AND_EXEC, str(os.getpid()), *argv]
+    return subprocess.Popen(stub, start_new_session=True, **kwargs)
+
+
 def stop_subprocess(proc: subprocess.Popen) -> None:
-    if proc.poll() is None:
-        with __import__("contextlib").suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
+    """Kills the process group (also when the leader already exited) and reaps the leader."""
+    with contextlib.suppress(OSError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
         proc.wait(timeout=10)
 
 

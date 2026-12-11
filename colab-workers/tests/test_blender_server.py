@@ -1319,7 +1319,7 @@ def test_bare_launch_outside_a_vm_reports_a_boot_error_without_downloading(tmp_p
     port = bh.pick_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BLENDER_", "COLAB_BLENDER"))}
     log = open(tmp_path / "w.log", "w")
-    proc = subprocess.Popen([sys.executable, "-B", str(bh.WORKER), "--port", str(port)], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    proc = bh.popen_tied([sys.executable, "-B", str(bh.WORKER), "--port", str(port)], env=env, stdout=log, stderr=subprocess.STDOUT)
     try:
         assert bh.wait_until(lambda: _health_or_none(f"http://127.0.0.1:{port}").get("stage") == "error", 20)
         h = _health_or_none(f"http://127.0.0.1:{port}")
@@ -1327,6 +1327,68 @@ def test_bare_launch_outside_a_vm_reports_a_boot_error_without_downloading(tmp_p
     finally:
         bh.stop_subprocess(proc)
         log.close()
+
+
+def _worker_survives_its_test_process(tmp_path, sig):
+    """Starts a worker from a helper process the way the tests do, ends the helper with `sig`
+    before any teardown can run, and reports whether the worker is still alive afterwards."""
+    port = bh.pick_port()
+    helper = (
+        "import os, subprocess, sys, time\n"
+        f"sys.path.insert(0, {str(bh.HERE)!r})\n"
+        "import blender_harness as bh\n"
+        "env = {k: v for k, v in os.environ.items() if not k.startswith(('BLENDER_', 'COLAB_BLENDER'))}\n"
+        f"p = bh.popen_tied([sys.executable, '-B', str(bh.WORKER), '--port', '{port}'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "print(p.pid, flush=True)\n"
+        "time.sleep(120)\n"
+    )
+    runner = subprocess.Popen([sys.executable, "-B", "-c", helper], stdout=subprocess.PIPE, text=True)
+    worker_pid = None
+    try:
+        worker_pid = int(runner.stdout.readline())
+        assert bh.wait_until(lambda: _health_or_none(f"http://127.0.0.1:{port}").get("stage") == "error", 20)
+        runner.send_signal(sig)
+        runner.wait(10)
+        return not bh.wait_until(lambda: not bh.process_alive(worker_pid), 5)
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+            runner.wait(10)
+        if worker_pid is not None:
+            with contextlib.suppress(OSError):
+                os.killpg(worker_pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux-only")
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGKILL])
+def test_subprocess_worker_dies_with_a_killed_test_process(tmp_path, sig):
+    """A pytest run that is terminated (timeout, Ctrl+C in a wrapper, OOM) skips its `finally`
+    blocks; the subprocess workers must not stay behind listening on their random ports."""
+    if os.path.exists("/content") or os.geteuid() == 0:
+        pytest.skip("only meaningful on a developer machine")
+    assert not _worker_survives_its_test_process(tmp_path, sig)
+
+
+def test_stop_subprocess_kills_the_group_after_the_leader_exited(tmp_path):
+    """The leader exiting first (crash, SIGKILL test) must not leave its group members behind."""
+    pidfile = tmp_path / "child.pid"
+    script = (
+        "import subprocess, sys\n"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(c.pid))\n"
+    )
+    proc = bh.popen_tied([sys.executable, "-B", "-c", script])
+    child = None
+    try:
+        proc.wait(20)
+        child = int(pidfile.read_text())
+        assert bh.process_alive(child)
+        bh.stop_subprocess(proc)
+        assert bh.wait_until(lambda: not bh.process_alive(child), 5)
+    finally:
+        if child is not None:
+            with contextlib.suppress(OSError):
+                os.kill(child, signal.SIGKILL)
 
 
 def test_m0_probe_script_compiles_and_has_no_secrets():
