@@ -127,6 +127,12 @@ describe('TrayDetailView stop actions', () => {
     expect(stopSpy).not.toHaveBeenCalled();
 
     await user.click(first);
+    // Enter must land on the focused confirm button, so wait for the focus move first:
+    // on a slow runner the keypress otherwise reached the Stop button before it.
+    const confirmGroup = await screen.findByTestId('tray-stop-confirm');
+    await waitFor(() =>
+      expect(within(confirmGroup).getByRole('button', { name: /Yes, stop it|Evet, durdur/ })).toHaveFocus(),
+    );
     await user.keyboard('{Enter}');
     await waitFor(() => expect(stopSpy).toHaveBeenCalledTimes(1));
   });
