@@ -99,7 +99,8 @@ pub struct SkillTargetStatus {
     /// Full path of the SKILL.md the installer would write (empty for an unset custom target).
     pub path: String,
     /// `not_installed` | `up_to_date` | `update_available` | `locally_modified` |
-    /// `managed_externally` | `tool_not_installed` | `newer_installed`
+    /// `managed_externally` | `tool_not_installed` | `newer_installed` | `invalid_path`
+    /// (`invalid_path`: the custom folder is not an absolute, existing directory).
     pub state: String,
     pub installed_version: Option<String>,
     pub bundled_version: String,
@@ -133,8 +134,13 @@ pub struct CliShimStatus {
     pub target_version: Option<String>,
     /// Version of the running app.
     pub app_version: String,
-    /// The shim is missing its target, was written by another version or points at another exe.
+    /// The shim should be rewritten: its target is missing, it points at another executable, or
+    /// `update_available` is set.
     pub needs_reinstall: bool,
+    /// The shim works (it points at this app) but was written by an older build: its version
+    /// stamp is older than `app_version`, missing, or its text differs from what this build
+    /// writes. A shim stamped by a *newer* app is left alone (no nagging after a downgrade).
+    pub update_available: bool,
     /// Something we did not write (or a symlink) occupies `path`; it is never overwritten.
     pub conflict: bool,
     /// A launcher named `colab-blender` on `$PATH` that is not our shim (for example the deb).
@@ -377,10 +383,13 @@ fn has_symlink_below(r: &Resolved) -> bool {
 
 /// The command agents run, as written into the skill. Called with the current shim status.
 fn command_for_skill(roots: &Roots, shim: &CliShimStatus) -> String {
-    if shim.on_path && (shim.installed || shim.system_provided) && !shim.needs_reinstall {
+    // An outdated shim still starts this app, so it stays the advertised command (the skill text
+    // must not change just because the app version did); a broken one never is.
+    let broken = shim.needs_reinstall && !shim.update_available;
+    if shim.on_path && (shim.installed || shim.system_provided) && !broken {
         return "colab-blender".to_string();
     }
-    if shim.installed && !shim.needs_reinstall {
+    if shim.installed && !broken {
         return quote_for_shell(&shim.path, roots.platform);
     }
     format!(
@@ -542,7 +551,12 @@ pub fn skill_targets(roots: &Roots, custom_path: Option<&str>) -> Vec<SkillTarge
             Err(_) => out.push(SkillTargetStatus {
                 id: id.into(),
                 path: String::new(),
-                state: "tool_not_installed".into(),
+                state: if id == "custom" {
+                    "invalid_path"
+                } else {
+                    "tool_not_installed"
+                }
+                .into(),
                 installed_version: None,
                 bundled_version: bundled.clone(),
                 legacy_duplicate: false,
@@ -770,10 +784,21 @@ pub fn shim_status(roots: &Roots) -> CliShimStatus {
     let found = find_on_path(roots);
     let on_path = found.is_some();
     let system_provided = found.as_ref().is_some_and(|f| *f != path);
-    let needs_reinstall = installed
-        && (!target_exists
-            || target_version.as_deref() != Some(roots.app_version.as_str())
-            || target.as_deref() != Some(roots.exe.as_path()));
+    let points_here = target_exists && target.as_deref() == Some(roots.exe.as_path());
+    let update_available = installed
+        && points_here
+        && match target_version.as_deref() {
+            None => true,
+            Some(v) => match cmp_versions(v, &roots.app_version) {
+                std::cmp::Ordering::Less => true,
+                // Same version, other text: a build of the same version changed the launcher.
+                std::cmp::Ordering::Equal => {
+                    render_shim(roots).is_ok_and(|want| text.as_deref() != Some(want.as_str()))
+                }
+                std::cmp::Ordering::Greater => false,
+            },
+        };
+    let needs_reinstall = installed && (!points_here || update_available);
     let mut status = CliShimStatus {
         path: path.to_string_lossy().to_string(),
         installed,
@@ -783,6 +808,7 @@ pub fn shim_status(roots: &Roots) -> CliShimStatus {
         target_version,
         app_version: roots.app_version.clone(),
         needs_reinstall,
+        update_available,
         conflict,
         system_provided,
     };
@@ -1193,6 +1219,56 @@ mod tests {
     }
 
     #[test]
+    fn custom_target_reports_its_real_state_for_the_given_folder() {
+        let t = Tmp::new();
+        let r = roots(&t);
+        let custom = |p: Option<&str>| {
+            skill_targets(&r, p)
+                .into_iter()
+                .find(|x| x.id == "custom")
+                .unwrap()
+        };
+        // No folder yet: nothing to report.
+        for none in [None, Some(""), Some("   ")] {
+            let st = custom(none);
+            assert_eq!((st.state.as_str(), st.path.as_str()), ("not_installed", ""));
+        }
+        // A folder that cannot be used is its own state (not "tool not found").
+        let missing = t.0.join("nope");
+        for bad in ["relative/skills", missing.to_str().unwrap(), "/tmp/../etc"] {
+            let st = custom(Some(bad));
+            assert_eq!(st.state, "invalid_path", "{bad}");
+            assert_eq!(st.path, "");
+        }
+        // A usable folder: the row shows where SKILL.md goes and follows installs and edits.
+        let dir = t.0.join("my-skills");
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_str().unwrap();
+        let file = dir.join("colab-blender").join("SKILL.md");
+        let st = custom(Some(&format!("  {dir_s}  ")));
+        assert_eq!(st.state, "not_installed");
+        assert_eq!(st.path, file.to_str().unwrap());
+        assert_eq!(st.installed_version, None);
+
+        install_skill(&r, "custom", Some(dir_s), false).unwrap();
+        let st = custom(Some(dir_s));
+        assert_eq!(st.state, "up_to_date");
+        assert_eq!(st.installed_version, frontmatter_version(SKILL_MD));
+        // Without the folder the same call still knows nothing about it.
+        assert_eq!(custom(None).state, "not_installed");
+
+        let mut text = std::fs::read_to_string(&file).unwrap();
+        text.push_str("\nlocal note\n");
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(custom(Some(dir_s)).state, "locally_modified");
+
+        // The agent's own folder given as custom is flagged as the same place.
+        std::fs::create_dir_all(r.home.join(".claude/skills")).unwrap();
+        let st = custom(Some(r.home.join(".claude/skills").to_str().unwrap()));
+        assert_eq!(st.duplicate_of.as_deref(), Some("claude"));
+    }
+
+    #[test]
     fn shim_unix_content_mode_and_status() {
         let t = Tmp::new();
         let mut r = roots(&t);
@@ -1295,18 +1371,94 @@ mod tests {
         r.app_version = "10.0.0".into();
         let st = shim_status(&r);
         assert!(st.needs_reinstall && st.target_exists);
+        assert!(st.update_available, "an older stamp is an update, not a broken shim");
         assert_eq!(st.target_version.as_deref(), Some("9.9.9"));
+        assert_eq!(st.app_version, "10.0.0");
         // Reinstall (our own shim is replaced) heals it.
-        assert!(!install_shim(&r).unwrap().needs_reinstall);
+        let healed = install_shim(&r).unwrap();
+        assert!(!healed.needs_reinstall && !healed.update_available);
+        assert_eq!(healed.target_version.as_deref(), Some("10.0.0"));
         std::fs::remove_file(&r.exe).unwrap();
         let st = shim_status(&r);
         assert!(!st.target_exists && st.needs_reinstall);
+        assert!(!st.update_available, "a missing target is a repair, not an update");
         // A stale shim must not be advertised to agents.
         assert!(st.command.contains("blender") && st.command != "colab-blender");
         assert!(
             install_shim(&r).is_err(),
             "cannot point a shim at a missing exe"
         );
+    }
+
+    #[test]
+    fn shim_stamp_comes_from_the_build_version_and_only_an_older_one_offers_an_update() {
+        let t = Tmp::new();
+        let mut r = roots(&t);
+        let bin = r.home.join(".local/bin");
+        r.path_var = Some(std::env::join_paths([&bin]).unwrap());
+
+        // The real stamp is the crate version of this build, not a hand-maintained constant.
+        let built = Roots::from_env().unwrap();
+        assert_eq!(built.app_version, env!("CARGO_PKG_VERSION"));
+        let mut as_built = r.clone();
+        as_built.app_version = built.app_version.clone();
+        assert!(render_shim(&as_built)
+            .unwrap()
+            .contains(&format!("{SHIM_MARKER} v{}\n", env!("CARGO_PKG_VERSION"))));
+
+        // Older stamp, same executable: update offered, but the shim keeps being advertised.
+        r.app_version = "0.2.5".into();
+        install_shim(&r).unwrap();
+        r.app_version = "0.3.0".into();
+        let st = shim_status(&r);
+        assert!(st.update_available && st.needs_reinstall && st.target_exists);
+        assert_eq!(st.command, "colab-blender");
+        assert_eq!(
+            (st.target_version.as_deref(), st.app_version.as_str()),
+            (Some("0.2.5"), "0.3.0")
+        );
+        // Multi-digit components compare as numbers (0.2.10 is newer than 0.2.9).
+        r.app_version = "0.2.10".into();
+        install_shim(&r).unwrap();
+        r.app_version = "0.2.9".into();
+        let st = shim_status(&r);
+        assert!(
+            !st.update_available && !st.needs_reinstall,
+            "a shim written by a newer app is left alone after a downgrade"
+        );
+        assert_eq!(st.command, "colab-blender");
+
+        // Same version, different launcher text (a later build of the same version).
+        r.app_version = "0.2.10".into();
+        assert!(!shim_status(&r).update_available);
+        let shim = bin.join("colab-blender");
+        let text = std::fs::read_to_string(&shim).unwrap();
+        std::fs::write(&shim, text.replace("exec ", "# older launcher line\nexec ")).unwrap();
+        let st = shim_status(&r);
+        assert!(st.installed && st.update_available && st.needs_reinstall);
+        assert!(!install_shim(&r).unwrap().update_available);
+
+        // A stamp-less shim of ours (marker without version) is treated as older.
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\n# {SHIM_MARKER}\nexec {} blender \"$@\"\n",
+                quote_for_shell(&r.exe.to_string_lossy(), Platform::Unix)
+            ),
+        )
+        .unwrap();
+        let st = shim_status(&r);
+        assert!(st.installed && st.update_available, "{st:?}");
+
+        // Pointing at another executable is a repair, never an "update".
+        let other = t.0.join("app").join("other-build");
+        std::fs::write(&other, b"#!/bin/sh\n").unwrap();
+        let mut elsewhere = r.clone();
+        elsewhere.exe = other;
+        install_shim(&elsewhere).unwrap();
+        let st = shim_status(&r);
+        assert!(st.needs_reinstall && !st.update_available && st.target_exists);
+        assert_ne!(st.command, "colab-blender");
     }
 
     #[test]

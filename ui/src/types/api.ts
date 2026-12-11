@@ -184,7 +184,9 @@ export type SkillTargetState =
   | 'locally_modified'
   | 'managed_externally'
   | 'tool_not_installed'
-  | 'newer_installed';
+  | 'newer_installed'
+  /** Custom target only: the folder is not an absolute, existing directory. */
+  | 'invalid_path';
 
 export interface SkillTargetStatus {
   id: SkillTargetId;
@@ -194,6 +196,8 @@ export interface SkillTargetStatus {
   bundled_version?: string | null;
   /** Codex only: an older copy under `~/.codex/skills` exists. */
   legacy_duplicate?: boolean;
+  /** Another target resolves to the same folder; installing there once is enough. */
+  duplicate_of?: SkillTargetId | null;
 }
 
 export interface SkillInstallResult {
@@ -208,7 +212,18 @@ export interface CliShimStatus {
   on_path: boolean;
   command: string;
   target_exists?: boolean;
+  /** App version stamped into the installed shortcut. */
   target_version?: string | null;
+  /** Version of the running app. */
+  app_version?: string;
+  /** The shortcut should be rewritten (broken target, other executable, or an update). */
+  needs_reinstall?: boolean;
+  /** The shortcut works but was written by an older build of the app. */
+  update_available?: boolean;
+  /** A file the app did not create occupies `path`; it is never overwritten. */
+  conflict?: boolean;
+  /** A `colab-blender` launcher that is not the app's shortcut is on PATH (e.g. the deb's). */
+  system_provided?: boolean;
 }
 
 export interface ServiceRuntimeState {

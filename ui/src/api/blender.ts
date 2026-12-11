@@ -13,8 +13,12 @@ import { invoke, isTauriEnv } from './client';
 
 const MOCK_BUNDLED_VERSION = '1.0.0';
 
+const MOCK_APP_VERSION = '0.2.5';
+
 interface MockBlenderState {
   targets: SkillTargetStatus[];
+  /** Custom folders the mock "installed" into (normalized path -> state). */
+  customInstalls: Record<string, SkillTargetStatus>;
   shim: CliShimStatus;
 }
 
@@ -43,6 +47,7 @@ function freshMockState(): MockBlenderState {
         bundled_version: MOCK_BUNDLED_VERSION,
       },
     ],
+    customInstalls: {},
     shim: {
       path: '~/.local/bin/colab-blender',
       installed: false,
@@ -50,6 +55,11 @@ function freshMockState(): MockBlenderState {
       command: 'colab-dashboard blender',
       target_exists: false,
       target_version: null,
+      app_version: MOCK_APP_VERSION,
+      needs_reinstall: false,
+      update_available: false,
+      conflict: false,
+      system_provided: false,
     },
   };
 }
@@ -68,9 +78,46 @@ export function setMockSkillTarget(target: SkillTargetStatus): void {
   else mock.targets.push(target);
 }
 
-export async function getBlenderSkillTargets(): Promise<SkillTargetStatus[]> {
-  if (!isTauriEnv()) return structuredClone(mock.targets);
-  return invoke<SkillTargetStatus[]>('get_blender_skill_targets');
+/** Test hook: overrides fields of the mock CLI shortcut status. */
+export function setMockCliShim(patch: Partial<CliShimStatus>): void {
+  mock.shim = { ...mock.shim, ...patch };
+}
+
+function normalizeCustomPath(raw: string | null | undefined): string {
+  return (raw ?? '').trim().replace(/[\\/]+$/, '');
+}
+
+/** The mock's custom row: mirrors the backend rules (empty, invalid, or a real folder state). */
+function mockCustomTarget(customPath: string | null | undefined): SkillTargetStatus {
+  const base: SkillTargetStatus = {
+    id: 'custom',
+    path: '',
+    state: 'not_installed',
+    installed_version: null,
+    bundled_version: MOCK_BUNDLED_VERSION,
+  };
+  const dir = normalizeCustomPath(customPath);
+  if (!dir) return base;
+  const absolute = dir.startsWith('/') || /^[A-Za-z]:[\\/]/.test(dir);
+  if (!absolute || dir.split(/[\\/]/).includes('..')) return { ...base, state: 'invalid_path' };
+  return mock.customInstalls[dir] ?? { ...base, path: `${dir}/colab-blender/SKILL.md` };
+}
+
+/**
+ * Status of every skill target. `customPath` is the folder typed for the custom row; without it
+ * the backend cannot know which folder to inspect and reports the row as not installed.
+ */
+export async function getBlenderSkillTargets(
+  customPath?: string | null
+): Promise<SkillTargetStatus[]> {
+  const trimmed = customPath?.trim() || null;
+  if (!isTauriEnv()) {
+    return structuredClone([
+      ...mock.targets.filter((x) => x.id !== 'custom'),
+      mock.targets.find((x) => x.id === 'custom' && !trimmed) ?? mockCustomTarget(trimmed),
+    ]);
+  }
+  return invoke<SkillTargetStatus[]>('get_blender_skill_targets', { customPath: trimmed });
 }
 
 export async function installBlenderSkill(
@@ -79,8 +126,12 @@ export async function installBlenderSkill(
   overwriteModified: boolean
 ): Promise<SkillInstallResult> {
   if (!isTauriEnv()) {
-    const entry = mock.targets.find((x) => x.id === target);
-    if (!entry || entry.state === 'managed_externally' || entry.state === 'tool_not_installed') {
+    const entry =
+      target === 'custom' ? mockCustomTarget(customPath) : mock.targets.find((x) => x.id === target);
+    if (!entry || entry.state === 'invalid_path') {
+      throw new Error('Skill install failed: custom folder does not exist');
+    }
+    if (entry.state === 'managed_externally' || entry.state === 'tool_not_installed') {
       throw new Error('Skill target is managed externally: not changed');
     }
     if (entry.state === 'locally_modified' && !overwriteModified) {
@@ -89,6 +140,7 @@ export async function installBlenderSkill(
     const backup = entry.state === 'locally_modified' ? `${entry.path}.bak` : null;
     entry.state = 'up_to_date';
     entry.installed_version = MOCK_BUNDLED_VERSION;
+    if (target === 'custom') mock.customInstalls[normalizeCustomPath(customPath)] = entry;
     return { path: entry.path, version: MOCK_BUNDLED_VERSION, backup_path: backup };
   }
   return invoke<SkillInstallResult>('install_blender_skill', {
@@ -105,12 +157,19 @@ export async function getCliShimStatus(): Promise<CliShimStatus> {
 
 export async function installCliShim(): Promise<CliShimStatus> {
   if (!isTauriEnv()) {
+    if (mock.shim.conflict) {
+      throw new Error(
+        `CLI shortcut install failed: ${mock.shim.path} already exists and was not created by Colab Dashboard`
+      );
+    }
     mock.shim = {
       ...mock.shim,
       installed: true,
       command: 'colab-blender',
       target_exists: true,
-      target_version: MOCK_BUNDLED_VERSION,
+      target_version: mock.shim.app_version ?? MOCK_APP_VERSION,
+      needs_reinstall: false,
+      update_available: false,
     };
     return structuredClone(mock.shim);
   }

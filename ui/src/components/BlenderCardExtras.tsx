@@ -78,6 +78,34 @@ export const BlenderCardExtras: React.FC<BlenderCardExtrasProps> = ({ t, runtime
   const command = (shim?.command?.trim() || FALLBACK_COMMAND) + ' status';
   const copyState = statusFor('cli');
   const shimOk = shim?.installed === true && shim.target_exists !== false;
+  // An update (older stamp) is offered as such; any other reason to rewrite is a repair.
+  const shimUpdate = shim?.installed === true && shim.update_available === true;
+  const shimBroken = shim?.installed === true && !shimUpdate && (shim.needs_reinstall === true || !shimOk);
+  const shimLabel = shimBusy
+    ? tb.shimInstalling
+    : shimUpdate
+      ? tb.shimUpdate
+      : shimBroken
+        ? tb.shimRepair
+        : shimOk
+          ? tb.shimReinstall
+          : tb.shimButton;
+  // One standing hint about the shortcut's state (the result of a click is shown separately).
+  const shimHint: string | null = !shim
+    ? null
+    : shim.conflict
+      ? tb.shimConflictHint.replace('{path}', shim.path)
+      : shimUpdate
+        ? tb.shimOutdatedHint
+            .replace('{installed}', shim.target_version?.trim() || '?')
+            .replace('{app}', shim.app_version?.trim() || '?')
+        : shimBroken
+          ? tb.shimBrokenHint.replace('{path}', shim.path)
+          : shim.installed && shim.on_path === false
+            ? tb.shimInstalledNotOnPath.replace('{path}', shim.path)
+            : !shim.installed && shim.system_provided
+              ? tb.shimSystemHint
+              : null;
 
   const onInstallShim = async () => {
     setShimBusy(true);
@@ -93,6 +121,10 @@ export const BlenderCardExtras: React.FC<BlenderCardExtrasProps> = ({ t, runtime
       });
     } catch (err) {
       setShimNote({ kind: 'error', text: `${tb.shimFailed} ${formatUserError(err, t)}` });
+      // The failure may have changed nothing or revealed a conflict: show the current state.
+      getCliShimStatus()
+        .then(setShim)
+        .catch(() => {});
     } finally {
       setShimBusy(false);
     }
@@ -183,15 +215,20 @@ export const BlenderCardExtras: React.FC<BlenderCardExtrasProps> = ({ t, runtime
         </button>
         <button
           type="button"
-          className="btn btn-sm"
+          className={`btn btn-sm${shimUpdate || shimBroken ? ' btn-primary' : ''}`}
           disabled={shimBusy}
           onClick={() => void onInstallShim()}
           data-testid="blender-install-shim"
         >
           <Terminal size={13} />
-          {shimBusy ? tb.shimInstalling : shimOk ? tb.shimReinstall : tb.shimButton}
+          {shimLabel}
         </button>
       </div>
+      {shimHint && !shimNote && (
+        <div className="blender-hint blender-hint-warn" role="status" data-testid="blender-shim-hint">
+          {shimHint}
+        </div>
+      )}
       {shimNote && (
         <div
           className={shimNote.kind === 'error' ? 'service-error-box' : 'blender-hint'}

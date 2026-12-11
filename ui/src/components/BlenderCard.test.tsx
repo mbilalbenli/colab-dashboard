@@ -1,7 +1,12 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetMockBlenderState, setMockSkillTarget } from '../api/blender';
+import {
+  getBlenderSkillTargets,
+  resetMockBlenderState,
+  setMockCliShim,
+  setMockSkillTarget,
+} from '../api/blender';
 import { viewForInferenceService, viewForService } from '../app/serviceViews';
 import { translations } from '../i18n/translations';
 import type {
@@ -79,8 +84,28 @@ function renderCard(rt: ServiceRuntimeState, onOpenPlayground = vi.fn()) {
   return onOpenPlayground;
 }
 
+function renderCardUnmountable(rt: ServiceRuntimeState) {
+  return render(
+    <ServiceCard
+      serviceId="blender"
+      config={config}
+      runtime={rt}
+      models={models}
+      t={t}
+      busy={false}
+      useDriveCache={true}
+      driveStatus="mounted"
+      onConfigChange={vi.fn()}
+      onStart={vi.fn()}
+      onStop={vi.fn()}
+      onOpenPlayground={vi.fn()}
+    />
+  );
+}
+
 beforeEach(() => {
   resetMockBlenderState();
+  window.localStorage.clear();
 });
 
 describe('Blender service card', () => {
@@ -159,6 +184,82 @@ describe('Blender service card', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     await user.click(screen.getByTestId('blender-copy-command'));
     expect(writeText).toHaveBeenCalledWith('colab-blender status');
+  });
+
+  it('offers an update when the shortcut was written by an older app version', async () => {
+    const user = userEvent.setup();
+    setMockCliShim({
+      installed: true,
+      target_exists: true,
+      command: 'colab-blender',
+      target_version: '0.2.5',
+      app_version: '0.3.0',
+      needs_reinstall: true,
+      update_available: true,
+    });
+    renderCard(runtime());
+    const button = screen.getByTestId('blender-install-shim');
+    await waitFor(() => expect(button).toHaveTextContent(t.blender.shimUpdate));
+    const hint = screen.getByTestId('blender-shim-hint');
+    expect(hint).toHaveTextContent('0.2.5');
+    expect(hint).toHaveTextContent('0.3.0');
+    await user.click(button);
+    expect(await screen.findByTestId('blender-shim-note')).toHaveTextContent('colab-blender');
+    await waitFor(() => expect(button).toHaveTextContent(t.blender.shimReinstall));
+    expect(screen.queryByTestId('blender-shim-hint')).not.toBeInTheDocument();
+  });
+
+  it('offers a repair (not an update) when the shortcut points somewhere else', async () => {
+    setMockCliShim({
+      installed: true,
+      target_exists: false,
+      target_version: '0.3.0',
+      app_version: '0.3.0',
+      needs_reinstall: true,
+      update_available: false,
+    });
+    renderCard(runtime());
+    await waitFor(() =>
+      expect(screen.getByTestId('blender-install-shim')).toHaveTextContent(t.blender.shimRepair)
+    );
+    expect(screen.getByTestId('blender-shim-hint')).toHaveTextContent('~/.local/bin/colab-blender');
+  });
+
+  it('does not nag about an up-to-date shortcut, and explains a foreign file or a system launcher', async () => {
+    setMockCliShim({ installed: true, target_exists: true, target_version: '0.2.5', app_version: '0.2.5' });
+    const { unmount } = render(
+      <ServiceCard
+        serviceId="blender"
+        config={config}
+        runtime={runtime()}
+        models={models}
+        t={t}
+        busy={false}
+        useDriveCache={true}
+        driveStatus="mounted"
+        onConfigChange={vi.fn()}
+        onStart={vi.fn()}
+        onStop={vi.fn()}
+        onOpenPlayground={vi.fn()}
+      />
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('blender-install-shim')).toHaveTextContent(t.blender.shimReinstall)
+    );
+    expect(screen.queryByTestId('blender-shim-hint')).not.toBeInTheDocument();
+    unmount();
+
+    const user = userEvent.setup();
+    setMockCliShim({ installed: false, conflict: true, target_exists: false });
+    const first = renderCardUnmountable(runtime());
+    expect(await screen.findByTestId('blender-shim-hint')).toHaveTextContent(/never overwritten/);
+    await user.click(screen.getByTestId('blender-install-shim'));
+    expect(await screen.findByTestId('blender-shim-note')).toHaveTextContent(t.blender.shimFailed);
+    first.unmount();
+
+    setMockCliShim({ installed: false, conflict: false, system_provided: true, command: 'colab-blender' });
+    renderCard(runtime());
+    expect(await screen.findByTestId('blender-shim-hint')).toHaveTextContent(t.blender.shimSystemHint);
   });
 
   it('opens the skill modal', async () => {
@@ -247,6 +348,76 @@ describe('BlenderSkillModal', () => {
     expect(screen.getByTestId('blender-skill-install-custom')).toBeDisabled();
     await user.type(screen.getByTestId('blender-skill-custom-path'), '/tmp/skills');
     expect(screen.getByTestId('blender-skill-install-custom')).toBeEnabled();
+  });
+
+  it('shows the real state of the custom folder once a path is typed', async () => {
+    const user = userEvent.setup();
+    render(<BlenderSkillModal t={t} onClose={vi.fn()} />);
+    await screen.findByTestId('blender-skill-state-custom');
+    const input = screen.getByTestId('blender-skill-custom-path');
+
+    // Not a usable folder: its own badge and explanation, and nothing can be installed.
+    await user.type(input, 'relative/skills');
+    await waitFor(() =>
+      expect(screen.getByTestId('blender-skill-state-custom')).toHaveTextContent(t.blender.skill.states.invalid_path)
+    );
+    expect(screen.getByTestId('blender-skill-custom-invalid')).toHaveTextContent(t.blender.skill.customInvalid);
+    expect(screen.getByTestId('blender-skill-install-custom')).toBeDisabled();
+
+    // A real folder: the file that will be written is shown; installing flips the badge.
+    await user.clear(input);
+    await user.type(input, '/home/me/skills');
+    expect(await screen.findByTestId('blender-skill-custom-resolved')).toHaveTextContent(
+      '/home/me/skills/colab-blender/SKILL.md'
+    );
+    expect(screen.getByTestId('blender-skill-state-custom')).toHaveTextContent(t.blender.skill.states.not_installed);
+    await user.click(screen.getByTestId('blender-skill-install-custom'));
+    expect(await screen.findByTestId('blender-skill-notice')).toHaveTextContent('/home/me/skills/colab-blender/SKILL.md');
+    await waitFor(() =>
+      expect(screen.getByTestId('blender-skill-state-custom')).toHaveTextContent(t.blender.skill.states.up_to_date)
+    );
+    expect(screen.getByTestId('blender-skill-install-custom')).toHaveTextContent(t.blender.skill.reinstall);
+  });
+
+  it('remembers the custom folder, so reopening the dialog shows its state again', async () => {
+    const user = userEvent.setup();
+    const first = render(<BlenderSkillModal t={t} onClose={vi.fn()} />);
+    await screen.findByTestId('blender-skill-state-custom');
+    await user.type(screen.getByTestId('blender-skill-custom-path'), '/srv/agent/skills');
+    await screen.findByTestId('blender-skill-custom-resolved');
+    await user.click(screen.getByTestId('blender-skill-install-custom'));
+    await screen.findByTestId('blender-skill-notice');
+    first.unmount();
+
+    render(<BlenderSkillModal t={t} onClose={vi.fn()} />);
+    expect(await screen.findByTestId('blender-skill-custom-path')).toHaveValue('/srv/agent/skills');
+    await waitFor(() =>
+      expect(screen.getByTestId('blender-skill-state-custom')).toHaveTextContent(t.blender.skill.states.up_to_date)
+    );
+  });
+
+  it('passes the custom folder to the backend (it used to be dropped)', async () => {
+    const withPath = await getBlenderSkillTargets('  /opt/skills/  ');
+    expect(withPath.find((x) => x.id === 'custom')).toMatchObject({
+      state: 'not_installed',
+      path: '/opt/skills/colab-blender/SKILL.md',
+    });
+    const without = await getBlenderSkillTargets();
+    expect(without.find((x) => x.id === 'custom')).toMatchObject({ state: 'not_installed', path: '' });
+    expect(without.filter((x) => x.id === 'custom')).toHaveLength(1);
+  });
+
+  it('says when a target is the same folder as another one', async () => {
+    setMockSkillTarget({
+      id: 'custom',
+      path: '/c/SKILL.md',
+      state: 'up_to_date',
+      installed_version: '1.0.0',
+      bundled_version: '1.0.0',
+      duplicate_of: 'claude',
+    });
+    render(<BlenderSkillModal t={t} onClose={vi.fn()} />);
+    expect(await screen.findByTestId('blender-skill-duplicate-custom')).toHaveTextContent('Claude Code');
   });
 
   it('closes on Escape', async () => {

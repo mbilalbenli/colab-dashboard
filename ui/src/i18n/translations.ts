@@ -630,6 +630,12 @@ export interface Translations {
     skillButton: string;
     shimButton: string;
     shimReinstall: string;
+    shimUpdate: string;
+    shimRepair: string;
+    shimOutdatedHint: string;
+    shimBrokenHint: string;
+    shimConflictHint: string;
+    shimSystemHint: string;
     shimInstalling: string;
     shimInstalled: string;
     shimInstalledNotOnPath: string;
@@ -654,6 +660,10 @@ export interface Translations {
       installedVersion: string;
       bundledVersion: string;
       legacyDuplicate: string;
+      duplicateOf: string;
+      customPlaceholder: string;
+      customHint: string;
+      customInvalid: string;
       targets: { claude: string; codex: string; antigravity: string; custom: string };
       states: {
         not_installed: string;
@@ -663,6 +673,7 @@ export interface Translations {
         managed_externally: string;
         tool_not_installed: string;
         newer_installed: string;
+        invalid_path: string;
       };
     };
   };
@@ -1392,6 +1403,12 @@ export const translations: Record<Language, Translations> = {
       skillButton: 'Skill Kur / Güncelle',
       shimButton: 'CLI kısayolu kur',
       shimReinstall: 'CLI kısayolunu yeniden kur',
+      shimUpdate: 'CLI kısayolunu güncelle',
+      shimRepair: 'CLI kısayolunu onar',
+      shimOutdatedHint: 'CLI kısayolu uygulamanın eski bir sürümüyle ({installed}) kurulmuş; çalışan sürüm {app}. Güncellemek için düğmeye basın.',
+      shimBrokenHint: 'CLI kısayolu ({path}) artık bu uygulamayı göstermiyor. colab-blender komutunun çalışması için onarın.',
+      shimConflictHint: '{path} konumunda Colab Dashboard\'un oluşturmadığı bir dosya var; üzerine yazılmaz. Dosyayı kaldırıp tekrar deneyin.',
+      shimSystemHint: 'colab-blender komutu sistem paketiyle zaten kurulu; ayrıca kısayol kurmanız gerekmez.',
       shimInstalling: 'Kuruluyor...',
       shimInstalled: 'CLI kısayolu kuruldu: {command}',
       shimInstalledNotOnPath: 'CLI kısayolu kuruldu ({path}) ama PATH üzerinde değil. Klasörü PATH\'inize ekleyin.',
@@ -1416,6 +1433,10 @@ export const translations: Record<Language, Translations> = {
         installedVersion: 'Kurulu sürüm',
         bundledVersion: 'Uygulamadaki sürüm',
         legacyDuplicate: 'Eski konumda (~/.codex/skills) bir kopya var; elle kaldırabilirsiniz.',
+        duplicateOf: '{target} ile aynı klasör; bir kez kurmak yeterli.',
+        customPlaceholder: '/tam/yol/skills',
+        customHint: 'Aracınızın skills klasörünün tam yolunu yazın. Skill, içindeki colab-blender/ klasörüne kurulur.',
+        customInvalid: 'Bu klasör yok ya da tam (mutlak) bir yol değil. Var olan bir klasörün tam yolunu yazın.',
         targets: {
           claude: 'Claude Code',
           codex: 'Codex',
@@ -1430,6 +1451,7 @@ export const translations: Record<Language, Translations> = {
           managed_externally: 'Dışarıdan yönetiliyor',
           tool_not_installed: 'Araç bulunamadı',
           newer_installed: 'Kurulu sürüm daha yeni',
+          invalid_path: 'Geçersiz klasör',
         },
       },
     },
@@ -2157,6 +2179,12 @@ export const translations: Record<Language, Translations> = {
       skillButton: 'Install / update skill',
       shimButton: 'Install CLI shortcut',
       shimReinstall: 'Reinstall CLI shortcut',
+      shimUpdate: 'Update CLI shortcut',
+      shimRepair: 'Repair CLI shortcut',
+      shimOutdatedHint: 'The CLI shortcut was installed by an older version of the app ({installed}); the running version is {app}. Update it to match.',
+      shimBrokenHint: 'The CLI shortcut ({path}) no longer points at this app. Repair it so colab-blender keeps working.',
+      shimConflictHint: 'A file that Colab Dashboard did not create is at {path}; it is never overwritten. Remove it and try again.',
+      shimSystemHint: 'The colab-blender command is already provided by the system package; a separate shortcut is not needed.',
       shimInstalling: 'Installing...',
       shimInstalled: 'CLI shortcut installed: {command}',
       shimInstalledNotOnPath: 'CLI shortcut installed ({path}) but it is not on your PATH. Add its folder to PATH.',
@@ -2181,6 +2209,10 @@ export const translations: Record<Language, Translations> = {
         installedVersion: 'Installed version',
         bundledVersion: 'Bundled version',
         legacyDuplicate: 'A copy also exists at the old location (~/.codex/skills); you can remove it by hand.',
+        duplicateOf: 'Same folder as {target}; installing once is enough.',
+        customPlaceholder: '/full/path/to/skills',
+        customHint: 'Enter the full path of your tool\'s skills folder. The skill is installed into colab-blender/ inside it.',
+        customInvalid: 'This folder does not exist or is not a full (absolute) path. Enter the full path of an existing folder.',
         targets: {
           claude: 'Claude Code',
           codex: 'Codex',
@@ -2195,6 +2227,7 @@ export const translations: Record<Language, Translations> = {
           managed_externally: 'Managed externally',
           tool_not_installed: 'Tool not found',
           newer_installed: 'Newer version installed',
+          invalid_path: 'Invalid folder',
         },
       },
     },

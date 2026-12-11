@@ -4028,6 +4028,9 @@ select:focus-visible,
   font-size: 11.5px;
   color: var(--text-muted);
 }
+.blender-hint-warn {
+  color: #fbbf24;
+}
 .blender-skill-modal {
   max-width: 560px;
 }

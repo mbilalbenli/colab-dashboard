@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Loader2, X } from 'lucide-react';
 import { getBlenderSkillTargets, installBlenderSkill } from '../api/blender';
 import { formatUserError } from '../i18n/errorMessages';
@@ -15,7 +15,30 @@ const BLOCKED_STATES: SkillTargetState[] = [
   'managed_externally',
   'tool_not_installed',
   'newer_installed',
+  'invalid_path',
 ];
+
+/** The custom folder is remembered so reopening the dialog shows its real state again. */
+const CUSTOM_PATH_KEY = 'colab-dashboard.blenderSkillCustomPath';
+/** Wait for typing to pause before asking the backend to inspect the custom folder. */
+const CUSTOM_PATH_DEBOUNCE_MS = 300;
+
+function readStoredCustomPath(): string {
+  try {
+    return window.localStorage.getItem(CUSTOM_PATH_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function storeCustomPath(value: string): void {
+  try {
+    if (value.trim()) window.localStorage.setItem(CUSTOM_PATH_KEY, value.trim());
+    else window.localStorage.removeItem(CUSTOM_PATH_KEY);
+  } catch {
+    // Storage unavailable: the folder is simply not remembered.
+  }
+}
 
 function badgeClass(state: SkillTargetState): string {
   switch (state) {
@@ -25,6 +48,7 @@ function badgeClass(state: SkillTargetState): string {
     case 'locally_modified':
     case 'managed_externally':
     case 'newer_installed':
+    case 'invalid_path':
       return 'meta-tag warn';
     default:
       return 'meta-tag';
@@ -50,23 +74,41 @@ export const BlenderSkillModal: React.FC<BlenderSkillModalProps> = ({ t, onClose
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<SkillTargetId | null>(null);
   const [confirmId, setConfirmId] = useState<SkillTargetId | null>(null);
-  const [customPath, setCustomPath] = useState('');
+  const [customPath, setCustomPath] = useState(readStoredCustomPath);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  // Always the latest typed folder, and a counter so a slow answer for an older folder is dropped.
+  const customPathRef = useRef(customPath);
+  const loadSeq = useRef(0);
+  const firstLoad = useRef(true);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLoadError(null);
     try {
-      const list = await getBlenderSkillTargets();
+      const list = await getBlenderSkillTargets(customPathRef.current.trim() || null);
+      if (seq !== loadSeq.current) return;
       setTargets(list);
     } catch (err) {
-      setTargets([]);
+      if (seq !== loadSeq.current) return;
+      setTargets((prev) => prev ?? []);
       setLoadError(`${tb.loadFailed} ${formatUserError(err, t)}`);
     }
   }, [t, tb.loadFailed]);
 
+  // First load immediately; later loads follow the custom folder once typing pauses.
   useEffect(() => {
-    void load();
-  }, [load]);
+    customPathRef.current = customPath;
+    if (firstLoad.current) {
+      firstLoad.current = false;
+      void load();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      storeCustomPath(customPath);
+      void load();
+    }, CUSTOM_PATH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [customPath, load]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -90,6 +132,7 @@ export const BlenderSkillModal: React.FC<BlenderSkillModalProps> = ({ t, onClose
     setNotice(null);
     setConfirmId(null);
     try {
+      if (row.id === 'custom') storeCustomPath(customPath);
       const res = await installBlenderSkill(
         row.id,
         row.id === 'custom' ? customPath.trim() : null,
@@ -139,6 +182,8 @@ export const BlenderSkillModal: React.FC<BlenderSkillModalProps> = ({ t, onClose
             const blocked = BLOCKED_STATES.includes(row.state);
             const isBusy = busyId === row.id;
             const needsPath = row.id === 'custom' && customPath.trim() === '';
+            const duplicateOf =
+              row.duplicate_of && row.duplicate_of !== row.id ? row.duplicate_of : null;
             return (
               <div
                 key={row.id}
@@ -155,15 +200,45 @@ export const BlenderSkillModal: React.FC<BlenderSkillModalProps> = ({ t, onClose
                   </span>
                 </div>
                 {row.id === 'custom' ? (
-                  <input
-                    type="text"
-                    className="input"
-                    value={customPath}
-                    onChange={(e) => setCustomPath(e.target.value)}
-                    placeholder="/path/to/skills/colab-blender"
-                    aria-label={tb.targets.custom}
-                    data-testid="blender-skill-custom-path"
-                  />
+                  <>
+                    <input
+                      type="text"
+                      className="input"
+                      value={customPath}
+                      onChange={(e) => setCustomPath(e.target.value)}
+                      placeholder={tb.customPlaceholder}
+                      aria-label={tb.targets.custom}
+                      aria-describedby="blender-skill-custom-hint"
+                      aria-invalid={row.state === 'invalid_path'}
+                      spellCheck={false}
+                      autoComplete="off"
+                      data-testid="blender-skill-custom-path"
+                    />
+                    {row.state === 'invalid_path' ? (
+                      <div
+                        id="blender-skill-custom-hint"
+                        className="blender-skill-versions"
+                        style={{ color: '#fbbf24' }}
+                        role="alert"
+                        data-testid="blender-skill-custom-invalid"
+                      >
+                        {tb.customInvalid}
+                      </div>
+                    ) : row.path ? (
+                      <div
+                        id="blender-skill-custom-hint"
+                        className="blender-skill-path"
+                        title={row.path}
+                        data-testid="blender-skill-custom-resolved"
+                      >
+                        {row.path}
+                      </div>
+                    ) : (
+                      <div id="blender-skill-custom-hint" className="blender-skill-versions">
+                        {tb.customHint}
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div className="blender-skill-path" title={row.path}>
                     {row.path}
@@ -181,6 +256,15 @@ export const BlenderSkillModal: React.FC<BlenderSkillModalProps> = ({ t, onClose
                         {tb.bundledVersion}: {row.bundled_version}
                       </span>
                     )}
+                  </div>
+                )}
+                {duplicateOf && (
+                  <div
+                    className="blender-skill-versions"
+                    style={{ color: '#fbbf24' }}
+                    data-testid={`blender-skill-duplicate-${row.id}`}
+                  >
+                    {tb.duplicateOf.replace('{target}', tb.targets[duplicateOf])}
                   </div>
                 )}
                 {row.legacy_duplicate && (
