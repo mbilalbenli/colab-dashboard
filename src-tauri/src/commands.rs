@@ -1221,3 +1221,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// ---- Blender skill and CLI shortcut installer (see skills.rs) ----
+
+fn skills_roots() -> Result<crate::skills::Roots, CommandError> {
+    crate::skills::Roots::from_env()
+        .map_err(|e| CommandError::from(format!("{}: {e}", crate::errors::SKILL_INSTALL_FAILED_PREFIX)))
+}
+
+#[tauri::command]
+pub async fn get_blender_skill_targets(
+    custom_path: Option<String>,
+) -> Result<Vec<crate::skills::SkillTargetStatus>, CommandError> {
+    tokio::task::spawn_blocking(move || {
+        let roots = skills_roots()?;
+        Ok(crate::skills::skill_targets(&roots, custom_path.as_deref()))
+    })
+    .await
+    .map_err(|e| CommandError::from(format!("{}: {e}", crate::errors::SKILL_INSTALL_FAILED_PREFIX)))?
+}
+
+#[tauri::command]
+pub async fn install_blender_skill(
+    target: String,
+    custom_path: Option<String>,
+    overwrite_modified: bool,
+) -> Result<crate::skills::SkillInstallResult, CommandError> {
+    tokio::task::spawn_blocking(move || {
+        let roots = skills_roots()?;
+        crate::skills::install_skill(&roots, &target, custom_path.as_deref(), overwrite_modified)
+            .map_err(CommandError::from)
+    })
+    .await
+    .map_err(|e| CommandError::from(format!("{}: {e}", crate::errors::SKILL_INSTALL_FAILED_PREFIX)))?
+}
+
+#[tauri::command]
+pub async fn get_cli_shim_status() -> Result<crate::skills::CliShimStatus, CommandError> {
+    tokio::task::spawn_blocking(move || {
+        let roots = crate::skills::Roots::from_env().map_err(|e| {
+            CommandError::from(format!("{}: {e}", crate::errors::CLI_SHIM_INSTALL_FAILED_PREFIX))
+        })?;
+        Ok(crate::skills::shim_status(&roots))
+    })
+    .await
+    .map_err(|e| CommandError::from(format!("{}: {e}", crate::errors::CLI_SHIM_INSTALL_FAILED_PREFIX)))?
+}
+
+#[tauri::command]
+pub async fn install_cli_shim() -> Result<crate::skills::CliShimStatus, CommandError> {
+    tokio::task::spawn_blocking(move || {
+        let roots = crate::skills::Roots::from_env().map_err(|e| {
+            CommandError::from(format!("{}: {e}", crate::errors::CLI_SHIM_INSTALL_FAILED_PREFIX))
+        })?;
+        crate::skills::install_shim(&roots).map_err(CommandError::from)
+    })
+    .await
+    .map_err(|e| CommandError::from(format!("{}: {e}", crate::errors::CLI_SHIM_INSTALL_FAILED_PREFIX)))?
+}
