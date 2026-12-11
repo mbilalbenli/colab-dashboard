@@ -98,7 +98,7 @@ describe('GPU select options fit the service card', () => {
   });
 
   it('takes the busy suffix from the caller so it can be translated', () => {
-    const opts = buildGpuOptions('L4', undefined, null, ['A100'], 'kullanımda');
-    expect(opts.find((o) => o.value === 'A100')?.badge).toBe('40 GB · kullanımda');
+    const opts = buildGpuOptions('L4', undefined, null, ['A100'], 'meşgul');
+    expect(opts.find((o) => o.value === 'A100')?.badge).toBe('40 GB · meşgul');
   });
 });
