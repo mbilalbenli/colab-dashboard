@@ -237,6 +237,7 @@ async fn main_async(parsed: Run, conn: Connection, env: Env) -> i32 {
         json: parsed.json,
         env: env.clone(),
         active_job: Mutex::new(None),
+        pending_submit: Mutex::new(None),
     });
     if env.install_ctrl_c {
         let cancel = env.cancel.clone();
@@ -257,7 +258,10 @@ async fn main_async(parsed: Run, conn: Connection, env: Env) -> i32 {
             Err(f) => report(&f),
         },
         _ = env.cancel.notified() => {
-            let id = ctx.active_job.lock().ok().and_then(|g| g.clone());
+            let mut id = ctx.active_job.lock().ok().and_then(|g| g.clone());
+            if id.is_none() {
+                id = ctx.resolve_pending_submit().await;
+            }
             if let Some(id) = id {
                 let _ = ctx.cancel_job(&id).await;
             }
@@ -300,6 +304,7 @@ fn exit_for_http(status: u16, code: &str) -> i32 {
         | "daemon_restarting"
         | "queue_full"
         | "service_stopping"
+        | "start_failed"
         | "upstream_unreachable"
         | "upstream_timeout" => EXIT_NOT_READY,
         "job_not_found" => EXIT_LOST,
@@ -942,6 +947,10 @@ struct Ctx {
     json: bool,
     env: Env,
     active_job: Mutex<Option<String>>,
+    /// Body of a `POST /jobs` whose answer (and so the job id) has not arrived yet. Ctrl+C
+    /// re-sends it with `wait_secs: 0`: the worker de-duplicates on `client_request_id`, so the
+    /// answer names the job to cancel.
+    pending_submit: Mutex<Option<Value>>,
 }
 
 struct Resp {
@@ -1067,6 +1076,26 @@ impl Ctx {
     async fn cancel_job(&self, id: &str) -> Res<()> {
         let rb = self.delete_job_request(id, self.env.timing.cancel_timeout);
         self.send(rb).await.map(|_| ())
+    }
+
+    /// Finds the job of an in-flight `POST /jobs` (Ctrl+C before its answer arrived) by
+    /// re-sending the same body with `wait_secs: 0`.
+    async fn resolve_pending_submit(&self) -> Option<String> {
+        let mut body = self.pending_submit.lock().ok().and_then(|g| g.clone())?;
+        body["wait_secs"] = json!(0);
+        let rb = self.post("/jobs", &body, self.env.timing.cancel_timeout);
+        let r = self.send(rb).await.ok()?;
+        if !(200..300).contains(&r.status) {
+            return None;
+        }
+        let v = r.json().ok()?;
+        s(&v, "job_id").map(str::to_string)
+    }
+
+    fn set_pending_submit(&self, body: Option<Value>) {
+        if let Ok(mut g) = self.pending_submit.lock() {
+            *g = body;
+        }
     }
 
     fn set_active(&self, id: Option<String>) {
@@ -1805,16 +1834,21 @@ async fn cmd_submit_job(ctx: &Ctx, run: &Run) -> Res<i32> {
         body["timeout_secs"] = json!(secs);
     }
     let timeout = Duration::from_secs(post_wait + t.request_slack);
+    ctx.set_pending_submit(Some(body.clone()));
     let mut tries = 0;
     let resp = loop {
         tries += 1;
         match ctx.send(ctx.post("/jobs", &body, timeout)).await {
             Ok(r) => break r,
             Err(f) if f.code == EXIT_UNREACHABLE && f.msg.contains("timed out") && tries < 3 => {}
-            Err(f) => return Err(f),
+            Err(f) => {
+                ctx.set_pending_submit(None);
+                return Err(f);
+            }
         }
     };
     if !(200..300).contains(&resp.status) {
+        ctx.set_pending_submit(None);
         return Err(http_fail(resp.status, &resp.body));
     }
     let job = resp.json()?;
@@ -1894,6 +1928,7 @@ async fn drive_job_to_end(ctx: &Ctx, first: Value, wait: u64, out: Option<&Path>
     };
     eprintln!("job {id}");
     ctx.set_active(Some(id.clone()));
+    ctx.set_pending_submit(None);
     let instance = s(&first, "instance_id").map(str::to_string);
     let started = Instant::now();
     let budget = Duration::from_secs(wait);
@@ -2429,6 +2464,56 @@ mod tests {
             .requests()
             .iter()
             .any(|r| r.method == "DELETE" && r.path == "/blender/v1/jobs/jc"));
+    }
+
+    #[test]
+    fn ctrl_c_during_the_first_long_poll_finds_and_cancels_the_job() {
+        let m = Mock::start();
+        // The first POST hangs (long-poll); the re-sent one answers at once with the same job.
+        m.script(
+            "POST /blender/v1/jobs",
+            vec![
+                Reply::Delay(10_000, Box::new(Reply::Json(202, running_job("jf")))),
+                Reply::Json(202, running_job("jf")),
+            ],
+        );
+        m.script(
+            "DELETE /blender/v1/jobs/jf",
+            vec![Reply::Json(
+                202,
+                json!({"job_id":"jf","status":"cancelling"}),
+            )],
+        );
+        let t = test_env("c130post", &[(KEY_ENV, "k")], false, false);
+        let cancel = t.cancel.clone();
+        let m2 = m.clone();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if m2.requests().iter().any(|r| r.method == "POST") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cancel.notify_one();
+        });
+        let t0 = Instant::now();
+        assert_eq!(run_cli(&t, &m, &["exec", "x"]), EXIT_CANCELLED);
+        assert!(
+            t0.elapsed() < Duration::from_secs(8),
+            "must not wait for the long-poll"
+        );
+        let reqs = m.requests();
+        let posts: Vec<Value> = reqs
+            .iter()
+            .filter(|r| r.method == "POST")
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect();
+        assert_eq!(posts.len(), 2, "{posts:?}");
+        assert_eq!(posts[0]["client_request_id"], posts[1]["client_request_id"]);
+        assert_eq!(posts[1]["wait_secs"], json!(0));
+        assert!(reqs
+            .iter()
+            .any(|r| r.method == "DELETE" && r.path == "/blender/v1/jobs/jf"));
     }
 
     #[test]
