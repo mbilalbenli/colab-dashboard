@@ -924,7 +924,7 @@ fn validate_run(run: &Run) -> Res<()> {
             let remote = push_remote(run)?;
             if run.pos.len() > 1 && remote.starts_with("drive:") {
                 return usage_err(
-                    "push uploads into the VM workspace only, so REMOTE takes no `drive:` prefix. For a .blend: push it, `colab-blender open NAME`, then `colab-blender save drive:REL`. Put other large or lasting files on Google Drive from your own machine",
+                    "push uploads into the VM workspace only, so REMOTE takes no `drive:` prefix. For a .blend: push it, `colab-blender open NAME` (this replaces the current scene), then `colab-blender save drive:REL`. Put other large or lasting files on Google Drive from your own machine",
                 );
             }
             check_remote_path(&remote, true)?;

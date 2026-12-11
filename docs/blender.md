@@ -167,7 +167,8 @@ return exit 7.
   checksums with rclone. When the notebook Drive client is used, sync is reported as
   `unverified` and the scene stays dirty, so `stop` always takes a rescue copy.
 - `push` writes into the VM workspace, which is lost when the VM stops. To put a local `.blend`
-  on Drive: `push scene.blend`, `open scene.blend`, `save drive:<path>.blend`.
+  on Drive: `push scene.blend`, `open scene.blend` (this replaces the current scene), then
+  `save drive:<path>.blend`.
 - Batch renders write `frame_####.png` into the output folder and resume on rerun. Frame lists use the `1-60,70` style (not `1..60`); at most 10000 frames per job, with a warning above 5000.
 - Embedded `.blend` scripts do not run unless `--trust-blend-scripts` is given.
 

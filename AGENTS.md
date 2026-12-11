@@ -79,11 +79,10 @@ When releasing a new version `vX.Y.Z`, update the version string in all of these
 5. `ui/src/api/extras.ts` (mock `current_version`, `latest_version` and `release_name` in `checkForUpdates`)
 6. `ui/src/api/blender.ts` (`MOCK_APP_VERSION`)
 7. `ui/src/components/settings/UpdatesSection.tsx` (fallback version display)
-8. `ui/src/App.test.tsx` (the mocked `current_version` of the update-pill test)
-9. `CHANGELOG.md` (turn the "not yet tagged" heading of the entry into the release date)
+8. `CHANGELOG.md` (turn the "not yet tagged" heading of the entry into the release date)
 
 Then check that nothing was missed. With the old version in the pattern (here `0.2.5`) this must print nothing:
 ```bash
-git grep -n "0\.2\.5" -- ':!src-tauri/src/updater.rs' ':!src-tauri/src/skills.rs' ':!*.lock' ':!CHANGELOG.md' ':!AGENTS.md' ':!ui/src/components/BlenderCard.test.tsx' ':!scripts/tests'
+git grep -n "0\.2\.5" -- ':!src-tauri/src/updater.rs' ':!src-tauri/src/skills.rs' ':!*.lock' ':!CHANGELOG.md' ':!AGENTS.md' ':!ui/src/App.test.tsx' ':!ui/src/components/BlenderCard.test.tsx' ':!scripts/tests'
 ```
-The version numbers in the tests of `src-tauri/src/updater.rs` and `src-tauri/src/skills.rs`, in `ui/src/components/BlenderCard.test.tsx` and in `scripts/tests/` are fixtures and stay as they are. Bump `metadata.version` in `skills/colab-blender/SKILL.md` only when the skill text changes; it is independent of the app version.
+The version numbers in the tests of `src-tauri/src/updater.rs` and `src-tauri/src/skills.rs`, in `ui/src/App.test.tsx`, `ui/src/components/BlenderCard.test.tsx` and in `scripts/tests/` are fixtures and stay as they are. Bump `metadata.version` in `skills/colab-blender/SKILL.md` only when the skill text changes; it is independent of the app version.

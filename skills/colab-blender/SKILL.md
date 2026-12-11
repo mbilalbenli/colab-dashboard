@@ -38,7 +38,7 @@ CLI used below: `{{COLAB_BLENDER_CMD}}`
 Read `status` (`sleeping`, `starting`, `running`, `stopping`, `error`), `gpu`, `blender_meta` (Blender
 version, `cycles_device` OPTIX/CUDA/CPU, `drive_mounted`, `drive_sync_state`, `dirty_scene`)
 and `boot_stage`. Boot stages are free text: print them, never match on a fixed list.
-`blender_meta` can be `null` for a few seconds right after `start` returns; ask again.
+`blender_meta` can be `null` for up to about 15 seconds right after `start` returns; ask again.
 
 ```bash
 {{COLAB_BLENDER_CMD}} start                # default GPU (L4, falls back to T4)
@@ -296,8 +296,8 @@ retrying.
   `--root drive` and a path relative to MyDrive; a `drive:` prefix there exits 2 and prints the
   right form. Other roots: `workspace` (default) and `outputs`.
 - `push LOCAL [REMOTE]` uploads into the VM workspace only (never to Drive) and is limited to
-  64 MiB (larger exits 2). To put a local `.blend` on Drive: `push scene.blend`, `open scene.blend`,
-  then `save drive:projects/car/scene.blend`. Put big or lasting assets on Drive from the
+  64 MiB (larger exits 2). To put a local `.blend` on Drive: `push scene.blend`, `open scene.blend`
+  (this replaces the current scene), then `save drive:projects/car/scene.blend`. Put big or lasting assets on Drive from the
   user's own machine and open them with a `drive:` path.
 - `save drive:` is not durable until the upload is verified. Run `flush` before you rely on
   it or stop the VM. `status --json` shows `drive_sync_state`: `synced`, `pending` or
