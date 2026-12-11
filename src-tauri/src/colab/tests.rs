@@ -2828,4 +2828,768 @@ sys.exit(0)
         assert_eq!(state.blender_worker_token(), Some(token));
         assert_eq!(state.blender_meta_snapshot().unwrap().dirty_scene, Some(true));
     }
+
+    // ---------------------------------------------------------------------------------------
+    // Worker token, launch script, Drive policy, GPU mismatch, reattach (plan §2.2, §2.7a, D1).
+    // ---------------------------------------------------------------------------------------
+
+    use super::super::progress::build_drive_cache_env_and_flag;
+    use super::super::provisioning::*;
+    use super::super::worker::{build_remote_exec_launch_script, build_remote_launch_command};
+    use crate::config::GpuType;
+    use crate::errors::ErrorCode;
+    use std::path::{Path, PathBuf};
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("colab-wpl-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// AppState whose accounts store (and so the rclone config path) lives in `root`, never in
+    /// the user's real config dir.
+    fn blender_state_in(root: &Path, local_port: u16) -> Arc<AppState> {
+        let mut cfg = crate::config::AppConfig {
+            notifications_enabled: false,
+            provision_retry_rounds: 1,
+            ..Default::default()
+        };
+        cfg.services
+            .get_mut(&ServiceId::Blender)
+            .unwrap()
+            .local_port = local_port;
+        AppState::new_with_accounts(
+            cfg,
+            crate::accounts::AccountsStore::load_from_dir(root.to_path_buf()),
+        )
+    }
+
+    fn staged_token_files() -> Vec<PathBuf> {
+        std::fs::read_dir(worker_token_staging_dir())
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn blender_launch_carries_no_secret_and_no_drive_cache_env() {
+        let drive = build_drive_cache_env_and_flag(
+            ServiceId::Blender,
+            true,
+            true,
+            "/content/drive/MyDrive/c",
+        );
+        assert_eq!(
+            drive,
+            (Vec::new(), String::new()),
+            "no Drive cache for Blender (F58)"
+        );
+
+        let leaked_drive_env = vec!["XDG_CACHE_HOME='/content/drive/MyDrive/c/xdg'".to_string()];
+        let env = build_worker_env_parts(
+            ServiceId::Blender,
+            "blender-5.2-lts",
+            "blender/5.2.5",
+            8000,
+            Some("hf_SuperSecretToken123"),
+            None,
+            leaked_drive_env.clone(),
+        );
+        let joined = env.join(" ");
+        assert!(
+            !joined.contains("HF_TOKEN") && !joined.contains("hf_SuperSecret"),
+            "{joined}"
+        );
+        assert!(!joined.contains("HUGGING_FACE_HUB_TOKEN"), "{joined}");
+        assert!(!joined.contains("XDG_CACHE_HOME"), "{joined}");
+        assert!(joined.contains("MODEL_REPO='blender/5.2.5'"), "{joined}");
+
+        // Other services keep their HF token and Drive cache.
+        let flux = build_worker_env_parts(
+            ServiceId::Flux,
+            "flux",
+            "org/flux",
+            8000,
+            Some("hf_SuperSecretToken123"),
+            None,
+            leaked_drive_env,
+        )
+        .join(" ");
+        assert!(flux.contains("HF_TOKEN='hf_SuperSecretToken123'"), "{flux}");
+        assert!(flux.contains("XDG_CACHE_HOME"), "{flux}");
+
+        let flags = blender_worker_flags();
+        assert_eq!(
+            flags,
+            " --token-file /run/colab-blender/token --token-upload /run/colab-blender/token.upload"
+        );
+        let token = crate::state::WorkerToken::generate().unwrap();
+        for script in [
+            build_remote_exec_launch_script(
+                ServiceId::Blender,
+                "/content/blender_server.py",
+                8000,
+                "blender/5.2.5",
+                "fastapi",
+                &env,
+                &flags,
+            ),
+            build_remote_launch_command(
+                ServiceId::Blender,
+                "/content/blender_server.py",
+                8000,
+                "blender/5.2.5",
+                "fastapi",
+                &env,
+                &flags,
+            ),
+        ] {
+            assert!(
+                script.contains("--token-file /run/colab-blender/token"),
+                "{script}"
+            );
+            assert!(!script.contains("bwt-"), "{script}");
+            assert!(!script.contains(token.expose()));
+            assert!(!script.contains("HF_TOKEN"), "{script}");
+        }
+    }
+
+    /// `colab` mock for token delivery: `exec` answers the run-dir prep; `upload` copies the token
+    /// file to `uploaded_token` (or fails when `FAIL_UPLOAD` exists in the mock dir).
+    const TOKEN_MOCK: &str = r#"#!/usr/bin/env python3
+import os, shutil, sys
+base = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+cmd = args[0] if args else ""
+stdin = sys.stdin.read() if cmd == "exec" else ""
+with open(os.path.join(base, "commands.log"), "a") as f:
+    f.write(" ".join(args) + "\n")
+if cmd == "exec":
+    with open(os.path.join(base, "exec_stdin.log"), "a") as f:
+        f.write(stdin + "\n----\n")
+    if "__CBP_RUN_DIR_OK__" in stdin:
+        print("__CBP_RUN_DIR_OK__")
+    sys.exit(0)
+if cmd == "upload":
+    if os.path.exists(os.path.join(base, "FAIL_UPLOAD")):
+        print("[colab] Error: HTTP 500 while uploading", file=sys.stderr)
+        sys.exit(1)
+    if args[4] == "/run/colab-blender/token.upload":
+        shutil.copyfile(args[3], os.path.join(base, "uploaded_token"))
+        st = os.stat(args[3])
+        open(os.path.join(base, "uploaded_mode"), "w").write(oct(st.st_mode & 0o777))
+sys.exit(0)
+"#;
+
+    #[tokio::test]
+    async fn worker_token_goes_only_through_colab_upload_and_the_local_file_is_removed() {
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        let mock = MockColabPathGuard::new(TOKEN_MOCK);
+        let root = temp_root("token");
+        let state = blender_state_in(&root, crate::test_support::unique_free_port());
+        let invoker = super::super::cli::resolve_colab_invoker().expect("mock colab");
+
+        let token = deliver_blender_worker_token(&state, "colabdash-blender", &invoker, None)
+            .await
+            .expect("delivery succeeds");
+        assert!(token.expose().starts_with("bwt-") && token.expose().len() == 68);
+
+        let uploaded = std::fs::read_to_string(mock.dir.join("uploaded_token")).unwrap();
+        assert_eq!(
+            uploaded,
+            token.expose(),
+            "the uploaded file holds exactly the token"
+        );
+        assert_eq!(
+            std::fs::read_to_string(mock.dir.join("uploaded_mode")).unwrap(),
+            "0o600"
+        );
+        let cmds = std::fs::read_to_string(mock.dir.join("commands.log")).unwrap();
+        let upload: Vec<&str> = cmds.lines().filter(|l| l.starts_with("upload ")).collect();
+        assert_eq!(upload.len(), 1, "{cmds}");
+        assert!(
+            upload[0].ends_with(" /run/colab-blender/token.upload"),
+            "{cmds}"
+        );
+        assert!(
+            !cmds.contains("bwt-"),
+            "the token never reaches an argv: {cmds}"
+        );
+        let stdin = std::fs::read_to_string(mock.dir.join("exec_stdin.log")).unwrap();
+        assert!(
+            stdin.contains("/run/colab-blender") && stdin.contains("0o700"),
+            "{stdin}"
+        );
+        assert!(
+            !stdin.contains("bwt-"),
+            "the token never reaches an exec body: {stdin}"
+        );
+        assert!(
+            staged_token_files().is_empty(),
+            "local token file must be gone"
+        );
+
+        // A failed upload is a WORKER_TOKEN_DELIVERY_FAILED and still removes the local file.
+        std::fs::write(mock.dir.join("FAIL_UPLOAD"), "1").unwrap();
+        let err = deliver_blender_worker_token(&state, "colabdash-blender", &invoker, None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            ErrorCode::classify(&err),
+            ErrorCode::WorkerTokenDeliveryFailed,
+            "{err}"
+        );
+        assert!(err.contains("HTTP 500"), "{err}");
+        assert!(!err.contains("bwt-"), "{err}");
+        assert!(
+            staged_token_files().is_empty(),
+            "local token file must be gone"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn staged_token_file_is_private_and_exclusive() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_root("stage");
+        let token = crate::state::WorkerToken::generate().unwrap();
+        let staged = stage_worker_token(&dir, &token).unwrap();
+        let path = staged.path.clone();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), token.expose());
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        drop(staged);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn blender_keeps_a_live_vm_on_its_gpu_or_configured_fallback_only() {
+        let retry = [GpuType::T4];
+        assert!(blender_live_gpu_acceptable(
+            Some("L4"),
+            GpuType::L4,
+            &retry,
+            false
+        ));
+        assert!(
+            blender_live_gpu_acceptable(Some("T4"), GpuType::L4, &retry, false),
+            "D8 fallback VM"
+        );
+        assert!(
+            !blender_live_gpu_acceptable(Some("T4"), GpuType::L4, &retry, true),
+            "explicit --gpu L4"
+        );
+        assert!(!blender_live_gpu_acceptable(
+            Some("A100"),
+            GpuType::L4,
+            &retry,
+            false
+        ));
+        assert!(!blender_live_gpu_acceptable(
+            None,
+            GpuType::L4,
+            &retry,
+            false
+        ));
+
+        let msg = blender_gpu_mismatch_message("colabdash-blender", Some("L4"), "A100");
+        assert_eq!(
+            ErrorCode::classify(&msg),
+            ErrorCode::BlenderGpuMismatch,
+            "{msg}"
+        );
+        assert!(
+            msg.contains("left running") && msg.contains("--gpu A100"),
+            "{msg}"
+        );
+    }
+
+    const MISMATCH_MOCK: &str = r#"#!/usr/bin/env python3
+import os, sys
+base = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+cmd = args[0] if args else ""
+if cmd == "exec":
+    sys.stdin.read()
+with open(os.path.join(base, "commands.log"), "a") as f:
+    f.write(" ".join(args) + "\n")
+if cmd == "sessions":
+    print("[colabdash-blender] gpu-a100-s-abc | Hardware: A100 | Shape: Standard | Variant: GPU")
+sys.exit(0)
+"#;
+
+    #[tokio::test]
+    async fn blender_gpu_mismatch_never_stops_the_live_vm() {
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        let mock = MockColabPathGuard::new(MISMATCH_MOCK);
+        let root = temp_root("mismatch");
+        let state = blender_state_in(&root, crate::test_support::unique_free_port());
+
+        // Configured L4 (fallback T4), live VM on A100: refused, VM left alone.
+        let err = timeout(
+            Duration::from_secs(60),
+            start_service(&state, ServiceId::Blender),
+        )
+        .await
+        .expect("start must not hang")
+        .unwrap_err();
+        assert_eq!(
+            ErrorCode::classify(&err),
+            ErrorCode::BlenderGpuMismatch,
+            "{err}"
+        );
+        let cmds = std::fs::read_to_string(mock.dir.join("commands.log")).unwrap();
+        assert!(!cmds.lines().any(|l| l.starts_with("stop")), "{cmds}");
+        assert!(!cmds.lines().any(|l| l.starts_with("new")), "{cmds}");
+        let rt = state.services.read().await[&ServiceId::Blender].clone();
+        assert_eq!(rt.status, ServiceStatus::Error);
+        let shown = rt.error_message.clone().unwrap_or_default();
+        assert_eq!(
+            ErrorCode::classify(&shown),
+            ErrorCode::BlenderGpuMismatch,
+            "{shown}"
+        );
+
+        // A Running Blender asked for another GPU stays Running (tunnel untouched).
+        std::fs::remove_file(mock.dir.join("commands.log")).unwrap();
+        state
+            .services
+            .write()
+            .await
+            .get_mut(&ServiceId::Blender)
+            .unwrap()
+            .status = ServiceStatus::Running;
+        let err =
+            start_service_with_options(&state, ServiceId::Blender, None, Some(GpuType::H100), None)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            ErrorCode::classify(&err),
+            ErrorCode::BlenderGpuMismatch,
+            "{err}"
+        );
+        assert_eq!(
+            state.services.read().await[&ServiceId::Blender].status,
+            ServiceStatus::Running
+        );
+        let cmds = std::fs::read_to_string(mock.dir.join("commands.log")).unwrap();
+        assert!(!cmds.lines().any(|l| l.starts_with("stop")), "{cmds}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    const DRIVE_MOCK: &str = r#"#!/usr/bin/env python3
+import os, sys
+base = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+cmd = args[0] if args else ""
+stdin = sys.stdin.read() if cmd == "exec" else ""
+with open(os.path.join(base, "commands.log"), "a") as f:
+    f.write(" ".join(args) + "\n")
+if cmd == "exec" and "RCLONE_MOUNTED" in stdin:
+    print("RCLONE_MOUNTED=True")
+sys.exit(0)
+"#;
+
+    #[tokio::test]
+    async fn blender_drive_mount_matrix_follows_d1() {
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        let mock = MockColabPathGuard::new(DRIVE_MOCK);
+        let invoker = super::super::cli::resolve_colab_invoker().expect("mock colab");
+        for has_login in [false, true] {
+            for mount_drive in [None, Some(true), Some(false)] {
+                let root = temp_root("d1");
+                let state = blender_state_in(&root, crate::test_support::unique_free_port());
+                let conf = state.active_rclone_config_path().await;
+                assert!(
+                    conf.starts_with(&root),
+                    "rclone config must resolve inside the test root"
+                );
+                if has_login {
+                    std::fs::write(&conf, "[gdrive]\ntype = drive\n").unwrap();
+                }
+                let _ = std::fs::remove_file(mock.dir.join("commands.log"));
+                let outcome = mount_drive_for_blender(
+                    &state,
+                    "colabdash-blender",
+                    &invoker,
+                    None,
+                    None,
+                    mount_drive,
+                )
+                .await;
+                let expected = match (has_login, mount_drive) {
+                    (_, Some(false)) => BlenderDriveOutcome::Disabled,
+                    (false, md) => BlenderDriveOutcome::NoRcloneLogin {
+                        required: md == Some(true),
+                    },
+                    (true, _) => BlenderDriveOutcome::Mounted,
+                };
+                assert_eq!(
+                    outcome, expected,
+                    "login={has_login} mount_drive={mount_drive:?}"
+                );
+                let cmds =
+                    std::fs::read_to_string(mock.dir.join("commands.log")).unwrap_or_default();
+                let uploaded_conf = cmds.lines().any(|l| {
+                    l.starts_with("upload ") && l.ends_with("/root/.config/rclone/colabdash.conf")
+                });
+                assert_eq!(
+                    uploaded_conf,
+                    expected == BlenderDriveOutcome::Mounted,
+                    "login={has_login} mount_drive={mount_drive:?}: {cmds}"
+                );
+                assert!(
+                    !cmds.contains("drivemount"),
+                    "no browser Drive flow for Blender: {cmds}"
+                );
+                let _ = std::fs::remove_dir_all(root);
+            }
+        }
+    }
+
+    /// Fake Blender worker on the dashboard's local port (the mock `ssh` tunnel forwards nothing):
+    /// healthy `/health`; other routes accept only the token the mock `colab upload` received.
+    async fn spawn_fake_blender_worker(
+        port: u16,
+        token_file: PathBuf,
+        script_sha: String,
+    ) -> tokio::task::JoinHandle<()> {
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::response::IntoResponse;
+        let health = serde_json::json!({
+            "status": "ok", "loaded": true, "stage": "ready", "percent": 100,
+            "model": "blender/5.2.5", "script_sha256": script_sha, "token_loaded": true,
+            "busy": false, "dirty_scene": false, "blender_version": "5.2.5",
+            "instance_id": "inst-1", "daemon_state": "ready"
+        });
+        let app = axum::Router::new()
+            .route(
+                "/health",
+                axum::routing::get(move || {
+                    let h = health.clone();
+                    async move { axum::Json(h) }
+                }),
+            )
+            .fallback(move |headers: HeaderMap| {
+                let token_file = token_file.clone();
+                async move {
+                    let expected = std::fs::read_to_string(&token_file).unwrap_or_default();
+                    let got = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    if !expected.is_empty() && got == format!("Bearer {expected}") {
+                        (
+                            StatusCode::NOT_FOUND,
+                            r#"{"error":{"code":"job_not_found"}}"#,
+                        )
+                            .into_response()
+                    } else {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            r#"{"error":{"code":"unauthorized"}}"#,
+                        )
+                            .into_response()
+                    }
+                }
+            });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        })
+    }
+
+    /// `colab` mock for a live `colabdash-blender` VM on L4. `PROBE` is what the reattach probe
+    /// reports; `exec` calls are logged by kind (`exec probe`, `exec launch`, ...).
+    fn live_vm_mock(probe_json: &str) -> String {
+        let script = r#"#!/usr/bin/env python3
+import hashlib, json, os, shutil, sys
+base = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+cmd = args[0] if args else ""
+stdin = sys.stdin.read() if cmd == "exec" else ""
+PROBE = json.loads(r'''@PROBE@''')
+RESCUE = b"BLENDER-RESCUE-BYTES"
+def log(line):
+    with open(os.path.join(base, "commands.log"), "a") as f:
+        f.write(line + "\n")
+if cmd == "exec":
+    kind = "other"
+    if "__COLAB_BLENDER_REATTACH__" in stdin: kind = "probe"
+    elif "__CBP_RUN_DIR_OK__" in stdin: kind = "token-dir"
+    elif "__COLAB_BLENDER_TOKEN_ROTATED__" in stdin: kind = "token-rotation"
+    elif "CBP_RESCUE" in stdin: kind = "rescue-copy"
+    elif "__COLAB_EXEC_LAUNCH__" in stdin: kind = "launch"
+    log("exec " + kind)
+    with open(os.path.join(base, "exec_stdin.log"), "a") as f:
+        f.write(stdin + "\n----\n")
+    if kind == "probe": print("__COLAB_BLENDER_REATTACH__" + json.dumps(PROBE))
+    elif kind == "token-dir": print("__CBP_RUN_DIR_OK__")
+    elif kind == "token-rotation": print('__COLAB_BLENDER_TOKEN_ROTATED__{"rotated": true, "pending": false}')
+    elif kind == "rescue-copy": print("CBP_RESCUE " + json.dumps({"size": len(RESCUE), "sha256": hashlib.sha256(RESCUE).hexdigest()}))
+    elif kind == "launch": print("__COLAB_EXEC_LAUNCH__4242")
+    sys.exit(0)
+log(" ".join(args))
+if cmd == "sessions":
+    print("[colabdash-blender] gpu-l4-s-abc | Hardware: L4 | Shape: Standard | Variant: GPU")
+elif cmd == "upload" and args[4] == "/run/colab-blender/token.upload":
+    shutil.copyfile(args[3], os.path.join(base, "uploaded_token"))
+elif cmd == "download":
+    open(args[4], "wb").write(RESCUE)
+sys.exit(0)
+"#;
+        script.replace("@PROBE@", probe_json)
+    }
+
+    fn install_sleeping_ssh(mock: &MockColabPathGuard) {
+        use std::os::unix::fs::PermissionsExt;
+        let ssh = mock.dir.join("ssh");
+        std::fs::write(&ssh, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn embedded_worker_sha() -> String {
+        let script = crate::config::locate_workers_dir()
+            .expect("colab-workers dir")
+            .join("blender_server.py");
+        local_script_sha256(&script).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn blender_start_reattaches_a_live_matching_worker_without_relaunch() {
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        let sha = embedded_worker_sha();
+        let probe = serde_json::json!({
+            "alive": true, "file_sha256": sha, "autosave": true,
+            "health": {"script_sha256": sha, "model": "blender/5.2.5", "status": "ok"}
+        });
+        let mock = MockColabPathGuard::new(&live_vm_mock(&probe.to_string()));
+        install_sleeping_ssh(&mock);
+        let root = temp_root("reattach");
+        let port = crate::test_support::unique_free_port();
+        let server = spawn_fake_blender_worker(port, mock.dir.join("uploaded_token"), sha).await;
+        let state = blender_state_in(&root, port);
+
+        timeout(
+            Duration::from_secs(90),
+            start_service(&state, ServiceId::Blender),
+        )
+        .await
+        .expect("start must not hang")
+        .expect("reattach succeeds");
+
+        let cmds = std::fs::read_to_string(mock.dir.join("commands.log")).unwrap();
+        let lines: Vec<&str> = cmds.lines().collect();
+        assert!(lines.contains(&"exec probe"), "{cmds}");
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.starts_with("upload") && l.ends_with("/content/blender_server.py")),
+            "no worker upload on reattach: {cmds}"
+        );
+        assert!(
+            !lines.contains(&"exec launch"),
+            "no launch on reattach: {cmds}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("ssh ")),
+            "no colab ssh launch: {cmds}"
+        );
+        assert!(!lines.iter().any(|l| l.starts_with("new")), "{cmds}");
+        assert!(
+            !lines.contains(&"exec rescue-copy"),
+            "no rescue for a kept worker: {cmds}"
+        );
+        let token_uploads = lines
+            .iter()
+            .filter(|l| l.starts_with("upload") && l.ends_with("/run/colab-blender/token.upload"))
+            .count();
+        assert_eq!(token_uploads, 1, "{cmds}");
+        assert!(lines.contains(&"exec token-rotation"), "{cmds}");
+        let uploaded = std::fs::read_to_string(mock.dir.join("uploaded_token")).unwrap();
+        assert_eq!(state.blender_worker_token().unwrap().expose(), uploaded);
+        assert!(!std::fs::read_to_string(mock.dir.join("exec_stdin.log"))
+            .unwrap()
+            .contains("bwt-"));
+
+        let rt = state.services.read().await[&ServiceId::Blender].clone();
+        assert_eq!(rt.status, ServiceStatus::Running, "{:?}", rt.error_message);
+        assert_eq!(state.pre_stop_calls.load(Ordering::Relaxed), 0);
+        assert!(staged_token_files().is_empty());
+
+        super::super::tunnel::kill_tunnel(&state, ServiceId::Blender).await;
+        server.abort();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn blender_start_rescues_then_relaunches_a_worker_with_another_script() {
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        let sha = embedded_worker_sha();
+        let stale = "0".repeat(64);
+        let probe = serde_json::json!({
+            "alive": true, "file_sha256": stale, "autosave": true,
+            "health": {"script_sha256": stale, "model": "blender/5.2.5", "status": "ok"}
+        });
+        let mock = MockColabPathGuard::new(&live_vm_mock(&probe.to_string()));
+        install_sleeping_ssh(&mock);
+        let root = temp_root("relaunch");
+        let port = crate::test_support::unique_free_port();
+        let server = spawn_fake_blender_worker(port, mock.dir.join("uploaded_token"), sha).await;
+        let state = blender_state_in(&root, port);
+
+        timeout(
+            Duration::from_secs(120),
+            start_service(&state, ServiceId::Blender),
+        )
+        .await
+        .expect("start must not hang")
+        .expect("relaunch succeeds");
+
+        let cmds = std::fs::read_to_string(mock.dir.join("commands.log")).unwrap();
+        let lines: Vec<&str> = cmds.lines().collect();
+        let pos = |pred: &dyn Fn(&str) -> bool| lines.iter().position(|l| pred(l));
+        let download =
+            pos(&|l| l.starts_with("download -s colabdash-blender /content/blender_rescue_"))
+                .unwrap_or_else(|| panic!("rescue download expected: {cmds}"));
+        let worker_upload =
+            pos(&|l| l.starts_with("upload") && l.ends_with("/content/blender_server.py"))
+                .unwrap_or_else(|| panic!("worker upload expected: {cmds}"));
+        let launch =
+            pos(&|l| l == "exec launch").unwrap_or_else(|| panic!("launch expected: {cmds}"));
+        assert!(download < worker_upload && worker_upload < launch, "{cmds}");
+        assert!(!lines.contains(&"exec token-rotation"), "{cmds}");
+
+        let rescue = state
+            .blender_last_rescue()
+            .expect("relaunch rescue recorded");
+        assert_eq!(rescue.reason, "relaunch");
+        let path = rescue.path.clone().expect("rescued file");
+        assert_eq!(std::fs::read(&path).unwrap(), b"BLENDER-RESCUE-BYTES");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(state.pre_stop_calls.load(Ordering::Relaxed), 1);
+
+        let launch_script = std::fs::read_to_string(mock.dir.join("exec_stdin.log")).unwrap();
+        assert!(launch_script.contains("--token-file /run/colab-blender/token"));
+        assert!(!launch_script.contains("bwt-") && !launch_script.contains("HF_TOKEN"));
+        assert_eq!(
+            state.services.read().await[&ServiceId::Blender].status,
+            ServiceStatus::Running
+        );
+
+        super::super::tunnel::kill_tunnel(&state, ServiceId::Blender).await;
+        server.abort();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reattach_verdict_requires_live_worker_same_script_and_build() {
+        use super::super::tunnel::{
+            blender_reattach_verdict, parse_blender_reattach_probe, BlenderProbeHealth,
+            BlenderReattachProbe,
+        };
+        let good = BlenderReattachProbe {
+            alive: true,
+            file_sha256: Some("ab".repeat(32)),
+            health: Some(BlenderProbeHealth {
+                script_sha256: Some("AB".repeat(32)),
+                model: Some("blender/5.2.5".into()),
+                status: Some("loading".into()),
+            }),
+            autosave: false,
+        };
+        let sha = "ab".repeat(32);
+        assert!(blender_reattach_verdict(&good, &sha, "blender/5.2.5").is_ok());
+        let mut p = good.clone();
+        p.alive = false;
+        assert!(blender_reattach_verdict(&p, &sha, "blender/5.2.5").is_err());
+        let mut p = good.clone();
+        p.health = None;
+        assert!(blender_reattach_verdict(&p, &sha, "blender/5.2.5").is_err());
+        let mut p = good.clone();
+        p.health.as_mut().unwrap().script_sha256 = Some("cd".repeat(32));
+        assert!(
+            blender_reattach_verdict(&p, &sha, "blender/5.2.5").is_err(),
+            "running code differs"
+        );
+        let mut p = good.clone();
+        p.file_sha256 = None;
+        assert!(blender_reattach_verdict(&p, &sha, "blender/5.2.5").is_err());
+        assert!(
+            blender_reattach_verdict(&good, &sha, "blender/4.5.17").is_err(),
+            "other build"
+        );
+        let mut p = good.clone();
+        p.health.as_mut().unwrap().status = Some("error".into());
+        assert!(blender_reattach_verdict(&p, &sha, "blender/5.2.5").is_err());
+
+        let out = format!(
+            "noise\n__COLAB_BLENDER_REATTACH__{}\n",
+            serde_json::json!({"alive": true, "file_sha256": sha, "health": null, "autosave": true})
+        );
+        let parsed = parse_blender_reattach_probe(&out).unwrap();
+        assert!(parsed.alive && parsed.autosave && parsed.health.is_none());
+        assert!(parse_blender_reattach_probe("nothing").is_none());
+
+        let script = super::super::tunnel::blender_reattach_probe_script(8000);
+        assert!(script.contains("blender_server.py") && script.contains("127.0.0.1:8000/health"));
+        assert!(!script.contains("bwt-"));
+    }
+
+    #[tokio::test]
+    async fn worker_token_check_fails_closed_on_401_and_token_missing() {
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        let port = crate::test_support::unique_free_port();
+        let app = axum::Router::new().fallback(|headers: axum::http::HeaderMap| async move {
+            match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+                Some("Bearer bwt-good") => StatusCode::NOT_FOUND.into_response(),
+                Some("Bearer bwt-missing") => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    r#"{"error":{"code":"token_missing"}}"#,
+                )
+                    .into_response(),
+                Some("Bearer bwt-busy") => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    r#"{"error":{"code":"daemon_restarting"}}"#,
+                )
+                    .into_response(),
+                _ => StatusCode::UNAUTHORIZED.into_response(),
+            }
+        });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let tok = |s: &str| crate::state::WorkerToken::from_string(s.to_string());
+        verify_blender_worker_token(port, &tok("bwt-good"), 1)
+            .await
+            .unwrap();
+        verify_blender_worker_token(port, &tok("bwt-busy"), 1)
+            .await
+            .unwrap();
+        for bad in ["bwt-wrong", "bwt-missing"] {
+            let err = verify_blender_worker_token(port, &tok(bad), 2)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                ErrorCode::classify(&err),
+                ErrorCode::WorkerTokenDeliveryFailed,
+                "{err}"
+            );
+            assert!(!err.contains(bad), "{err}");
+        }
+        server.abort();
+    }
 }

@@ -801,7 +801,14 @@ pub(crate) fn build_drive_cache_env_and_flag(
     drive_cache_path: &str,
 ) -> (Vec<String>, String) {
     let trimmed = drive_cache_path.trim().trim_end_matches('/');
-    if !use_drive_cache || !drive_verified_mounted || trimmed.is_empty() {
+    // Blender never gets the Drive cache (F58): Cycles reads its kernel cache from
+    // `XDG_CACHE_HOME`, which would then live on the Drive FUSE mount. The worker sets its own
+    // local cache dirs and uses no Hugging Face cache.
+    if service == ServiceId::Blender
+        || !use_drive_cache
+        || !drive_verified_mounted
+        || trimmed.is_empty()
+    {
         return (Vec::new(), String::new());
     }
 

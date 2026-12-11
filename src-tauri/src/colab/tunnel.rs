@@ -95,6 +95,184 @@ print("__COLAB_EXEC_STATUS__" + json.dumps({{"alive": alive, "offset": offset, "
     ))
 }
 
+/// Worker details read from the VM-local `/health` by the reattach probe (no tunnel needed).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub(super) struct BlenderProbeHealth {
+    #[serde(default)]
+    pub(super) script_sha256: Option<String>,
+    #[serde(default)]
+    pub(super) model: Option<String>,
+    #[serde(default)]
+    pub(super) status: Option<String>,
+}
+
+/// What `colab exec` found about a Blender worker on a live session (plan §2.7a).
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub(super) struct BlenderReattachProbe {
+    /// The pidfile's process is alive, not a zombie, and its cmdline runs `blender_server.py`.
+    #[serde(default)]
+    pub(super) alive: bool,
+    /// SHA-256 of `/content/blender_server.py` on the VM.
+    #[serde(default)]
+    pub(super) file_sha256: Option<String>,
+    /// `None` when the worker did not answer on the VM.
+    #[serde(default)]
+    pub(super) health: Option<BlenderProbeHealth>,
+    /// `.autosave.blend` (or the previous one) exists in the workspace.
+    #[serde(default)]
+    pub(super) autosave: bool,
+}
+
+const BLENDER_REATTACH_MARKER: &str = "__COLAB_BLENDER_REATTACH__";
+const BLENDER_TOKEN_ROTATED_MARKER: &str = "__COLAB_BLENDER_TOKEN_ROTATED__";
+
+/// Python for the reattach probe. Contains no secret: it only reads the pidfile, `/proc`, the
+/// script's hash, the worker's own `/health` on the VM and whether an autosave exists.
+pub(super) fn blender_reattach_probe_script(remote_port: u16) -> String {
+    format!(
+        r#"import hashlib, json, os, urllib.request
+out = {{"alive": False, "file_sha256": None, "health": None, "autosave": False}}
+try:
+    pid = int(open("/content/logs/blender.pid").read().strip())
+    os.kill(pid, 0)
+    st = open(f"/proc/{{pid}}/stat").read().rsplit(")", 1)[-1].split()
+    cmdline = open(f"/proc/{{pid}}/cmdline", "rb").read()
+    out["alive"] = bool(st) and st[0] != "Z" and b"blender_server.py" in cmdline
+except Exception:
+    pass
+try:
+    h = hashlib.sha256()
+    with open("/content/blender_server.py", "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    out["file_sha256"] = h.hexdigest()
+except Exception:
+    pass
+try:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+    with opener.open("http://127.0.0.1:{remote_port}/health", timeout=3) as r:
+        body = json.loads(r.read().decode("utf-8", "replace"))
+    out["health"] = {{k: body.get(k) for k in ("script_sha256", "model", "status")}}
+except Exception:
+    pass
+ws = "/content/blender_workspace"
+out["autosave"] = any(os.path.isfile(os.path.join(ws, n)) for n in (".autosave.blend", ".autosave.prev.blend"))
+print("{BLENDER_REATTACH_MARKER}" + json.dumps(out), flush=True)
+"#
+    )
+}
+
+pub(super) fn parse_blender_reattach_probe(stdout: &str) -> Option<BlenderReattachProbe> {
+    stdout.lines().rev().find_map(|l| {
+        l.trim()
+            .strip_prefix(BLENDER_REATTACH_MARKER)
+            .and_then(|j| serde_json::from_str(j).ok())
+    })
+}
+
+/// Why a live Blender worker cannot be reattached; `Ok` means it runs the same script and model
+/// and is healthy enough to keep (it may still be booting).
+pub(super) fn blender_reattach_verdict(
+    probe: &BlenderReattachProbe,
+    expected_sha256: &str,
+    hf_repo: &str,
+) -> Result<(), String> {
+    if !probe.alive {
+        return Err("the worker process is not running".to_string());
+    }
+    let Some(health) = probe.health.as_ref() else {
+        return Err("the worker does not answer /health on the VM".to_string());
+    };
+    let same = |v: Option<&str>| v.is_some_and(|s| s.eq_ignore_ascii_case(expected_sha256));
+    if !same(probe.file_sha256.as_deref()) || !same(health.script_sha256.as_deref()) {
+        return Err("the worker script differs from this app's copy".to_string());
+    }
+    if health.model.as_deref().map(str::trim) != Some(hf_repo.trim()) {
+        return Err(format!(
+            "the worker runs {} instead of {hf_repo}",
+            health.model.as_deref().unwrap_or("an unknown build")
+        ));
+    }
+    if health.status.as_deref() == Some("error") {
+        return Err("the worker reports a boot error".to_string());
+    }
+    Ok(())
+}
+
+pub(super) async fn probe_blender_worker_via_exec(
+    session_name: &str,
+    remote_port: u16,
+    auth: Option<&ColabAccountContext>,
+    pgids: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+) -> Result<BlenderReattachProbe, String> {
+    let script = blender_reattach_probe_script(remote_port);
+    let (ok, stdout, stderr) = run_colab_capture_with_stdin_auth_and_pgids(
+        &["exec", "-s", session_name, "--timeout", "20"],
+        script.as_bytes(),
+        30,
+        auth,
+        pgids,
+    )
+    .await?;
+    parse_blender_reattach_probe(&stdout).ok_or_else(|| {
+        format!(
+            "Blender reattach probe produced no status (ok={ok}): {}",
+            stderr.trim()
+        )
+    })
+}
+
+/// Python that waits (on the VM) until the worker consumed a freshly uploaded token: the upload
+/// file is gone and the worker's `/health` reports a loaded token. No secret inside.
+pub(super) fn blender_token_rotation_script(remote_port: u16, upload_path: &str) -> String {
+    format!(
+        r#"import json, os, time, urllib.request
+up = {upload}
+ok = False
+deadline = time.time() + 8
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+while time.time() < deadline:
+    if not os.path.exists(up):
+        try:
+            with opener.open("http://127.0.0.1:{remote_port}/health", timeout=2) as r:
+                ok = bool(json.loads(r.read().decode("utf-8", "replace")).get("token_loaded"))
+        except Exception:
+            ok = False
+        if ok:
+            break
+    time.sleep(0.5)
+print("{BLENDER_TOKEN_ROTATED_MARKER}" + json.dumps({{"rotated": ok, "pending": os.path.exists(up)}}), flush=True)
+"#,
+        upload = serde_json::to_string(upload_path).unwrap_or_else(|_| "''".to_string()),
+    )
+}
+
+/// Whether the reattached worker picked up the new token (plan §2.2 rotation).
+pub(super) async fn confirm_blender_token_rotation_via_exec(
+    session_name: &str,
+    remote_port: u16,
+    upload_path: &str,
+    auth: Option<&ColabAccountContext>,
+    pgids: Option<Arc<std::sync::Mutex<HashSet<u32>>>>,
+) -> Result<bool, String> {
+    let script = blender_token_rotation_script(remote_port, upload_path);
+    let (_ok, stdout, stderr) = run_colab_capture_with_stdin_auth_and_pgids(
+        &["exec", "-s", session_name, "--timeout", "20"],
+        script.as_bytes(),
+        30,
+        auth,
+        pgids,
+    )
+    .await?;
+    stdout
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix(BLENDER_TOKEN_ROTATED_MARKER))
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+        .map(|v| v.get("rotated").and_then(serde_json::Value::as_bool) == Some(true))
+        .ok_or_else(|| format!("token rotation check produced no status: {}", stderr.trim()))
+}
+
 pub(super) async fn spawn_tunnel(
     state: &Arc<AppState>,
     service: ServiceId,

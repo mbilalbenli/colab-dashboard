@@ -1,7 +1,7 @@
 use super::cli::{
     is_service_cancelled, list_sessions_for_state, list_sessions_with_auth_and_pgids,
     refresh_usage_best_effort, resolve_colab_invoker, run_colab_capture_with_auth_and_pgids,
-    run_colab_streaming, wait_for_service_cancel,
+    run_colab_capture_with_stdin_auth_and_pgids, run_colab_streaming, wait_for_service_cancel,
 };
 use super::drive::mount_and_verify_drive_with_cancel;
 use super::progress::{
@@ -9,16 +9,22 @@ use super::progress::{
     parse_progress_line, WorkerHealthEval, WorkerHealthResponse,
 };
 use super::tunnel::{
-    check_remote_worker_via_exec, kill_tunnel, spawn_http_proxy_tunnel_fallback, spawn_tunnel,
+    blender_reattach_verdict, check_remote_worker_via_exec,
+    confirm_blender_token_rotation_via_exec, kill_tunnel, probe_blender_worker_via_exec,
+    spawn_http_proxy_tunnel_fallback, spawn_tunnel,
 };
 use super::worker::{
     append_default_lora_env, launch_remote_worker, pip_packages_for_service, shell_escape_single,
     RemoteWorkerLaunchParams,
 };
 use super::MAX_TUNNEL_SPAWN_ATTEMPTS;
+use crate::blender_gateway::PreStopReason;
 use crate::config::{locate_workers_dir, GpuType, ServiceId};
-use crate::state::{AppState, BootStage, DriveStatus, LogLevel, ServiceStatus, VmResources};
+use crate::state::{
+    AppState, BootStage, DriveStatus, LogLevel, ServiceStatus, VmResources, WorkerToken,
+};
 use chrono::Utc;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -275,6 +281,518 @@ pub(super) fn check_blender_model_allowed(
     ))
 }
 
+/// Directory on the VM that holds the Blender worker token (plan §2.2).
+pub(super) const BLENDER_RUN_DIR: &str = "/run/colab-blender";
+/// Where the worker keeps the active token.
+pub(super) const BLENDER_TOKEN_FILE: &str = "/run/colab-blender/token";
+/// Where `colab upload` drops a new token; the worker moves it into place within ~1 s.
+pub(super) const BLENDER_TOKEN_UPLOAD: &str = "/run/colab-blender/token.upload";
+
+/// Extra worker arguments for Blender. They name files only; the token itself never appears in
+/// the launch script or the ssh argv (the colab CLI logs every `exec` body, F53).
+pub(super) fn blender_worker_flags() -> String {
+    format!(" --token-file {BLENDER_TOKEN_FILE} --token-upload {BLENDER_TOKEN_UPLOAD}")
+}
+
+/// Environment for the remote worker launch. Blender gets no `HF_TOKEN` (S22: it uses no Hugging
+/// Face download, and the launch script is stored in plain text by the colab CLI) and no Drive
+/// cache variables (see [`build_drive_cache_env_and_flag`]).
+pub(super) fn build_worker_env_parts(
+    service: ServiceId,
+    model_id: &str,
+    hf_repo: &str,
+    remote_port: u16,
+    hf_token: Option<&str>,
+    default_lora: Option<&str>,
+    drive_envs: Vec<String>,
+) -> Vec<String> {
+    let mut env_parts = vec![
+        format!("MODEL_ID={}", shell_escape_single(model_id)),
+        format!("MODEL_REPO={}", shell_escape_single(hf_repo)),
+        format!("HF_REPO={}", shell_escape_single(hf_repo)),
+        format!("PORT={remote_port}"),
+        "HOST='127.0.0.1'".to_string(),
+    ];
+    if service != ServiceId::Blender {
+        if let Some(tok) = hf_token.map(str::trim).filter(|t| !t.is_empty()) {
+            env_parts.push(format!("HF_TOKEN={}", shell_escape_single(tok)));
+            env_parts.push(format!(
+                "HUGGING_FACE_HUB_TOKEN={}",
+                shell_escape_single(tok)
+            ));
+        }
+        append_default_lora_env(&mut env_parts, default_lora);
+        env_parts.extend(drive_envs);
+    }
+    env_parts
+}
+
+/// Local staging directory for the token file handed to `colab upload`:
+/// `<cache>/colab-dashboard/blender-token` (0700). Unit tests use a per-process temp dir.
+pub(super) fn worker_token_staging_dir() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!(
+            "colab-dashboard-test-blender-token-{}",
+            std::process::id()
+        ));
+    }
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("colab-dashboard")
+        .join("blender-token")
+}
+
+/// A token written to a private local file; the file is removed when this is dropped, whatever
+/// the upload's outcome.
+pub(super) struct StagedTokenFile {
+    pub(super) path: PathBuf,
+}
+
+impl Drop for StagedTokenFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Writes `token` to `<dir>/token-<uuid>` (dir 0700, file created exclusively with mode 0600).
+pub(super) fn stage_worker_token(
+    dir: &Path,
+    token: &WorkerToken,
+) -> Result<StagedTokenFile, String> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create token dir: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("cannot restrict token dir: {e}"))?;
+    }
+    let path = dir.join(format!("token-{}", uuid::Uuid::new_v4().simple()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&path)
+        .map_err(|e| format!("cannot create token file: {e}"))?;
+    let staged = StagedTokenFile { path };
+    file.write_all(token.expose().as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("cannot write token file: {e}"))?;
+    Ok(staged)
+}
+
+fn token_delivery_error(detail: impl std::fmt::Display) -> String {
+    format!(
+        "{}: {detail}",
+        crate::errors::WORKER_TOKEN_DELIVERY_FAILED_PREFIX
+    )
+}
+
+/// Generates a fresh worker token and delivers it with `colab upload` only (plan §2.2): a
+/// secret-free `exec` prepares `/run/colab-blender` (0700), then the staged 0600 file is uploaded
+/// to `token.upload` and deleted locally. Returns the token once the upload succeeded.
+pub(super) async fn deliver_blender_worker_token(
+    state: &Arc<AppState>,
+    session_name: &str,
+    invoker: &super::cli::ColabInvoker,
+    auth: Option<&crate::accounts::ColabAccountContext>,
+) -> Result<WorkerToken, String> {
+    let token = WorkerToken::generate().map_err(token_delivery_error)?;
+    let prep = format!(
+        "import os\nos.makedirs('{BLENDER_RUN_DIR}', mode=0o700, exist_ok=True)\nos.chmod('{BLENDER_RUN_DIR}', 0o700)\nprint('__CBP_RUN_DIR_OK__')\n"
+    );
+    let (ok, stdout, stderr) = run_colab_capture_with_stdin_auth_and_pgids(
+        &["exec", "-s", session_name, "--timeout", "15"],
+        prep.as_bytes(),
+        25,
+        auth,
+        Some(Arc::clone(&state.child_pgids)),
+    )
+    .await
+    .map_err(token_delivery_error)?;
+    if !ok || !stdout.contains("__CBP_RUN_DIR_OK__") {
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim()
+        } else {
+            stderr.trim()
+        };
+        return Err(token_delivery_error(format!(
+            "could not prepare {BLENDER_RUN_DIR} on the VM: {detail}"
+        )));
+    }
+
+    let staged =
+        stage_worker_token(&worker_token_staging_dir(), &token).map_err(token_delivery_error)?;
+    let local = invoker.format_local_path(&staged.path);
+    let upload = run_colab_capture_with_auth_and_pgids(
+        &["upload", "-s", session_name, &local, BLENDER_TOKEN_UPLOAD],
+        30,
+        auth,
+        Some(Arc::clone(&state.child_pgids)),
+    )
+    .await;
+    drop(staged);
+    match upload {
+        Ok((true, _, _)) => Ok(token),
+        Ok((false, stdout, stderr)) => {
+            let detail = if stderr.trim().is_empty() {
+                stdout.trim().to_string()
+            } else {
+                stderr.trim().to_string()
+            };
+            Err(token_delivery_error(format!(
+                "`colab upload` failed: {detail}"
+            )))
+        }
+        Err(e) => Err(token_delivery_error(format!("`colab upload` failed: {e}"))),
+    }
+}
+
+/// Loopback client for the worker auth check: never uses a system proxy or follows redirects.
+fn loopback_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .build()
+            .unwrap_or_default()
+    })
+}
+
+/// Confirms through the tunnel that the worker accepts `token`: an authenticated lookup of a job
+/// id that cannot exist must get past the worker's auth (any answer but 401/403/503). Retries for
+/// about `attempts` seconds, since the worker loads a new token within ~1 s.
+pub(super) async fn verify_blender_worker_token(
+    local_port: u16,
+    token: &WorkerToken,
+    attempts: u32,
+) -> Result<(), String> {
+    let url = format!("http://127.0.0.1:{local_port}/v1/blender/jobs/cbp-token-check");
+    let mut last = String::from("no answer");
+    for attempt in 0..attempts.max(1) {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        match loopback_client()
+            .get(&url)
+            .bearer_auth(token.expose())
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                if !matches!(status, 401 | 403 | 503) {
+                    return Ok(());
+                }
+                let body = resp.text().await.unwrap_or_default();
+                let code = serde_json::from_str::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| {
+                        v.pointer("/error/code")
+                            .and_then(|c| c.as_str())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default();
+                last = format!("worker answered HTTP {status} {code}")
+                    .trim()
+                    .to_string();
+                // 503 for another reason than a missing token is not an auth failure.
+                if status == 503 && code != "token_missing" {
+                    return Ok(());
+                }
+            }
+            Err(e) => last = format!("worker unreachable: {}", e.without_url()),
+        }
+    }
+    Err(token_delivery_error(format!(
+        "the Blender worker does not accept the new token ({last}); the HTTPS proxy fallback may \
+         strip the Authorization header"
+    )))
+}
+
+/// How the Blender Drive mount policy (D1) turned out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum BlenderDriveOutcome {
+    /// `mount_drive: false`.
+    Disabled,
+    /// No saved permanent rclone login; nothing was attempted (no browser flow for Blender).
+    NoRcloneLogin {
+        required: bool,
+    },
+    Mounted,
+    Failed(String),
+}
+
+/// D1: with `use_drive_cache` off, Blender still mounts Drive silently when a permanent rclone
+/// login is saved, unless `mount_drive` is `Some(false)`. Never opens the browser flow and never
+/// fails the boot.
+pub(super) async fn mount_drive_for_blender(
+    state: &Arc<AppState>,
+    session_name: &str,
+    invoker: &super::cli::ColabInvoker,
+    auth: Option<&crate::accounts::ColabAccountContext>,
+    cancel_rx: Option<tokio::sync::watch::Receiver<u64>>,
+    mount_drive: Option<bool>,
+) -> BlenderDriveOutcome {
+    if mount_drive == Some(false) {
+        return BlenderDriveOutcome::Disabled;
+    }
+    match super::drive::try_mount_drive_via_rclone(
+        state,
+        Some(ServiceId::Blender),
+        session_name,
+        invoker,
+        auth,
+        cancel_rx,
+        true,
+    )
+    .await
+    {
+        Ok(true) => BlenderDriveOutcome::Mounted,
+        Ok(false) => BlenderDriveOutcome::NoRcloneLogin {
+            required: mount_drive == Some(true),
+        },
+        Err(e) => BlenderDriveOutcome::Failed(e),
+    }
+}
+
+/// Whether a live Blender VM on `live_hw` may be kept for a start that asked for `desired`.
+/// Without an explicit GPU request, a VM on `desired` or on one of its configured fallbacks
+/// (`retry_gpus`, D8) is the VM the user meant; an explicit `--gpu` must match exactly.
+pub(super) fn blender_live_gpu_acceptable(
+    live_hw: Option<&str>,
+    desired: GpuType,
+    retry_gpus: &[GpuType],
+    explicit_gpu: bool,
+) -> bool {
+    let Some(live) = live_hw.and_then(GpuType::from_str_loose) else {
+        return false;
+    };
+    live == desired || (!explicit_gpu && retry_gpus.contains(&live))
+}
+
+/// Error for a start whose GPU differs from the live Blender VM's. The VM is deliberately left
+/// running (its scene is not saved anywhere else), so no `colab stop` happens (F51).
+pub(super) fn blender_gpu_mismatch_message(
+    session_name: &str,
+    live_hw: Option<&str>,
+    requested: &str,
+) -> String {
+    format!(
+        "{}: the live session `{session_name}` runs on {} but {requested} was requested. The \
+         session was left running so its scene is kept; stop Blender first, then start it with \
+         --gpu {requested}.",
+        crate::errors::BLENDER_GPU_MISMATCH_PREFIX,
+        live_hw.unwrap_or("an unknown GPU")
+    )
+}
+
+/// A start that asks a Running Blender for another GPU is refused without touching the running
+/// service (the error path of a start would otherwise drop its tunnel and mark it Error).
+async fn refuse_gpu_change_of_running_blender(
+    state: &Arc<AppState>,
+    service: ServiceId,
+    gpu_override: Option<GpuType>,
+) -> Result<(), String> {
+    let Some(requested) = gpu_override.filter(|_| service == ServiceId::Blender) else {
+        return Ok(());
+    };
+    let running = state
+        .services
+        .read()
+        .await
+        .get(&service)
+        .is_some_and(|r| r.status == ServiceStatus::Running);
+    if !running {
+        return Ok(());
+    }
+    let session_name = service.session_name();
+    let Ok(live) = list_sessions_for_state(state).await else {
+        return Ok(());
+    };
+    match live.iter().find(|s| s.name == session_name) {
+        Some(s) if !blender_live_gpu_acceptable(s.hardware.as_deref(), requested, &[], true) => {
+            Err(blender_gpu_mismatch_message(
+                &session_name,
+                s.hardware.as_deref(),
+                requested.as_cli_arg(),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn log_blender_drive_outcome(state: &Arc<AppState>, outcome: &BlenderDriveOutcome) {
+    let svc = Some(ServiceId::Blender);
+    match outcome {
+        BlenderDriveOutcome::Disabled => {
+            state
+                .push_log(svc, LogLevel::Info, "Google Drive mount disabled for Blender (mount_drive = false).")
+                .await
+        }
+        BlenderDriveOutcome::NoRcloneLogin { required: false } => {
+            state
+                .push_log(
+                    svc,
+                    LogLevel::Info,
+                    "Google Drive not mounted for Blender: no permanent Drive login is saved. `drive:` paths will answer 412.",
+                )
+                .await
+        }
+        BlenderDriveOutcome::NoRcloneLogin { required: true } => {
+            state
+                .push_log(
+                    svc,
+                    LogLevel::Warn,
+                    "Blender asks for Google Drive (mount_drive = true), but no permanent Drive login is saved. Set up permanent Drive access in Settings; until then `drive:` paths answer 412.",
+                )
+                .await
+        }
+        BlenderDriveOutcome::Mounted => {
+            state
+                .push_log(svc, LogLevel::Info, "Google Drive mounted for Blender at /content/drive/MyDrive.")
+                .await
+        }
+        BlenderDriveOutcome::Failed(e) => {
+            state
+                .push_log(
+                    svc,
+                    LogLevel::Warn,
+                    format!("Google Drive mount for Blender failed (continuing; `drive:` paths will answer 412): {e}"),
+                )
+                .await
+        }
+    }
+}
+
+/// Plan §2.7a on a reused Blender session. Returns `true` when the running worker is kept: it
+/// runs this app's script and the requested build, and it loaded a freshly uploaded token (the
+/// scene and running jobs survive). Returns `false` when the worker must be (re)launched; the
+/// autosave is rescued first (reason `Relaunch`) unless the probe showed there is none.
+async fn blender_reattach_or_rescue(
+    state: &Arc<AppState>,
+    session_name: &str,
+    remote_port: u16,
+    hf_repo: &str,
+    expected_sha256: &str,
+    invoker: &super::cli::ColabInvoker,
+    auth: Option<&crate::accounts::ColabAccountContext>,
+) -> Result<bool, String> {
+    let service = ServiceId::Blender;
+    state
+        .set_boot_stage(
+            service,
+            BootStage::UploadingWorker,
+            None,
+            Some("Checking the live Blender worker".to_string()),
+            None,
+        )
+        .await;
+    let probe = probe_blender_worker_via_exec(
+        session_name,
+        remote_port,
+        auth,
+        Some(Arc::clone(&state.child_pgids)),
+    )
+    .await;
+    let verdict = match &probe {
+        Ok(p) => blender_reattach_verdict(p, expected_sha256, hf_repo),
+        Err(e) => Err(format!("the probe failed: {e}")),
+    };
+    match verdict {
+        Ok(()) => {
+            let token = deliver_blender_worker_token(state, session_name, invoker, auth).await?;
+            state.set_blender_worker_token(Some(token));
+            match confirm_blender_token_rotation_via_exec(
+                session_name,
+                remote_port,
+                BLENDER_TOKEN_UPLOAD,
+                auth,
+                Some(Arc::clone(&state.child_pgids)),
+            )
+            .await
+            {
+                Ok(true) => {
+                    state
+                        .push_log(
+                            Some(service),
+                            LogLevel::Info,
+                            format!(
+                                "Reattached to the running Blender worker on `{session_name}`; its scene and jobs are kept."
+                            ),
+                        )
+                        .await;
+                    return Ok(true);
+                }
+                Ok(false) => {
+                    state
+                        .push_log(
+                            Some(service),
+                            LogLevel::Warn,
+                            "The running Blender worker did not load the new token; relaunching it.",
+                        )
+                        .await
+                }
+                Err(e) => {
+                    state
+                        .push_log(
+                            Some(service),
+                            LogLevel::Warn,
+                            format!("Could not confirm the Blender token rotation ({e}); relaunching the worker."),
+                        )
+                        .await
+                }
+            }
+        }
+        Err(reason) => {
+            state
+                .push_log(
+                    Some(service),
+                    LogLevel::Info,
+                    format!(
+                        "The Blender worker on `{session_name}` cannot be reattached ({reason}); relaunching it."
+                    ),
+                )
+                .await
+        }
+    }
+
+    let has_autosave = probe.as_ref().map(|p| p.autosave).unwrap_or(true);
+    if has_autosave {
+        state
+            .set_boot_stage(
+                service,
+                BootStage::UploadingWorker,
+                None,
+                Some("Rescuing the Blender autosave before the relaunch".to_string()),
+                None,
+            )
+            .await;
+        // `Error` stands for "a live VM that may hold a scene": the real status is `Starting`,
+        // for which the hook would do nothing.
+        crate::blender_gateway::pre_stop(state, PreStopReason::Relaunch, ServiceStatus::Error)
+            .await;
+    }
+    Ok(false)
+}
+
+/// SHA-256 (hex) of the worker script that a launch would upload.
+pub(super) fn local_script_sha256(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
 pub async fn start_service(state: &Arc<AppState>, service: ServiceId) -> Result<(), String> {
     start_service_with_options(state, service, None, None, None).await
 }
@@ -360,6 +878,7 @@ pub async fn start_service_with_options(
         .cloned()
         .ok_or_else(|| format!("No model found in catalog for service {service}"))?;
     check_blender_model_allowed(service, &model)?;
+    refuse_gpu_change_of_running_blender(state, service, gpu_override).await?;
 
     let session_name = service.session_name();
     let local_port = svc_cfg.local_port;
@@ -423,6 +942,8 @@ pub async fn start_service_with_options(
             drive_cache_path: &cfg.drive_cache_path,
             allow_model_fallback,
             catalog: &catalog,
+            explicit_gpu: gpu_override.is_some(),
+            mount_drive: svc_cfg.mount_drive,
         },
         &mut vm_allocated,
     )
@@ -605,6 +1126,10 @@ struct ServiceStartParams<'a> {
     drive_cache_path: &'a str,
     allow_model_fallback: bool,
     catalog: &'a [crate::config::ModelEntry],
+    /// The caller asked for this GPU explicitly (`--gpu`), not just the configured one.
+    explicit_gpu: bool,
+    /// Blender's Drive mount policy (D1); ignored by the other services.
+    mount_drive: Option<bool>,
 }
 
 async fn start_service_inner(
@@ -629,6 +1154,8 @@ async fn start_service_inner(
         drive_cache_path,
         allow_model_fallback,
         catalog,
+        explicit_gpu,
+        mount_drive,
     } = params;
     let mut active_desired_gpu = desired_gpu;
     let mut active_high_mem = high_mem;
@@ -663,11 +1190,20 @@ async fn start_service_inner(
             }
         }
         if let Some(existing) = live.into_iter().find(|s| s.name == session_name) {
-            let hw_matches = existing
-                .hardware
-                .as_deref()
-                .map(|h| h.eq_ignore_ascii_case(gpu))
-                .unwrap_or(false);
+            let hw_matches = if service == ServiceId::Blender {
+                blender_live_gpu_acceptable(
+                    existing.hardware.as_deref(),
+                    active_desired_gpu,
+                    retry_gpus,
+                    explicit_gpu,
+                )
+            } else {
+                existing
+                    .hardware
+                    .as_deref()
+                    .map(|h| h.eq_ignore_ascii_case(gpu))
+                    .unwrap_or(false)
+            };
             if hw_matches {
                 reuse_existing = true;
                 *vm_allocated = true;
@@ -676,10 +1212,19 @@ async fn start_service_inner(
                         Some(service),
                         LogLevel::Info,
                         format!(
-                            "Reusing active Colab session `{session_name}` (GPU: {gpu}) instead of provisioning a duplicate VM."
+                            "Reusing active Colab session `{session_name}` (GPU: {}) instead of provisioning a duplicate VM.",
+                            existing.hardware.as_deref().unwrap_or(gpu)
                         ),
                     )
                     .await;
+            } else if service == ServiceId::Blender {
+                // Stopping here would bypass the pre-stop rescue and lose the live scene (F51).
+                let msg =
+                    blender_gpu_mismatch_message(session_name, existing.hardware.as_deref(), gpu);
+                state
+                    .push_log(Some(service), LogLevel::Warn, msg.clone())
+                    .await;
+                return Err(msg);
             } else {
                 state
                     .push_log(
@@ -1160,9 +1705,41 @@ async fn start_service_inner(
 
     crate::machines::heal_session_kernel(state, Some(service), session_name).await;
 
+    let workers_dir = locate_workers_dir()
+        .ok_or_else(|| "Could not locate `colab-workers/` directory".to_string())?;
+    let local_script = workers_dir.join(service.worker_script());
+    if !local_script.is_file() {
+        return Err(format!(
+            "Worker script not found: {}",
+            local_script.display()
+        ));
+    }
+
+    // 1b. Blender on a live VM: keep a worker that runs this exact script and build (plan §2.7a),
+    // otherwise rescue its autosave before the relaunch replaces it.
+    let mut reattached = false;
+    if service == ServiceId::Blender && reuse_existing {
+        let expected_sha = local_script_sha256(&local_script)?;
+        reattached = blender_reattach_or_rescue(
+            state,
+            session_name,
+            remote_port,
+            &active_hf_repo,
+            &expected_sha,
+            &invoker,
+            auth.as_ref(),
+        )
+        .await?;
+        if is_service_cancelled(state, service).await {
+            return Err("Startup cancelled by user".to_string());
+        }
+    }
+
     // 2. Optionally mount & verify Google Drive for Hugging Face / TTS cache persistence
     let mut drive_verified_mounted = false;
-    if use_drive_cache {
+    if reattached {
+        // The kept worker already has whatever Drive mount it booted with.
+    } else if use_drive_cache {
         state
             .set_boot_stage(
                 service,
@@ -1213,111 +1790,145 @@ async fn start_service_inner(
         if is_service_cancelled(state, service).await {
             return Err("Startup cancelled by user".to_string());
         }
+        if service == ServiceId::Blender {
+            if mount_drive != Some(false) {
+                state
+                    .set_boot_stage(
+                        service,
+                        BootStage::MountingDrive,
+                        None,
+                        Some("/content/drive/MyDrive".to_string()),
+                        None,
+                    )
+                    .await;
+            }
+            let outcome = mount_drive_for_blender(
+                state,
+                session_name,
+                &invoker,
+                auth.as_ref(),
+                Some(cancel_rx.clone()),
+                mount_drive,
+            )
+            .await;
+            if is_service_cancelled(state, service).await {
+                return Err("Startup cancelled by user".to_string());
+            }
+            log_blender_drive_outcome(state, &outcome).await;
+        }
     }
 
     // 3. Upload worker script from colab-workers/
-    state
-        .set_boot_stage(
-            service,
-            BootStage::UploadingWorker,
-            None,
-            Some(service.worker_script().to_string()),
-            None,
-        )
-        .await;
-    let workers_dir = locate_workers_dir()
-        .ok_or_else(|| "Could not locate `colab-workers/` directory".to_string())?;
-    let local_script = workers_dir.join(service.worker_script());
-    if !local_script.is_file() {
-        return Err(format!(
-            "Worker script not found: {}",
-            local_script.display()
-        ));
-    }
     let remote_script = format!("/content/{}", service.worker_script());
-    let upload_args = vec![
-        "upload".to_string(),
-        "-s".to_string(),
-        session_name.to_string(),
-        invoker.format_local_path(&local_script),
-        remote_script.clone(),
-    ];
-    run_colab_streaming(state, service, &upload_args, 60).await?;
-
-    let local_staging = workers_dir.join("cache_staging.py");
-    if local_staging.is_file() {
-        let staging_args = vec![
+    if !reattached {
+        state
+            .set_boot_stage(
+                service,
+                BootStage::UploadingWorker,
+                None,
+                Some(service.worker_script().to_string()),
+                None,
+            )
+            .await;
+        let upload_args = vec![
             "upload".to_string(),
             "-s".to_string(),
             session_name.to_string(),
-            invoker.format_local_path(&local_staging),
-            "/content/cache_staging.py".to_string(),
+            invoker.format_local_path(&local_script),
+            remote_script.clone(),
         ];
-        if let Err(e) = run_colab_streaming(state, service, &staging_args, 45).await {
+        run_colab_streaming(state, service, &upload_args, 60).await?;
+
+        let local_staging = workers_dir.join("cache_staging.py");
+        if local_staging.is_file() {
+            let staging_args = vec![
+                "upload".to_string(),
+                "-s".to_string(),
+                session_name.to_string(),
+                invoker.format_local_path(&local_staging),
+                "/content/cache_staging.py".to_string(),
+            ];
+            if let Err(e) = run_colab_streaming(state, service, &staging_args, 45).await {
+                state
+                    .push_log(
+                        Some(service),
+                        LogLevel::Warn,
+                        format!("Optional cache_staging.py upload skipped: {e}"),
+                    )
+                    .await;
+            }
+        }
+
+        if is_service_cancelled(state, service).await {
+            return Err("Startup cancelled by user".to_string());
+        }
+
+        // 3b. Blender worker token: uploaded as a file before the launch, never in the script.
+        if service == ServiceId::Blender {
             state
-                .push_log(
-                    Some(service),
-                    LogLevel::Warn,
-                    format!("Optional cache_staging.py upload skipped: {e}"),
+                .set_boot_stage(
+                    service,
+                    BootStage::UploadingWorker,
+                    None,
+                    Some("worker token".to_string()),
+                    None,
                 )
                 .await;
+            let token =
+                deliver_blender_worker_token(state, session_name, &invoker, auth.as_ref()).await?;
+            state.set_blender_worker_token(Some(token));
+            if is_service_cancelled(state, service).await {
+                return Err("Startup cancelled by user".to_string());
+            }
         }
-    }
-
-    if is_service_cancelled(state, service).await {
-        return Err("Startup cancelled by user".to_string());
     }
 
     // 4. Install worker dependencies and launch remote FastAPI worker in background
-    state
-        .set_boot_stage(
+    if !reattached {
+        state
+            .set_boot_stage(
+                service,
+                BootStage::InstallingDeps,
+                None,
+                Some(active_hf_repo.clone()),
+                None,
+            )
+            .await;
+        let pip_pkgs = pip_packages_for_service(service, &active_model_id, &active_hf_repo);
+
+        let (drive_envs, mut cache_flag) = build_drive_cache_env_and_flag(
             service,
-            BootStage::InstallingDeps,
-            None,
-            Some(active_hf_repo.clone()),
-            None,
-        )
-        .await;
-    let pip_pkgs = pip_packages_for_service(service, &active_model_id, &active_hf_repo);
-
-    let mut env_parts = vec![
-        format!("MODEL_ID={}", shell_escape_single(&active_model_id)),
-        format!("MODEL_REPO={}", shell_escape_single(&active_hf_repo)),
-        format!("HF_REPO={}", shell_escape_single(&active_hf_repo)),
-        format!("PORT={remote_port}"),
-        "HOST='127.0.0.1'".to_string(),
-    ];
-    if let Some(tok) = hf_token {
-        if !tok.trim().is_empty() {
-            env_parts.push(format!("HF_TOKEN={}", shell_escape_single(tok.trim())));
-            env_parts.push(format!(
-                "HUGGING_FACE_HUB_TOKEN={}",
-                shell_escape_single(tok.trim())
-            ));
+            use_drive_cache,
+            drive_verified_mounted,
+            drive_cache_path,
+        );
+        let env_parts = build_worker_env_parts(
+            service,
+            &active_model_id,
+            &active_hf_repo,
+            remote_port,
+            hf_token,
+            active_default_lora.as_deref(),
+            drive_envs,
+        );
+        if service == ServiceId::Blender {
+            cache_flag.push_str(&blender_worker_flags());
         }
-    }
-    append_default_lora_env(&mut env_parts, active_default_lora.as_deref());
-    let (drive_envs, cache_flag) = build_drive_cache_env_and_flag(
-        service,
-        use_drive_cache,
-        drive_verified_mounted,
-        drive_cache_path,
-    );
-    env_parts.extend(drive_envs);
 
-    launch_remote_worker(RemoteWorkerLaunchParams {
-        state,
-        service,
-        session_name,
-        remote_script: &remote_script,
-        remote_port,
-        hf_repo: &active_hf_repo,
-        pip_pkgs: &pip_pkgs,
-        env_parts: &env_parts,
-        cache_flag: &cache_flag,
-        auth: auth.as_ref(),
-    })
-    .await?;
+        launch_remote_worker(RemoteWorkerLaunchParams {
+            state,
+            service,
+            session_name,
+            remote_script: &remote_script,
+            remote_port,
+            hf_repo: &active_hf_repo,
+            pip_pkgs: &pip_pkgs,
+            env_parts: &env_parts,
+            cache_flag: &cache_flag,
+            auth: auth.as_ref(),
+        })
+        .await?;
+    }
 
     if is_service_cancelled(state, service).await {
         return Err("Startup cancelled by user".to_string());
@@ -1474,6 +2085,14 @@ async fn start_service_inner(
                 if let Ok(health) = serde_json::from_str::<WorkerHealthResponse>(&body_text) {
                     match evaluate_worker_health(&health) {
                         WorkerHealthEval::Ready => {
+                            if service == ServiceId::Blender {
+                                // Fail closed: a Blender worker without our token answers every
+                                // gateway call with 503/401.
+                                let token = state.blender_worker_token().ok_or_else(|| {
+                                    token_delivery_error("no worker token was delivered")
+                                })?;
+                                verify_blender_worker_token(local_port, &token, 15).await?;
+                            }
                             return Ok((
                                 extract_vm_resources_from_health(&health),
                                 Some(active_model_id),
