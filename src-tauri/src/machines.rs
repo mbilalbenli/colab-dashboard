@@ -1376,7 +1376,10 @@ srv.shutdown()
         std::fs::write(
             &fake_py,
             format!(
-                "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nsleep 30\n",
+                // Only the helper call (`<interp> -`, script on stdin) hangs and records its
+                // descendant; anything else resolving the mock `colab` meanwhile (a parallel
+                // `colab version` probe) exits at once and cannot overwrite the pid file.
+                "#!/bin/sh\n[ \"$1\" = - ] || exit 0\nsleep 30 &\necho $! > '{}'\nsleep 30\n",
                 pid_file.display()
             ),
         )
@@ -1406,8 +1409,8 @@ srv.shutdown()
             .trim()
             .parse()
             .unwrap();
-        // A killed descendant can linger as a zombie until its reaper runs (slow on CI
-        // runners), and `kill -0` succeeds on zombies: poll, and count state Z as dead.
+        // A killed descendant can linger as a zombie until its reaper runs, and `kill -0`
+        // succeeds on zombies: poll, and count state Z as dead.
         let is_running = |pid: u32| match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(stat) => stat
                 .rsplit_once(')')
