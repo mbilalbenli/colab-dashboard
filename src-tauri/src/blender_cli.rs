@@ -322,6 +322,23 @@ fn exit_for_http(status: u16, code: &str) -> i32 {
     }
 }
 
+/// A 502/504 the gateway sent because it could not reach the worker (not a worker answer
+/// such as `504 drive_sync_timeout` that it merely relayed).
+fn is_worker_unreachable(status: u16, body: &[u8]) -> bool {
+    if status != 502 && status != 504 {
+        return false;
+    }
+    let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    match v
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_str)
+    {
+        None => true,
+        Some(code) => matches!(code, "upstream_unreachable" | "upstream_timeout"),
+    }
+}
+
 /// Turns a non-2xx gateway answer into a [`Fail`] (exit code per the table).
 fn http_fail(status: u16, body: &[u8]) -> Fail {
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -1836,16 +1853,42 @@ async fn cmd_submit_job(ctx: &Ctx, run: &Run) -> Res<i32> {
     let timeout = Duration::from_secs(post_wait + t.request_slack);
     ctx.set_pending_submit(Some(body.clone()));
     let mut tries = 0;
+    // A 502/504 means the gateway lost the worker, possibly after the job was accepted (the VM
+    // went away during the first long-poll). Re-send (the worker de-duplicates on
+    // `client_request_id`); if the worker stays gone the job is lost (exit 8), as when
+    // following it with `GET /jobs`.
+    let mut saw_gateway_error = false;
     let resp = loop {
         tries += 1;
-        match ctx.send(ctx.post("/jobs", &body, timeout)).await {
-            Ok(r) => break r,
-            Err(f) if f.code == EXIT_UNREACHABLE && f.msg.contains("timed out") && tries < 3 => {}
+        let r = match ctx.send(ctx.post("/jobs", &body, timeout)).await {
+            Ok(r) => r,
+            Err(f) if f.code == EXIT_UNREACHABLE && f.msg.contains("timed out") && tries < 3 => {
+                continue
+            }
             Err(f) => {
                 ctx.set_pending_submit(None);
                 return Err(f);
             }
+        };
+        let gateway_error = is_worker_unreachable(r.status, &r.body);
+        if gateway_error && tries < 4 {
+            saw_gateway_error = true;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            continue;
         }
+        if gateway_error || (saw_gateway_error && r.status == 503) {
+            ctx.set_pending_submit(None);
+            let f = http_fail(r.status, &r.body);
+            return fail(
+                EXIT_LOST,
+                format!(
+                    "{}; the Blender VM became unreachable while the job was submitted, so it \
+                     may be lost (check `status`; then `start` and `restore latest` if needed)",
+                    f.msg
+                ),
+            );
+        }
+        break r;
     };
     if !(200..300).contains(&resp.status) {
         ctx.set_pending_submit(None);
@@ -2423,6 +2466,91 @@ mod tests {
             )],
         );
         assert_eq!(run_cli(&t, &m, &["exec", "x"]), EXIT_LOST);
+    }
+
+    fn upstream_unreachable() -> Value {
+        json!({"error":{"code":"upstream_unreachable","message":"The Blender worker is unreachable.","retryable":true}})
+    }
+
+    #[test]
+    fn vm_lost_during_the_first_long_poll_is_exit_8() {
+        // Live WP-F step 8: the VM was stopped while `POST /jobs` was still long-polling, so the
+        // gateway answered 502 (and keeps answering 502 until the watchdog notices).
+        let m = Mock::start();
+        m.script(
+            "POST /blender/v1/jobs",
+            vec![Reply::Json(502, upstream_unreachable())],
+        );
+        let t = test_env("post502", &[(KEY_ENV, "k")], false, false);
+        assert_eq!(run_cli(&t, &m, &["render", "-o", "x.png"]), EXIT_LOST);
+        let posts: Vec<Value> = m
+            .requests()
+            .iter()
+            .filter(|r| r.method == "POST")
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect();
+        assert!(
+            posts.len() > 1,
+            "a 502 is retried before giving up: {posts:?}"
+        );
+        assert!(posts
+            .iter()
+            .all(|p| p["client_request_id"] == posts[0]["client_request_id"]));
+
+        // Once the watchdog has noticed, the retry sees 503 service_not_running: still lost.
+        let m = Mock::start();
+        m.script(
+            "POST /blender/v1/jobs",
+            vec![
+                Reply::Json(502, upstream_unreachable()),
+                Reply::Json(
+                    503,
+                    json!({"error":{"code":"service_not_running","message":"x","retryable":true}}),
+                ),
+            ],
+        );
+        assert_eq!(run_cli(&t, &m, &["exec", "x"]), EXIT_LOST);
+    }
+
+    #[test]
+    fn a_transient_502_on_submit_is_retried_with_the_same_request_id() {
+        let m = Mock::start();
+        m.script(
+            "POST /blender/v1/jobs",
+            vec![
+                Reply::Json(502, upstream_unreachable()),
+                Reply::Json(
+                    200,
+                    json!({"job_id":"j2","instance_id":"i-1","status":"succeeded","result":{"value":1}}),
+                ),
+            ],
+        );
+        let t = test_env("post502ok", &[(KEY_ENV, "k")], false, false);
+        assert_eq!(run_cli(&t, &m, &["exec", "x"]), EXIT_OK);
+        let posts: Vec<Value> = m
+            .requests()
+            .iter()
+            .filter(|r| r.method == "POST")
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0]["client_request_id"], posts[1]["client_request_id"]);
+    }
+
+    #[test]
+    fn a_503_on_the_first_submit_is_still_not_ready() {
+        // Without a prior 502 nothing was lost: the service simply is not running (exit 6).
+        let m = Mock::start();
+        m.script(
+            "POST /blender/v1/jobs",
+            vec![Reply::Json(
+                503,
+                json!({"error":{"code":"service_not_running","message":"x","retryable":true}}),
+            )],
+        );
+        let t = test_env("post503", &[(KEY_ENV, "k")], false, false);
+        assert_eq!(run_cli(&t, &m, &["exec", "x"]), EXIT_NOT_READY);
+        assert_eq!(m.requests().len(), 1);
     }
 
     #[test]
