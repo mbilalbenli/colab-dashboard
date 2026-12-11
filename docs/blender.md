@@ -106,7 +106,7 @@ stderr. Ctrl+C cancels the active job.
 | 3 | Auth or config error (401/403, no key, non-loopback URL) |
 | 4 | Server-side timeout (job `timed_out`) |
 | 5 | Gateway unreachable (app is not running) |
-| 6 | Service not ready (not running, starting or loading; retryable) |
+| 6 | Service not ready (not running, starting or loading; retryable), or `start failed: ...` when a start is refused or its boot fails (not retryable as is) |
 | 7 | Drive missing or Drive I/O error (412, `drive_io_error`, `drive_sync_timeout`) |
 | 8 | VM or job lost (`instance_id` changed, job 404, `lost`): run `start`, then `restore latest` if needed |
 | 75 | Job or `stop` still running: reconnect with `job <id>` or check `status` |

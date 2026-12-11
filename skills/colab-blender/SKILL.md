@@ -51,6 +51,8 @@ and `boot_stage`. Boot stages are free text: print them, never match on a fixed 
 - If a live session already has a different GPU, `start --gpu X` fails with a "Blender GPU
   mismatch" error and leaves the VM running. Run `stop` first, then `start --gpu X`.
 - A100 and H100 are never picked automatically. They cost much more and are used only on request.
+- If `start` prints `start failed: ...` (exit 6, for example an unsupported Blender build or a
+  failed boot), report that message to the user. Do not re-run `start` in a loop.
 
 Stop when finished, always:
 
