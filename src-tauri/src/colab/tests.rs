@@ -2566,4 +2566,56 @@ sys.exit(0)
         let qwen = built_in.iter().find(|m| m.service == ServiceId::QwenVl).unwrap();
         assert!(check_blender_model_allowed(ServiceId::QwenVl, qwen).is_ok());
     }
+
+    #[test]
+    fn worker_health_parses_blender_fields_without_touching_flat_resources() {
+        let body = r#"{
+            "status": "ok", "loaded": true, "stage": "ready", "percent": 100,
+            "busy": true, "active_job_id": "job-1", "queue_depth": 2,
+            "instance_id": "inst-9", "blender_version": "5.2.5", "cycles_device": "OPTIX",
+            "eevee_available": false, "drive_mounted": true, "drive_sync_pending": false,
+            "drive_sync_state": "synced", "dirty_scene": false, "daemon_state": "ready",
+            "disk_free_gb": 61.5, "warmup_secs": 12.25, "script_sha256": "abc",
+            "token_loaded": true, "restored_from": "autosave@1700000000",
+            "gpu_name": "NVIDIA L4", "vram_total_mb": 23034, "disk_total_gb": 235
+        }"#;
+        let h: WorkerHealthResponse = serde_json::from_str(body).unwrap();
+        assert_eq!(h.busy, Some(true));
+        assert_eq!(h.queue_depth, Some(2));
+        assert_eq!(h.cycles_device.as_deref(), Some("OPTIX"));
+        assert_eq!(h.disk_free_gb, Some(61.5));
+        assert_eq!(h.token_loaded, Some(true));
+        assert_eq!(h.script_sha256.as_deref(), Some("abc"));
+        assert!(matches!(evaluate_worker_health(&h), WorkerHealthEval::Ready));
+        // Resource keys still reach the flattened payload; Blender keys do not leak into it.
+        assert_eq!(h.flat_resources.gpu_name.as_deref(), Some("NVIDIA L4"));
+        let res = extract_vm_resources_from_health(&h).expect("resources");
+        assert_eq!(res.gpu_name.as_deref(), Some("NVIDIA L4"));
+        assert_eq!(res.disk_total_gb, Some(235.0));
+        let meta = h.blender_meta().expect("blender meta");
+        assert!(meta.busy);
+        assert_eq!(meta.dirty_scene, Some(false));
+        assert_eq!(meta.instance_id.as_deref(), Some("inst-9"));
+        assert_eq!(meta.restored_from.as_deref(), Some("autosave@1700000000"));
+
+        // Wrong types do not break the parse.
+        let odd: WorkerHealthResponse = serde_json::from_str(
+            r#"{"status":"ok","loaded":true,"busy":"yes","queue_depth":-1,"dirty_scene":null,"gpu_name":"T4"}"#,
+        )
+        .unwrap();
+        assert_eq!(odd.busy, None);
+        assert_eq!(odd.queue_depth, None);
+        assert_eq!(odd.flat_resources.gpu_name.as_deref(), Some("T4"));
+
+        // Inference workers and the Blender stub report no Blender details.
+        let plain: WorkerHealthResponse =
+            serde_json::from_str(r#"{"status":"ok","loaded":true}"#).unwrap();
+        assert!(plain.blender_meta().is_none());
+        let stub: WorkerHealthResponse = serde_json::from_str(
+            r#"{"status":"error","loaded":false,"stage":"error","error":"blender worker not implemented"}"#,
+        )
+        .unwrap();
+        assert!(stub.blender_meta().is_none());
+        assert!(matches!(evaluate_worker_health(&stub), WorkerHealthEval::Error(_)));
+    }
 }

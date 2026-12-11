@@ -148,8 +148,85 @@ pub(crate) struct WorkerHealthResponse {
     pub hardware: Option<WorkerHealthResourcesPayload>,
     #[serde(default)]
     pub telemetry: Option<WorkerHealthResourcesPayload>,
+    // --- Blender worker fields (absent for the inference workers). Each one is lenient: a value
+    // of the wrong type becomes `None` instead of failing the whole `/health` parse.
+    #[serde(default, deserialize_with = "lenient")]
+    pub busy: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub active_job_id: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub queue_depth: Option<u32>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub instance_id: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub blender_version: Option<String>,
+    /// `"OPTIX" | "CUDA" | "CPU"`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub cycles_device: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub eevee_available: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub drive_mounted: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub drive_sync_pending: Option<bool>,
+    /// `"synced" | "pending" | "unverified"`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub drive_sync_state: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub dirty_scene: Option<bool>,
+    /// `"starting" | "ready" | "restarting" | "degraded"`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub daemon_state: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub disk_free_gb: Option<f64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub warmup_secs: Option<f64>,
+    /// SHA-256 of the running `blender_server.py` (reattach compares it with the embedded copy).
+    #[serde(default, deserialize_with = "lenient")]
+    pub script_sha256: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub token_loaded: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub restored_from: Option<String>,
     #[serde(flatten)]
     pub flat_resources: WorkerHealthResourcesPayload,
+}
+
+/// `Option<T>` that tolerates a wrong JSON type (-> `None`).
+fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+impl WorkerHealthResponse {
+    /// Blender details from this `/health`, or `None` when the worker reports none of them
+    /// (inference workers, the Blender stub).
+    pub(crate) fn blender_meta(&self) -> Option<crate::state::BlenderRuntimeMeta> {
+        let meta = crate::state::BlenderRuntimeMeta {
+            blender_version: self.blender_version.clone(),
+            cycles_device: self.cycles_device.clone(),
+            drive_mounted: self.drive_mounted,
+            drive_sync_pending: self.drive_sync_pending,
+            drive_sync_state: self.drive_sync_state.clone(),
+            dirty_scene: self.dirty_scene,
+            busy: self.busy.unwrap_or(false),
+            daemon_state: self.daemon_state.clone(),
+            instance_id: self.instance_id.clone(),
+            warmup_secs: self.warmup_secs,
+            restored_from: self.restored_from.clone(),
+            last_rescue: None,
+            last_known_dirty: None,
+        };
+        if meta == crate::state::BlenderRuntimeMeta::default() && self.busy.is_none() {
+            None
+        } else {
+            Some(meta)
+        }
+    }
 }
 
 fn parse_lenient_f64(val: Option<&serde_json::Value>) -> Option<f64> {

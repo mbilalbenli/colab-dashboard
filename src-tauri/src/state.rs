@@ -2131,6 +2131,24 @@ impl AppState {
             .clone()
     }
 
+    /// Stores the details from a fresh Blender `/health`, keeping the last rescue and the last
+    /// known dirty flag. Returns whether anything visible changed.
+    pub fn apply_blender_health(&self, fresh: BlenderRuntimeMeta) -> bool {
+        let mut guard = self.blender_meta.write().unwrap_or_else(|e| e.into_inner());
+        let prev = guard.clone();
+        let mut next = fresh;
+        if let Some(p) = prev.as_ref() {
+            next.last_rescue = p.last_rescue.clone();
+            next.last_known_dirty = p.last_known_dirty;
+        }
+        if next.dirty_scene.is_some() {
+            next.last_known_dirty = next.dirty_scene;
+        }
+        let changed = prev.as_ref() != Some(&next);
+        *guard = Some(next);
+        changed
+    }
+
     /// The Blender worker stopped answering (service went to Error): see
     /// [`BlenderRuntimeMeta::mark_unreachable`]. The details are kept, never deleted.
     pub fn mark_blender_unreachable(&self) {

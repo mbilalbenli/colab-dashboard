@@ -478,6 +478,7 @@ async fn check_running_tunnels(
     for (svc, local_port) in candidates {
         let child_exited = exited_map.remove(&svc);
         let mut probed_resources: Option<VmResources> = None;
+        let mut probed_blender_meta = None;
         let health_probe = if child_exited.is_some() {
             None
         } else {
@@ -493,6 +494,9 @@ async fn check_running_tunnels(
                     let body = resp.text().await.unwrap_or_default();
                     if let Ok(health) = serde_json::from_str::<WorkerHealthResponse>(&body) {
                         probed_resources = colab::extract_vm_resources_from_health(&health);
+                        if svc == ServiceId::Blender {
+                            probed_blender_meta = health.blender_meta();
+                        }
                         Ok(colab::evaluate_worker_health(&health))
                     } else {
                         Ok(WorkerHealthEval::Ready)
@@ -507,7 +511,10 @@ async fn check_running_tunnels(
         match evaluate_tunnel_probe(svc, child_exited, health_probe) {
             TunnelHealthVerdict::Healthy | TunnelHealthVerdict::StillLoading => {
                 health_fail_counts.remove(&svc);
-                let changed = {
+                let meta_changed = probed_blender_meta
+                    .map(|meta| state.apply_blender_health(meta))
+                    .unwrap_or(false);
+                let rt_changed = {
                     let mut services = state.services.write().await;
                     if let Some(rt) = services.get_mut(&svc) {
                         if rt.status == ServiceStatus::Running {
@@ -528,7 +535,7 @@ async fn check_running_tunnels(
                         false
                     }
                 };
-                if changed {
+                if rt_changed || meta_changed {
                     state.emit_service_state(svc).await;
                 }
             }
@@ -579,6 +586,9 @@ async fn mark_running_service_error(state: &Arc<AppState>, svc: ServiceId, reaso
             false
         }
     };
+    if transitioned && svc == ServiceId::Blender {
+        state.mark_blender_unreachable();
+    }
 
     if transitioned {
         state
@@ -1723,6 +1733,72 @@ mod tests {
             state_disabled.get_drive_state().await.drive_status,
             DriveStatus::Disabled
         );
+    }
+
+    #[tokio::test]
+    async fn blender_health_fills_meta_and_error_keeps_dirty_state() {
+        use axum::{routing::get, Json, Router};
+        use serde_json::json;
+
+        let mock_app = Router::new().route(
+            "/health",
+            get(|| async {
+                Json(json!({
+                    "status": "ok", "loaded": true, "stage": "ready",
+                    "busy": true, "dirty_scene": true, "cycles_device": "CUDA",
+                    "blender_version": "5.2.5", "instance_id": "inst-1",
+                    "gpu_name": "NVIDIA L4"
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let state = AppState::new(AppConfig::default());
+        let rescue = crate::state::RescueInfo {
+            at: chrono::Utc::now(),
+            reason: "user".to_string(),
+            path: None,
+            deps_path: None,
+            size_bytes: None,
+            sha256: None,
+            error: Some("transport_unavailable".to_string()),
+        };
+        state.set_blender_last_rescue(Some(rescue.clone()));
+        {
+            let mut svcs = state.services.write().await;
+            let rt = svcs.get_mut(&ServiceId::Blender).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.tunnel_connected = true;
+            rt.local_port = port;
+        }
+
+        let mut fail_counts = HashMap::new();
+        check_running_tunnels(&state, &mut fail_counts).await;
+        let meta = state.blender_meta_snapshot().expect("meta from /health");
+        assert!(meta.busy);
+        assert_eq!(meta.cycles_device.as_deref(), Some("CUDA"));
+        assert_eq!(meta.last_known_dirty, Some(true));
+        assert_eq!(meta.last_rescue, Some(rescue), "last rescue survives a health update");
+        assert_eq!(
+            state.services.read().await[&ServiceId::Blender]
+                .resources
+                .as_ref()
+                .and_then(|r| r.gpu_name.clone())
+                .as_deref(),
+            Some("NVIDIA L4")
+        );
+
+        mark_running_service_error(&state, ServiceId::Blender, "tunnel died".to_string()).await;
+        let meta = state.blender_meta_snapshot().expect("meta is kept on Error");
+        assert!(!meta.busy);
+        assert_eq!(meta.last_known_dirty, Some(true));
+        assert!(meta.assume_dirty());
+        assert_eq!(state.services.read().await[&ServiceId::Blender].resources, None);
+        server.abort();
     }
 
     #[tokio::test]
