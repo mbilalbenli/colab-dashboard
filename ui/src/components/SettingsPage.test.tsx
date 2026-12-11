@@ -1138,10 +1138,9 @@ describe('SettingsPage own Google OAuth client for the Drive login', () => {
     expect(screen.queryByTestId('drive-client-reauth')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: t.settings.save }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    expect(onSave.mock.calls[0][0]).toMatchObject({
-      drive_client_id: null,
-      drive_client_secret: null,
-    });
+    // The config never had the fields (older backend): the save does not invent them.
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty('drive_client_id');
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty('drive_client_secret');
   });
 
   it('saves a trimmed client, hides the secret by default and asks to save before connecting', async () => {

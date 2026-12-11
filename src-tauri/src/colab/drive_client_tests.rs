@@ -193,7 +193,9 @@ async fn a_login_that_times_out_stops_rclone_and_leaves_nothing_behind() {
         .await
         .unwrap_err();
     assert!(err.contains("Timed out waiting for rclone browser authorization"), "{err}");
-    assert!(started.elapsed() < Duration::from_secs(10));
+    // The fake sleeps 60 s: returning well before that proves the wait was cut short. The bound
+    // is generous because the suite runs hundreds of subprocess tests in parallel.
+    assert!(started.elapsed() < Duration::from_secs(30), "took {:?}", started.elapsed());
     assert!(!fake.conf().exists());
     assert!(fake.leftovers().is_empty(), "{:?}", fake.leftovers());
     // rclone would keep its local callback port; it must be gone.
