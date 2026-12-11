@@ -13,7 +13,7 @@ import { invoke, isTauriEnv } from './client';
 
 const MOCK_BUNDLED_VERSION = '1.0.0';
 
-const MOCK_APP_VERSION = '0.2.5';
+const MOCK_APP_VERSION = '0.3.0';
 
 interface MockBlenderState {
   targets: SkillTargetStatus[];

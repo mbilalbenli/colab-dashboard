@@ -4,11 +4,7 @@ Release notes for Colab Dashboard, newest first. Each entry is written in Englis
 Turkish (Türkçe). Older releases are described on the
 [GitHub Releases](https://github.com/mbilalbenli/colab-dashboard/releases) page.
 
-## v0.3.0 (not yet tagged)
-
-> Status: the code is on `main`, but the release has not been cut. The version files still say
-> `0.2.5`, so a build from `main` reports `0.2.5` until the version bump in `AGENTS.md`
-> ("Version Bump & Release Checklist") is done.
+## v0.3.0 (2026-12-11)
 
 ### English
 
@@ -105,7 +101,7 @@ Turkish (Türkçe). Older releases are described on the
 #### Validation
 
 - Run end to end on a real Colab VM on 2026-12-11: Blender 5.2.5 on a **Tesla T4** with Cycles
-  on **OptiX**.
+  on **OptiX**. This T4 run is the live gate accepted for this release.
 - **L4, the default GPU, has not been validated on a live VM yet**, because no L4 was available
   during the run and the app fell back to T4. A100, H100 and G4 have not been run live, and
   neither has the 4.5 LTS backup build through the full pipeline.
@@ -230,7 +226,8 @@ Turkish (Türkçe). Older releases are described on the
 #### Doğrulama
 
 - 2026-12-11'de gerçek bir Colab VM'inde uçtan uca çalıştırıldı: **Tesla T4** üzerinde Blender
-  5.2.5, Cycles **OptiX** ile.
+  5.2.5, Cycles **OptiX** ile. Bu sürüm için kabul edilen canlı doğrulama bu T4
+  çalıştırmasıdır.
 - **Varsayılan GPU olan L4 henüz canlı bir VM'de doğrulanmadı**: çalıştırma sırasında boş L4
   yoktu ve uygulama T4'e geçti. A100, H100 ve G4 canlı çalıştırılmadı; 4.5 LTS yedek
   derlemesi de hattın tamamından geçirilmedi.
