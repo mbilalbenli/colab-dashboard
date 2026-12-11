@@ -614,17 +614,21 @@ fn command_help(cmd: &str) -> Option<&'static str> {
             "Usage: colab-blender push LOCAL [REMOTE]\n\
              \n\
              Uploads a local file to the VM workspace (64 MiB limit; use Google\n\
-             Drive for larger assets)."
+             Drive for larger assets). The workspace is lost when the VM stops;\n\
+             REMOTE takes no `drive:` prefix."
         }
         "pull" => {
             "Usage: colab-blender pull REMOTE LOCAL [--root workspace|outputs|drive]\n\
              \n\
-             Downloads a file from the VM and verifies its checksum."
+             Downloads a file from the VM and verifies its checksum. REMOTE is a\n\
+             path inside the root (default: workspace); with --root drive it is\n\
+             relative to MyDrive and takes no `drive:` prefix."
         }
         "ls" => {
             "Usage: colab-blender ls [PREFIX] [--root workspace|outputs|drive] [--json]\n\
              \n\
-             Lists files on the VM (default root: workspace)."
+             Lists files on the VM (default root: workspace). With --root drive\n\
+             PREFIX is relative to MyDrive and takes no `drive:` prefix."
         }
         "batch" => {
             "Usage: colab-blender batch --blend drive:FILE.blend --out drive:DIR\n\
@@ -918,11 +922,20 @@ fn validate_run(run: &Run) -> Res<()> {
         }
         "push" => {
             let remote = push_remote(run)?;
+            if run.pos.len() > 1 && remote.starts_with("drive:") {
+                return usage_err(
+                    "push uploads into the VM workspace only, so REMOTE takes no `drive:` prefix. For a .blend: push it, `colab-blender open NAME`, then `colab-blender save drive:REL`. Put other large or lasting files on Google Drive from your own machine",
+                );
+            }
             check_remote_path(&remote, true)?;
         }
-        "pull" => check_remote_path(&run.pos[0], false)?,
+        "pull" => {
+            refuse_drive_prefix("pull", &run.pos[0])?;
+            check_remote_path(&run.pos[0], false)?;
+        }
         "ls" => {
             if let Some(p) = run.pos.first() {
+                refuse_drive_prefix("ls", p)?;
                 if p.contains('\0') || p.starts_with('/') || p.split('/').any(|s| s == "..") {
                     return usage_err("invalid ls prefix");
                 }
@@ -1062,6 +1075,17 @@ fn check_remote_path(p: &str, for_write: bool) -> Res<()> {
         }
     }
     Ok(())
+}
+
+/// `pull` and `ls` name a Drive file with `--root drive` and a path relative to MyDrive.
+fn refuse_drive_prefix(cmd: &str, path: &str) -> Res<()> {
+    match path.strip_prefix("drive:") {
+        Some(rel) => usage_err(format!(
+            "{cmd} takes no `drive:` prefix; use `colab-blender {cmd} {} --root drive` (the path is relative to MyDrive)",
+            if rel.is_empty() && cmd == "ls" { "[PREFIX]" } else { rel }
+        )),
+        None => Ok(()),
+    }
 }
 
 fn push_remote(run: &Run) -> Res<String> {
@@ -1673,9 +1697,7 @@ async fn cmd_start(ctx: &Ctx, run: &Run) -> Res<i32> {
                 print_ready(ctx, &cur);
                 return Ok(EXIT_OK);
             }
-            "error" | "sleeping" | "stopping" => {
-                return Err(start_failure(&cur, requested_gpu))
-            }
+            "error" | "sleeping" | "stopping" => return Err(start_failure(&cur, requested_gpu)),
             _ => {}
         }
         if started.elapsed() >= budget {
@@ -2609,6 +2631,29 @@ mod tests {
         assert!(parse_args(&argv(&["--json", "status", "--url=http://127.0.0.1:1"])).is_ok());
     }
 
+    /// `push`, `pull` and `ls` take plain paths under a `--root`; a `drive:` prefix there would be a
+    /// literal folder name (push would report success for a file that never reaches Drive).
+    #[test]
+    fn file_commands_refuse_a_drive_prefix_and_say_what_to_use() {
+        for (bad, hint) in [
+            (argv(&["push", "a.blend", "drive:p/a.blend"]), "save drive:"),
+            (argv(&["pull", "drive:p/a.png", "a.png"]), "--root drive"),
+            (argv(&["ls", "drive:p"]), "--root drive"),
+            (argv(&["ls", "drive:p", "--root", "drive"]), "--root drive"),
+        ] {
+            let f = parse_args(&bad)
+                .err()
+                .unwrap_or_else(|| panic!("{bad:?} was accepted"));
+            assert_eq!(f.code, EXIT_USAGE, "{bad:?}");
+            assert!(f.msg.contains(hint), "{bad:?}: {}", f.msg);
+        }
+        assert!(parse_args(&argv(&["pull", "p/a.png", "a.png", "--root", "drive"])).is_ok());
+        assert!(parse_args(&argv(&["ls", "p", "--root", "drive"])).is_ok());
+        assert!(parse_args(&argv(&["push", "a.blend", "p/a.blend"])).is_ok());
+        // A file that is merely named like the prefix word is still a plain path.
+        assert!(parse_args(&argv(&["pull", "drive/a.png", "a.png"])).is_ok());
+    }
+
     #[test]
     fn frames_spec_validation() {
         assert_eq!(validate_frames("1-60,70").unwrap(), 61);
@@ -3102,17 +3147,27 @@ mod tests {
         for (code, needle) in [
             ("BLENDER_MODEL_NOT_ALLOWED", "built-in Blender builds"),
             ("DRIVE_NOT_MOUNTED", "Connect Google Drive"),
-            ("WORKER_TOKEN_DELIVERY_FAILED", "run `colab-blender start` again"),
+            (
+                "WORKER_TOKEN_DELIVERY_FAILED",
+                "run `colab-blender start` again",
+            ),
             ("AUTH_REQUIRED", "Reconnect your Google account"),
             ("SOMETHING_NEW", "Logs page"),
         ] {
             let f = start_failure(&json!({"error_message": "m", "error_code": code}), None);
             assert_eq!(f.code, EXIT_NOT_READY);
-            assert_eq!(f.msg.lines().next().unwrap(), format!("start failed: m [{code}]"));
+            assert_eq!(
+                f.msg.lines().next().unwrap(),
+                format!("start failed: m [{code}]")
+            );
             assert!(f.msg.contains(needle), "{code}: {}", f.msg);
         }
         let f = start_failure(&json!({}), None);
-        assert!(f.msg.starts_with("start failed: the service stopped\n"), "{}", f.msg);
+        assert!(
+            f.msg.starts_with("start failed: the service stopped\n"),
+            "{}",
+            f.msg
+        );
 
         // Other refusals keep the generic mapping.
         let f = start_refusal(
@@ -3140,7 +3195,8 @@ mod tests {
         for cmd in commands {
             assert!(cmd_spec(cmd).is_some(), "{cmd}");
             assert!(
-                all.lines().any(|l| l.trim_start().starts_with(cmd) || l.contains(&format!("  {cmd} "))),
+                all.lines()
+                    .any(|l| l.trim_start().starts_with(cmd) || l.contains(&format!("  {cmd} "))),
                 "`{cmd}` missing from the usage"
             );
             let help = command_help(cmd).unwrap_or_else(|| panic!("no help for `{cmd}`"));
@@ -3165,12 +3221,23 @@ mod tests {
         assert_eq!(command_help("nope"), None);
         // Every exit code of the table is in the usage.
         for code in [
-            EXIT_OK, EXIT_JOB_FAILED, EXIT_USAGE, EXIT_AUTH, EXIT_TIMED_OUT, EXIT_UNREACHABLE,
-            EXIT_NOT_READY, EXIT_DRIVE, EXIT_LOST, EXIT_STILL_RUNNING, EXIT_CANCELLED,
+            EXIT_OK,
+            EXIT_JOB_FAILED,
+            EXIT_USAGE,
+            EXIT_AUTH,
+            EXIT_TIMED_OUT,
+            EXIT_UNREACHABLE,
+            EXIT_NOT_READY,
+            EXIT_DRIVE,
+            EXIT_LOST,
+            EXIT_STILL_RUNNING,
+            EXIT_CANCELLED,
         ] {
             let needle = format!("{code} ");
             assert!(
-                all.lines().any(|l| l.trim_start().starts_with(&needle) || l.contains(&format!(" {needle}"))),
+                all.lines()
+                    .any(|l| l.trim_start().starts_with(&needle)
+                        || l.contains(&format!(" {needle}"))),
                 "exit code {code} missing from the usage"
             );
         }
@@ -3190,11 +3257,26 @@ mod tests {
         assert_eq!(help_for(&["render", "--help"]).as_deref(), Some("render"));
         // Help wins before validation: `preview --help` must not complain about a missing -o.
         assert_eq!(help_for(&["preview", "-h"]).as_deref(), Some("preview"));
-        assert_eq!(help_for(&["start", "--gpu", "T4", "--help"]).as_deref(), Some("start"));
-        assert!(matches!(parse_args(&argv(&["--version"])), Ok(Parsed::Version)));
-        assert!(matches!(parse_args(&argv(&["version"])), Ok(Parsed::Version)));
+        assert_eq!(
+            help_for(&["start", "--gpu", "T4", "--help"]).as_deref(),
+            Some("start")
+        );
+        assert!(matches!(
+            parse_args(&argv(&["--version"])),
+            Ok(Parsed::Version)
+        ));
+        assert!(matches!(
+            parse_args(&argv(&["version"])),
+            Ok(Parsed::Version)
+        ));
         // After a command `--version` is not a thing.
-        assert_eq!(parse_args(&argv(&["status", "--version"])).err().unwrap().code, EXIT_USAGE);
+        assert_eq!(
+            parse_args(&argv(&["status", "--version"]))
+                .err()
+                .unwrap()
+                .code,
+            EXIT_USAGE
+        );
         let e = parse_args(&argv(&["nope"])).err().unwrap();
         assert!(e.msg.contains("colab-blender --help"), "{}", e.msg);
     }
@@ -3209,7 +3291,10 @@ mod tests {
         // 40 columns: at most 39 characters, so the cursor never wraps, and the cut is marked.
         let cut = fit_line(line, Some(40));
         assert_eq!(cut.chars().count(), 39);
-        assert!(cut.ends_with('…') && cut.starts_with("starting mounting_drive 40% - /content"), "{cut}");
+        assert!(
+            cut.ends_with('…') && cut.starts_with("starting mounting_drive 40% - /content"),
+            "{cut}"
+        );
         // Multi-byte text is cut on character boundaries.
         let tr = "starting provisioning_vm - Round 1/∞: trying T4 (16 GB VRAM)… ğüşiöç ĞÜŞİÖÇ";
         let cut = fit_line(tr, Some(30));
@@ -3227,21 +3312,36 @@ mod tests {
             http_fail(status, body.to_string().as_bytes()).msg
         };
         for (status, code, needle) in [
-            (503, "service_not_running", "Run `colab-blender start` first."),
-            (503, "service_starting", "`colab-blender start` waits until it is ready"),
+            (
+                503,
+                "service_not_running",
+                "Run `colab-blender start` first.",
+            ),
+            (
+                503,
+                "service_starting",
+                "`colab-blender start` waits until it is ready",
+            ),
             (503, "service_stopping", "wait for `colab-blender status`"),
             (503, "daemon_restarting", "retry in a few seconds"),
             (429, "queue_full", "colab-blender cancel <id>"),
             (502, "upstream_unreachable", "colab-blender restore latest"),
             (404, "job_not_found", "the job is gone"),
-            (412, "drive_not_mounted", "Hugging Face and Drive Cache > Connect Drive"),
+            (
+                412,
+                "drive_not_mounted",
+                "Hugging Face and Drive Cache > Connect Drive",
+            ),
             (504, "drive_sync_timeout", "colab-blender flush"),
             (404, "rescue_not_found", "colab-blender status"),
             (413, "payload_too_large", "64 MiB"),
             (401, "unauthorized", "COLAB_BLENDER_API_KEY"),
         ] {
             let m = msg(status, code);
-            assert!(m.starts_with(&format!("{code} (HTTP {status}): m. ")), "{m}");
+            assert!(
+                m.starts_with(&format!("{code} (HTTP {status}): m. ")),
+                "{m}"
+            );
             assert!(m.contains(needle), "{code}: {m}");
             assert!(!m.contains(".."), "{m}");
         }
