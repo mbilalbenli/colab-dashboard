@@ -662,27 +662,42 @@ pub(super) async fn stop_service_inner(
     stop_service_inner_with_reason(state, service, refresh_usage, PreStopReason::User).await
 }
 
-/// Single stop path for every caller. `reason` selects the Blender pre-stop budget; the
-/// hook itself is wired in by the lifecycle package.
+/// Whether a stop that found the service in `prev` runs the Blender pre-stop hook (flush +
+/// rescue). Running and Error both may hold an unsaved scene on a live VM; a second stop
+/// (`Stopping`), a stop during boot (`Starting`) and a stop of a sleeping service do not.
+pub(crate) fn runs_blender_pre_stop(service: ServiceId, prev: ServiceStatus) -> bool {
+    service == ServiceId::Blender && matches!(prev, ServiceStatus::Running | ServiceStatus::Error)
+}
+
+/// Single stop path for every caller. `reason` selects the Blender pre-stop budget.
+///
+/// Order (plan §2.7): read `prev` and mark `Stopping` (the watchdog, idle stop and the Blender
+/// proxy then leave the service alone) -> Blender pre-stop hook while the tunnel, local port
+/// and worker token still exist -> tear down the tunnel -> `colab stop`.
 pub(super) async fn stop_service_inner_with_reason(
     state: &Arc<AppState>,
     service: ServiceId,
     refresh_usage: bool,
-    _reason: PreStopReason,
+    reason: PreStopReason,
 ) -> Result<(), String> {
-    // Whether a VM may exist for this service; decides if a failed `colab stop` is an error.
-    let had_vm = {
+    let prev = {
         let mut services = state.services.write().await;
         if let Some(rt) = services.get_mut(&service) {
             let prev = rt.status;
             rt.status = ServiceStatus::Stopping;
-            prev != ServiceStatus::Sleeping
+            Some(prev)
         } else {
-            false
+            None
         }
     };
+    // Whether a VM may exist for this service; decides if a failed `colab stop` is an error.
+    let had_vm = prev.is_some_and(|p| p != ServiceStatus::Sleeping);
     state.notify_service_cancel(service);
     state.emit_service_state(service).await;
+
+    if let Some(prev) = prev.filter(|p| runs_blender_pre_stop(service, *p)) {
+        crate::blender_gateway::pre_stop(state, reason, prev).await;
+    }
 
     let any_active_while_stopping = {
         let services = state.services.read().await;
@@ -751,6 +766,17 @@ pub(super) async fn stop_service_inner_with_reason(
             rt.error_message = stop_failure.clone();
             rt.clear_telemetry();
         }
+    }
+    if service == ServiceId::Blender && stop_failure.is_none() {
+        // The VM is gone: its worker token is useless and its scene details are stale. The last
+        // rescue stays visible (and in `blender_last_rescue`). After a failed stop the VM may
+        // still run, so token and dirty state are kept for the retry's rescue.
+        state.set_blender_worker_token(None);
+        let last_rescue = state.blender_last_rescue();
+        state.set_blender_meta(last_rescue.map(|r| crate::state::BlenderRuntimeMeta {
+            last_rescue: Some(r),
+            ..Default::default()
+        }));
     }
     match &stop_failure {
         Some(msg) => {

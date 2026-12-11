@@ -2619,3 +2619,213 @@ sys.exit(0)
         assert!(matches!(evaluate_worker_health(&stub), WorkerHealthEval::Error(_)));
     }
 }
+
+/// Blender lifecycle (WP-L): pre-stop hook wiring, worker token delivery, reattach, GPU mismatch,
+/// Drive mount policy. Every test that can reach `colab` holds `COLAB_PATH_LOCK` with a mock.
+#[cfg(all(test, unix))]
+mod lifecycle_tests {
+    use super::super::tunnel::*;
+    use crate::blender_gateway::PreStopReason;
+    use crate::config::ServiceId;
+    use crate::state::{AppState, ServiceStatus};
+    use crate::test_support::{MockColabPathGuard, COLAB_PATH_LOCK};
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    /// `colab` mock: logs every call (and the stdin of `exec`) to `commands.log`; `exec` fails
+    /// (so a tunnel-less rescue ends at once with `transport_unavailable`), everything else
+    /// succeeds.
+    const RESCUE_EXEC_FAILS_MOCK: &str = r#"#!/usr/bin/env python3
+import os, sys
+base = os.path.dirname(os.path.abspath(__file__))
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+with open(os.path.join(base, "commands.log"), "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+if cmd == "exec":
+    sys.stdin.read()
+    print("[colab] Error: kernel unavailable", file=sys.stderr)
+    sys.exit(1)
+if cmd == "sessions":
+    print("[colab] No active sessions found on server.")
+sys.exit(0)
+"#;
+
+    fn blender_state() -> Arc<AppState> {
+        let cfg = crate::config::AppConfig {
+            notifications_enabled: false,
+            ..Default::default()
+        };
+        AppState::new(cfg)
+    }
+
+    async fn set_blender_status(state: &Arc<AppState>, status: ServiceStatus) {
+        let mut svcs = state.services.write().await;
+        let rt = svcs.get_mut(&ServiceId::Blender).unwrap();
+        rt.status = status;
+        // Nothing listens here, so the hook's fresh /health read fails fast.
+        rt.local_port = crate::test_support::unique_free_port();
+    }
+
+    fn commands(guard: &MockColabPathGuard) -> Vec<String> {
+        std::fs::read_to_string(guard.dir.join("commands.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn stop_runs_blender_pre_stop_once_for_running_and_error_only() {
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        let mock = MockColabPathGuard::new(RESCUE_EXEC_FAILS_MOCK);
+
+        for (prev, expected_calls) in [
+            (ServiceStatus::Running, 1),
+            (ServiceStatus::Error, 1),
+            (ServiceStatus::Sleeping, 0),
+            (ServiceStatus::Stopping, 0),
+            (ServiceStatus::Starting, 0),
+        ] {
+            let state = blender_state();
+            set_blender_status(&state, prev).await;
+            let _ = std::fs::remove_file(mock.dir.join("commands.log"));
+            timeout(Duration::from_secs(30), stop_service(&state, ServiceId::Blender))
+                .await
+                .expect("stop must not hang")
+                .expect("stop succeeds");
+            assert_eq!(
+                state.pre_stop_calls.load(Ordering::Relaxed),
+                expected_calls,
+                "prev={prev:?}"
+            );
+            let cmds = commands(&mock);
+            let exec_idx = cmds.iter().position(|c| c.starts_with("exec "));
+            let stop_idx = cmds
+                .iter()
+                .position(|c| c.starts_with("stop -s colabdash-blender"))
+                .expect("colab stop always runs");
+            if expected_calls == 1 {
+                let exec_idx = exec_idx.expect("unknown dirty state -> tunnel-less rescue exec");
+                assert!(exec_idx < stop_idx, "rescue must run before `colab stop`: {cmds:?}");
+                let rescue = state.blender_last_rescue().expect("rescue recorded");
+                assert_eq!(rescue.reason, "user");
+                assert_eq!(rescue.error.as_deref(), Some("transport_unavailable"));
+            } else {
+                assert!(exec_idx.is_none(), "prev={prev:?}: no rescue: {cmds:?}");
+                assert!(state.blender_last_rescue().is_none());
+            }
+            assert_eq!(
+                state.services.read().await[&ServiceId::Blender].status,
+                ServiceStatus::Sleeping
+            );
+        }
+
+        // Other services never run the Blender hook.
+        let state = blender_state();
+        state
+            .services
+            .write()
+            .await
+            .get_mut(&ServiceId::Flux)
+            .unwrap()
+            .status = ServiceStatus::Running;
+        stop_service(&state, ServiceId::Flux).await.unwrap();
+        assert_eq!(state.pre_stop_calls.load(Ordering::Relaxed), 0);
+        assert!(!runs_blender_pre_stop(ServiceId::Flux, ServiceStatus::Running));
+    }
+
+    #[tokio::test]
+    async fn every_stop_path_passes_its_reason_to_the_pre_stop_hook() {
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        let _mock = MockColabPathGuard::new(RESCUE_EXEC_FAILS_MOCK);
+
+        async fn reason_of(state: &Arc<AppState>) -> String {
+            assert_eq!(state.pre_stop_calls.load(Ordering::Relaxed), 1);
+            state.blender_last_rescue().expect("rescue recorded").reason
+        }
+
+        let state = blender_state();
+        set_blender_status(&state, ServiceStatus::Error).await;
+        stop_service_with_reason(&state, ServiceId::Blender, PreStopReason::Idle)
+            .await
+            .unwrap();
+        assert_eq!(reason_of(&state).await, "idle");
+
+        let state = blender_state();
+        set_blender_status(&state, ServiceStatus::Running).await;
+        stop_services(&state, vec![ServiceId::Blender]).await.unwrap();
+        assert_eq!(reason_of(&state).await, "user");
+
+        let state = blender_state();
+        set_blender_status(&state, ServiceStatus::Running).await;
+        timeout(Duration::from_secs(60), kill_all_vms(&state))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reason_of(&state).await, "kill_all");
+
+        let state = blender_state();
+        set_blender_status(&state, ServiceStatus::Running).await;
+        timeout(
+            Duration::from_secs(60),
+            kill_all_vms_with_reason(&state, PreStopReason::Guardrail),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reason_of(&state).await, "guardrail");
+        assert_eq!(PreStopReason::Guardrail.budget(), Duration::from_secs(60));
+    }
+
+    #[tokio::test]
+    async fn clean_blender_stop_drops_the_worker_token_and_stale_meta_but_keeps_last_rescue() {
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        let _mock = MockColabPathGuard::new(RESCUE_EXEC_FAILS_MOCK);
+        let state = blender_state();
+        set_blender_status(&state, ServiceStatus::Running).await;
+        state.set_blender_worker_token(Some(crate::state::WorkerToken::generate().unwrap()));
+        state.update_blender_meta(|m| {
+            m.blender_version = Some("5.2.5".into());
+            m.busy = true;
+        });
+
+        stop_service(&state, ServiceId::Blender).await.unwrap();
+
+        assert!(state.blender_worker_token().is_none());
+        let meta = state.blender_meta_snapshot().expect("last rescue stays visible");
+        assert_eq!(meta.blender_version, None);
+        assert!(!meta.busy);
+        assert_eq!(meta.last_rescue, state.blender_last_rescue());
+        assert!(meta.last_rescue.is_some());
+    }
+
+    #[tokio::test]
+    async fn failed_blender_stop_keeps_token_and_dirty_state_for_the_retry() {
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        let _mock = MockColabPathGuard::new(
+            r#"#!/usr/bin/env python3
+import sys
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "exec":
+    sys.stdin.read()
+    sys.exit(1)
+if cmd == "stop":
+    print("[colab] Error: HTTP 503 Service Unavailable", file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+"#,
+        );
+        let state = blender_state();
+        set_blender_status(&state, ServiceStatus::Running).await;
+        let token = crate::state::WorkerToken::generate().unwrap();
+        state.set_blender_worker_token(Some(token.clone()));
+        state.update_blender_meta(|m| m.dirty_scene = Some(true));
+
+        let err = stop_service(&state, ServiceId::Blender).await.unwrap_err();
+        assert!(err.starts_with(STOP_FAILED_PREFIX), "{err}");
+        assert_eq!(state.blender_worker_token(), Some(token));
+        assert_eq!(state.blender_meta_snapshot().unwrap().dirty_scene, Some(true));
+    }
+}

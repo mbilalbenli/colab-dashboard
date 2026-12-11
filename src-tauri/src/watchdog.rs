@@ -1,3 +1,4 @@
+use crate::blender_gateway::PreStopReason;
 use crate::colab::{self, LiveSessionInfo, WorkerHealthEval, WorkerHealthResponse};
 use crate::config::ServiceId;
 use crate::process::ManagedChild;
@@ -936,7 +937,7 @@ async fn check_idle_timeouts(state: &Arc<AppState>) {
             .await;
         let st = Arc::clone(state);
         tokio::spawn(async move {
-            if let Err(e) = colab::stop_service(&st, svc).await {
+            if let Err(e) = colab::stop_service_with_reason(&st, svc, PreStopReason::Idle).await {
                 st.push_log(
                     Some(svc),
                     LogLevel::Error,
@@ -958,7 +959,7 @@ fn guardrail_kill_retry_due(state: &AppState) -> bool {
 /// outage, CLI timeout) is reported and the kill is retried on the next usage poll, because a
 /// VM that survived keeps billing even though the guardrail already counts as triggered.
 async fn guardrail_kill_all(state: &Arc<AppState>) {
-    match colab::kill_all_vms(state).await {
+    match colab::kill_all_vms_with_reason(state, PreStopReason::Guardrail).await {
         Ok(()) => state
             .guardrail_kill_pending
             .store(false, std::sync::atomic::Ordering::SeqCst),
