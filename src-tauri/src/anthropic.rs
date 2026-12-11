@@ -16,7 +16,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 pub async fn list_models(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let catalog = state.get_catalog().await;
+    // Blender builds are not chat models (managed through /blender/v1).
+    let catalog: Vec<_> = state
+        .get_catalog()
+        .await
+        .into_iter()
+        .filter(|m| m.service != ServiceId::Blender)
+        .collect();
     let first_id = catalog.first().map(|m| Value::String(m.id.clone())).unwrap_or(Value::Null);
     let last_id = catalog.last().map(|m| Value::String(m.id.clone())).unwrap_or(Value::Null);
 
