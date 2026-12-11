@@ -49,10 +49,12 @@ Colab Dashboard is an open-source desktop application built with **Tauri v2, Rus
 </table>
 
 <details>
-<summary>More screenshots (Settings, Idle Timeouts, Retry &amp; Drive Cache)</summary>
+<summary>More screenshots (Settings, Idle Timeouts, Retry, Drive Cache &amp; own Google OAuth client)</summary>
 <br/>
 <img src="docs/screenshots/settings.png" alt="Settings" />
 </details>
+
+Screenshots show the browser preview with sample data.
 
 ---
 
@@ -83,6 +85,9 @@ Model weights can be cached in Google Drive via `HF_HOME` and `TTS_HOME`, and cu
 - **Redacted diagnostics export:** The `Logs & Diagnostics` page filters live worker and CLI output by service, level, or search query, and exports `.log`, `.json`, or GitHub Issue Markdown reports. Before export, `hf_token`, `api_key`, Bearer tokens, `hf_*` tokens, OAuth codes, and OS home paths are automatically redacted.
 
 ### Blender GPU Pipeline (`blender`)
+
+<img src="docs/screenshots/blender.png" alt="Blender service card with GPU, render device, Blender version, Drive and scene badges (sample data)" width="398" align="right" />
+
 - **CLI:** `colab-dashboard blender <command>` (or the `colab-blender` shortcut) with `status`, `start`, `stop`, `restore`, `exec`, `preview`, `render`, `export`, `scene`, `reset`, `save`, `open`, `push`, `pull`, `ls`, `batch`, `job`, `cancel` and `flush`. `colab-blender --help` lists them; `colab-blender <command> --help` explains one.
 - **Agent skill:** the Blender card's **Install / Update Skill** button installs `colab-blender` for Claude Code, Codex, Antigravity or a custom skills folder; it covers the modeling loop, Blender 5.2/4.5 safe Python and Drive batch recipes.
 - **Safety:** a dedicated Blender API key (`COLAB_BLENDER_API_KEY` or a 0600 key file; never a command-line flag), CORS-free loopback-only gateway routes, a per-launch worker token, and a stop-time rescue copy of unsaved scenes. `exec` runs as root on the VM with your whole Drive mounted, so only run code you trust.
