@@ -165,7 +165,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         shell: bash
         run: |
-          set -uo pipefail
+          set +e -uo pipefail  # expect() checks non-zero exits; the default bash -e would abort on the first
           bin=src-tauri/target/release/colab-dashboard
           export HOME="$RUNNER_TEMP/cli-smoke-home"
           export XDG_CONFIG_HOME="$HOME/.config"
