@@ -1454,6 +1454,93 @@ mod tests {
             .clone()
     }
 
+    /// S13: Blender job code and file names never reach the logs (tracing or the app log),
+    /// while the requests themselves are logged.
+    #[tokio::test]
+    async fn blender_job_code_and_file_names_stay_out_of_the_logs() {
+        let worker = Router::new()
+            .route(
+                "/v1/blender/jobs",
+                post(|| async {
+                    Json(json!({"job_id": "j-s13", "status": "succeeded", "result": {"value": 1}}))
+                }),
+            )
+            .route(
+                "/v1/blender/files/*p",
+                get(|| async { (StatusCode::OK, "blend-bytes") }),
+            );
+        let worker_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker_port = worker_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(worker_listener, worker).await;
+        });
+
+        let capture = global_log_capture();
+        let key = "sk-colab-s13-gateway-key";
+        let state = AppState::new_with_blender_key(
+            AppConfig {
+                auto_wake: false,
+                ..Default::default()
+            },
+            key.to_string(),
+        );
+        state.set_blender_worker_token(Some(crate::state::WorkerToken::from_string(
+            "bwt-0123456789abcdef0123456789abcdef".into(),
+        )));
+        {
+            let mut services = state.services.write().await;
+            let rt = services.get_mut(&ServiceId::Blender).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.tunnel_connected = true;
+            rt.local_port = worker_port;
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = build_api_router_on(Arc::clone(&state), false, Some(addr.port()));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let secret_code = format!("S13_SECRET_CODE_{}", uuid::Uuid::new_v4().simple());
+        let secret_file = format!("s13-secret-name-{}.blend", uuid::Uuid::new_v4().simple());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let job = client
+            .post(format!("http://{addr}/blender/v1/jobs"))
+            .bearer_auth(key)
+            .header("x-request-id", "s13-job")
+            .json(&json!({"type": "exec", "params": {"code": format!("RESULT = '{secret_code}'")}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(job.status(), 200);
+        let file = client
+            .get(format!(
+                "http://{addr}/blender/v1/files/{secret_file}?root=workspace"
+            ))
+            .bearer_auth(key)
+            .header("x-request-id", "s13-file")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(file.status(), 200);
+        assert_eq!(file.text().await.unwrap(), "blend-bytes");
+
+        let out = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        let logged: Vec<Value> = out
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| matches!(v["fields"]["req_id"].as_str(), Some("s13-job" | "s13-file")))
+            .collect();
+        assert_eq!(logged.len(), 2, "both requests are logged: {out}");
+        assert!(logged
+            .iter()
+            .any(|v| v["fields"]["path"] == "/blender/v1/files/{path}"));
+        assert!(!out.contains(&secret_code), "job code leaked into tracing");
+        assert!(!out.contains(&secret_file), "file name leaked into tracing");
+        let app_log = serde_json::to_string(&*state.logs.read().await).unwrap();
+        assert!(!app_log.contains(&secret_code) && !app_log.contains(&secret_file));
+    }
+
     #[tokio::test]
     async fn request_id_is_forwarded_upstream_and_upstream_failures_are_logged_with_it() {
         let seen: Arc<std::sync::Mutex<Vec<Option<String>>>> = Arc::default();
