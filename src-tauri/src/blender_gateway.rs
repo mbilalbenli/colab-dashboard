@@ -53,6 +53,9 @@ const AUTOSAVE_DEPS_NAME: &str = ".autosave.deps.json";
 /// Name `/restore` uploads the rescue file under before opening it (workspace root).
 pub const RESTORE_UPLOAD_NAME: &str = ".restore.blend";
 /// Query keys forwarded to the worker; everything else is dropped.
+/// How long `POST /start` waits for a spawned start to leave Sleeping/Error before answering.
+const START_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+
 const QUERY_ALLOWLIST: [&str; 3] = ["wait_secs", "prefix", "root"];
 
 // ---------------------------------------------------------------------------------------------
@@ -1241,39 +1244,92 @@ async fn start_handler(State(state): State<Arc<AppState>>, body: Bytes) -> Respo
             "Blender is stopping; start it again once `status` reports sleeping.",
             true,
         ),
-        ServiceStatus::Sleeping | ServiceStatus::Error => {
+        prev @ (ServiceStatus::Sleeping | ServiceStatus::Error) => {
             // A start already holding the lock (e.g. a second click) is not doubled.
             let busy = state
                 .start_locks
                 .get(&ServiceId::Blender)
                 .map(|l| l.try_lock().is_err())
                 .unwrap_or(false);
-            if !busy {
-                let st = Arc::clone(&state);
-                tokio::spawn(async move {
-                    if let Err(e) = crate::colab::start_service_with_options(
-                        &st,
-                        ServiceId::Blender,
-                        None,
-                        gpu,
-                        None,
+            if busy {
+                let mut payload = status_payload(&state).await;
+                payload["started"] = json!(false);
+                return (StatusCode::ACCEPTED, Json(payload)).into_response();
+            }
+            let (tx, mut rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+            let st = Arc::clone(&state);
+            tokio::spawn(async move {
+                let res = crate::colab::start_service_with_options(
+                    &st,
+                    ServiceId::Blender,
+                    None,
+                    gpu,
+                    None,
+                )
+                .await;
+                if let Err(e) = &res {
+                    st.push_log(
+                        Some(ServiceId::Blender),
+                        LogLevel::Error,
+                        format!("Failed to start blender: {e}"),
                     )
-                    .await
-                    {
-                        st.push_log(
-                            Some(ServiceId::Blender),
-                            LogLevel::Error,
-                            format!("Failed to start blender: {e}"),
-                        )
-                        .await;
+                    .await;
+                }
+                let _ = tx.send(res);
+            });
+            // Answer only once the start has visibly begun (status left Sleeping/Error) or
+            // ended, so the caller's first `status` poll never sees the stale state and
+            // mistakes it for a failed start.
+            let deadline = tokio::time::Instant::now() + START_SETTLE_TIMEOUT;
+            let mut transitioned = false;
+            let mut finished: Option<Result<(), String>> = None;
+            loop {
+                if blender_status(&state).await != prev {
+                    transitioned = true;
+                    break;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                tokio::select! {
+                    r = &mut rx => {
+                        finished = Some(r.unwrap_or_else(|_| Err("the start task ended unexpectedly".into())));
+                        transitioned = blender_status(&state).await != prev;
+                        break;
                     }
-                });
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+            }
+            if let Some(Err(e)) = &finished {
+                if !transitioned {
+                    // Refused before Starting (e.g. a model that is not allowed): the
+                    // runtime state still shows the previous status, so report the error here.
+                    return start_failed(e);
+                }
             }
             let mut payload = status_payload(&state).await;
-            payload["started"] = json!(!busy);
-            (StatusCode::ACCEPTED, Json(payload)).into_response()
+            if !transitioned && finished.is_none() {
+                // Still in the start prelude after the settle window: it is starting.
+                payload["status"] = json!("starting");
+            }
+            payload["started"] = json!(true);
+            let code = if payload["status"] == json!("running") {
+                StatusCode::OK
+            } else {
+                StatusCode::ACCEPTED
+            };
+            (code, Json(payload)).into_response()
         }
     }
+}
+
+/// `409 start_failed` for a start that was refused before the service left Sleeping/Error.
+fn start_failed(message: &str) -> Response {
+    let body = json!({
+        "error": {"code": "start_failed", "message": message, "retryable": false},
+        "error_code": crate::errors::ErrorCode::classify(message),
+    });
+    (StatusCode::CONFLICT, Json(body)).into_response()
 }
 
 /// Reads the worker's `/health` directly (bypassing the proxy, which refuses while Stopping).

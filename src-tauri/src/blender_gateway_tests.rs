@@ -1164,6 +1164,51 @@ async fn start_validates_gpu_and_does_not_double_start() {
 }
 
 #[tokio::test]
+async fn start_refused_before_starting_reports_the_error_not_the_stale_state() {
+    // A Blender build that is not allowed is refused before the status changes, so the
+    // previous Error (with its old message) is still in the runtime state. /start must
+    // report the new refusal instead of the stale state.
+    let mut cfg = AppConfig::default();
+    let mut bad = crate::config::load_base_catalog()
+        .into_iter()
+        .find(|m| m.service == ServiceId::Blender)
+        .unwrap();
+    bad.id = "blender-unofficial".into();
+    bad.hf_repo = "someone/blender-mod".into();
+    cfg.custom_models.push(bad);
+    cfg.services
+        .get_mut(&ServiceId::Blender)
+        .unwrap()
+        .selected_model_id = "blender-unofficial".into();
+    let state = AppState::new_with_blender_key(cfg, KEY.to_string());
+    set_status(&state, ServiceStatus::Error, unused_port()).await;
+    state
+        .services
+        .write()
+        .await
+        .get_mut(&ServiceId::Blender)
+        .unwrap()
+        .error_message = Some("an older failure".into());
+    let dir = TempDir::new();
+    let app = app(&state, test_env(&dir.0)).await;
+    let (st, _, v) = send(&app, post_json("/blender/v1/start", json!({}))).await;
+    assert_eq!(
+        (st, code(&v)),
+        (StatusCode::CONFLICT, "start_failed"),
+        "{v}"
+    );
+    assert_eq!(v["error_code"], "BLENDER_MODEL_NOT_ALLOWED", "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("someone/blender-mod"),
+        "{v}"
+    );
+    assert_eq!(status_of(&state).await, ServiceStatus::Error);
+}
+
+#[tokio::test]
 async fn stop_refuses_an_unsaved_scene_using_a_fresh_health_read() {
     // The cached details say "clean", but the worker turned dirty a moment ago.
     let worker = Router::new().route(
