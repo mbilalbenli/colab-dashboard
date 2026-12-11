@@ -211,8 +211,9 @@ fn open_external_url(url: String) -> Result<(), errors::CommandError> {
     let valid_url = validate_external_url(&url)?;
     #[cfg(target_os = "linux")]
     {
-        std::process::Command::new("xdg-open")
-            .arg(&valid_url)
+        let mut open = std::process::Command::new("xdg-open");
+        process::scrub_appimage_env_std(&mut open);
+        open.arg(&valid_url)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

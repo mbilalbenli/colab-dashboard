@@ -11,7 +11,91 @@ use tokio::process::{Child, Command};
 /// Set of child process-group ids still owned by the app, reaped on shutdown.
 pub type PgidRegistry = Arc<std::sync::Mutex<HashSet<u32>>>;
 
+/// Colon-separated search-path variables the AppImage runtime prepends AppDir entries to.
+const APPIMAGE_PATH_LIST_VARS: &[&str] = &[
+    "PYTHONPATH",
+    "PERLLIB",
+    "PERL5LIB",
+    "LD_LIBRARY_PATH",
+    "GI_TYPELIB_PATH",
+    "XDG_DATA_DIRS",
+];
+
+/// Single-path variables the AppImage runtime points into the AppDir.
+const APPIMAGE_SINGLE_PATH_VARS: &[&str] = &[
+    "PYTHONHOME",
+    "GIO_MODULE_DIR",
+    "GSETTINGS_SCHEMA_DIR",
+    "GTK_PATH",
+    "GTK_EXE_PREFIX",
+    "GTK_DATA_PREFIX",
+    "GTK_IM_MODULE_FILE",
+    "GDK_PIXBUF_MODULE_FILE",
+];
+
+fn path_is_within(path: &str, root: &str) -> bool {
+    let root = root.trim_end_matches('/');
+    path == root || path.starts_with(&format!("{root}/"))
+}
+
+/// Environment edits that keep an AppImage's bundled runtime out of child processes: `None`
+/// removes the variable, `Some(v)` replaces it. The AppImage launcher exports `PYTHONHOME`,
+/// `PYTHONPATH` and `LD_LIBRARY_PATH` (plus GTK paths) pointing into the read-only AppDir for the
+/// app's own GTK/WebKit stack; inherited by the `colab` CLI (a Python program), `ssh` or `rclone`
+/// they make the system Python abort with "Could not find platform independent libraries" or load
+/// the AppDir's libraries instead of the system ones. Outside an AppImage (`APPDIR` unset) this
+/// returns nothing, and entries that do not live under `APPDIR` are always kept.
+pub(crate) fn appimage_env_changes(
+    get: impl Fn(&str) -> Option<String>,
+) -> Vec<(&'static str, Option<String>)> {
+    let Some(appdir) = get("APPDIR").filter(|v| !v.trim().is_empty()) else {
+        return Vec::new();
+    };
+    let mut changes = Vec::new();
+    for name in APPIMAGE_SINGLE_PATH_VARS {
+        if get(name).is_some_and(|v| path_is_within(&v, &appdir)) {
+            changes.push((*name, None));
+        }
+    }
+    for name in APPIMAGE_PATH_LIST_VARS {
+        let Some(value) = get(name) else { continue };
+        let kept: Vec<&str> = value
+            .split(':')
+            .filter(|entry| !entry.is_empty() && !path_is_within(entry, &appdir))
+            .collect();
+        if kept.len() != value.split(':').filter(|e| !e.is_empty()).count() {
+            changes.push((*name, if kept.is_empty() { None } else { Some(kept.join(":")) }));
+        }
+    }
+    changes
+}
+
+fn apply_env_changes(cmd: &mut Command, changes: Vec<(&'static str, Option<String>)>) {
+    for (name, value) in changes {
+        match value {
+            Some(v) => cmd.env(name, v),
+            None => cmd.env_remove(name),
+        };
+    }
+}
+
+/// Strips the AppImage runtime's library/interpreter paths from a child's environment.
+pub fn scrub_appimage_env(cmd: &mut Command) {
+    apply_env_changes(cmd, appimage_env_changes(|k| std::env::var(k).ok()));
+}
+
+/// `std::process::Command` flavour of [`scrub_appimage_env`].
+pub fn scrub_appimage_env_std(cmd: &mut std::process::Command) {
+    for (name, value) in appimage_env_changes(|k| std::env::var(k).ok()) {
+        match value {
+            Some(v) => cmd.env(name, v),
+            None => cmd.env_remove(name),
+        };
+    }
+}
+
 pub fn configure_process_group(cmd: &mut Command) {
+    scrub_appimage_env(cmd);
     #[cfg(unix)]
     {
         cmd.process_group(0).kill_on_drop(true);
@@ -26,6 +110,7 @@ pub fn configure_process_group(cmd: &mut Command) {
 }
 
 pub fn configure_detached_session(cmd: &mut Command) {
+    scrub_appimage_env(cmd);
     #[cfg(unix)]
     {
         cmd.kill_on_drop(true);
@@ -545,5 +630,79 @@ mod tests {
             assert!(!is_process_group_alive_unix(0));
             assert!(!is_process_group_alive_unix(1));
         }
+    }
+
+    fn env_of(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        let map: std::collections::HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |k| map.get(k).cloned()
+    }
+
+    #[test]
+    fn appimage_env_changes_is_empty_outside_an_appimage() {
+        let changes = appimage_env_changes(env_of(&[
+            ("PYTHONHOME", "/opt/python"),
+            ("LD_LIBRARY_PATH", "/opt/lib"),
+        ]));
+        assert!(changes.is_empty());
+    }
+
+    #[test]
+    fn appimage_env_changes_drops_appdir_paths_and_keeps_user_ones() {
+        let changes = appimage_env_changes(env_of(&[
+            ("APPDIR", "/tmp/.mount_colabX"),
+            ("PYTHONHOME", "/tmp/.mount_colabX/usr/"),
+            ("PYTHONPATH", "/tmp/.mount_colabX/usr/share/pyshared/:/home/me/pylib"),
+            (
+                "LD_LIBRARY_PATH",
+                "/tmp/.mount_colabX/usr/lib/:/tmp/.mount_colabX/lib64/:",
+            ),
+            ("GTK_PATH", "/tmp/.mount_colabX//usr/lib/gtk-3.0"),
+            ("GIO_MODULE_DIR", "/usr/lib/gio/modules"),
+            (
+                "XDG_DATA_DIRS",
+                "/tmp/.mount_colabX/usr/share:/usr/share:/usr/local/share",
+            ),
+        ]));
+        let get = |name: &str| changes.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
+        assert_eq!(get("PYTHONHOME"), Some(None));
+        assert_eq!(get("PYTHONPATH"), Some(Some("/home/me/pylib".to_string())));
+        assert_eq!(get("LD_LIBRARY_PATH"), Some(None));
+        assert_eq!(get("GTK_PATH"), Some(None));
+        assert_eq!(get("GIO_MODULE_DIR"), None, "a system path must stay untouched");
+        assert_eq!(
+            get("XDG_DATA_DIRS"),
+            Some(Some("/usr/share:/usr/local/share".to_string()))
+        );
+    }
+
+    #[test]
+    fn appimage_env_changes_does_not_match_sibling_directories() {
+        let changes = appimage_env_changes(env_of(&[
+            ("APPDIR", "/tmp/.mount_colab"),
+            ("LD_LIBRARY_PATH", "/tmp/.mount_colab2/lib"),
+        ]));
+        assert!(changes.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scrubbed_child_does_not_inherit_appimage_python_home() {
+        let mut cmd = Command::new("sh");
+        cmd.env("PYTHONHOME", "/tmp/.mount_colabX/usr/")
+            .env("LD_LIBRARY_PATH", "/tmp/.mount_colabX/usr/lib/:/opt/keep")
+            .args(["-c", "printf '%s|%s' \"${PYTHONHOME-unset}\" \"$LD_LIBRARY_PATH\""]);
+        apply_env_changes(
+            &mut cmd,
+            appimage_env_changes(env_of(&[
+                ("APPDIR", "/tmp/.mount_colabX"),
+                ("PYTHONHOME", "/tmp/.mount_colabX/usr/"),
+                ("LD_LIBRARY_PATH", "/tmp/.mount_colabX/usr/lib/:/opt/keep"),
+            ])),
+        );
+        let out = cmd.output().await.expect("sh runs");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "unset|/opt/keep");
     }
 }
