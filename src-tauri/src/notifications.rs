@@ -62,7 +62,8 @@ pub struct NotificationPayload {
     pub urgency: NotificationUrgency,
 }
 
-fn service_label(service: ServiceId, is_tr: bool) -> &'static str {
+/// Service name as the app shows it on its cards and in the sidebar; shared with the tray.
+pub(crate) fn service_label(service: ServiceId, is_tr: bool) -> &'static str {
     match (service, is_tr) {
         (ServiceId::QwenVl, true) => "Sohbet & Görüş",
         (ServiceId::QwenVl, false) => "Chat & Vision",

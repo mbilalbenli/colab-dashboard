@@ -57,13 +57,10 @@ fn round1(v: Option<f64>) -> Option<f64> {
     v.filter(|x| x.is_finite()).map(|x| (x * 10.0).round() / 10.0)
 }
 
-fn service_display_name(svc: ServiceId) -> &'static str {
-    match svc {
-        ServiceId::QwenVl => "Qwen VL",
-        ServiceId::Flux => "FLUX",
-        ServiceId::TtsTr => "TTS",
-        ServiceId::Blender => "Blender",
-    }
+/// Same names as the service cards and notifications, so the tray does not call the image
+/// studio "FLUX" while the window calls it "Image Studio".
+fn service_display_name(svc: ServiceId, turkish: bool) -> &'static str {
+    crate::notifications::service_label(svc, turkish)
 }
 
 fn summary_from_vm_resources(
@@ -119,7 +116,7 @@ pub async fn collect_tray_summary(state: &AppState) -> TraySummary {
         }
 
         let label = match (m.service, m.name.as_deref(), m.origin) {
-            (Some(svc), _, _) => service_display_name(svc).to_string(),
+            (Some(svc), _, _) => service_display_name(svc, turkish).to_string(),
             (None, Some(name), _) if !name.trim().is_empty() => name.trim().to_string(),
             (None, _, MachineOrigin::External) => {
                 if turkish { "Harici notebook" } else { "External notebook" }.to_string()
@@ -205,7 +202,7 @@ pub async fn collect_tray_summary(state: &AppState) -> TraySummary {
                 }
                 .to_string();
                 entries.push(summary_from_vm_resources(
-                    service_display_name(svc).to_string(),
+                    service_display_name(svc, turkish).to_string(),
                     status,
                     rt.resources.as_ref(),
                 ));
@@ -285,7 +282,8 @@ pub fn format_tooltip(summary: &TraySummary) -> String {
 
     if let Some(cu) = summary.balance_cu {
         if let Some(rate) = summary.burn_rate_per_hour.filter(|r| *r > 0.0) {
-            lines.push(format!("CU: {:.1} (-{:.1}/h)", cu, rate));
+            let per_hour = if summary.turkish { "sa" } else { "h" };
+            lines.push(format!("CU: {:.1} (-{:.1}/{per_hour})", cu, rate));
         } else {
             lines.push(format!("CU: {:.1}", cu));
         }
@@ -697,6 +695,25 @@ sys.exit(0)
             turkish: true,
         };
         assert!(format_tooltip(&summary).starts_with("Colab Dashboard — 1 aktif makine"));
+
+        // The burn rate uses the Turkish hour unit, like the app's "CU/sa".
+        let burning = TraySummary {
+            active_count: 1,
+            balance_cu: Some(84.2),
+            burn_rate_per_hour: Some(11.7),
+            machines: vec![],
+            turkish: true,
+        };
+        assert!(format_tooltip(&burning).contains("CU: 84.2 (-11.7/sa)"));
+    }
+
+    #[test]
+    fn tray_names_services_like_the_cards_and_notifications() {
+        assert_eq!(service_display_name(ServiceId::Flux, true), "Görsel Stüdyosu");
+        assert_eq!(service_display_name(ServiceId::Flux, false), "Image Studio");
+        assert_eq!(service_display_name(ServiceId::QwenVl, false), "Chat & Vision");
+        assert_eq!(service_display_name(ServiceId::TtsTr, true), "Türkçe TTS");
+        assert_eq!(service_display_name(ServiceId::Blender, false), "Blender 3D");
     }
 
     #[test]
@@ -806,10 +823,10 @@ sys.exit(0)
         // ep-1 (QwenVl) + ep-ext (External) + Flux (Starting, not yet in machines.last) = 3
         assert_eq!(summary.active_count, 3);
         assert_eq!(summary.machines.len(), 3);
-        assert_eq!(summary.machines[0].label, "Qwen VL");
+        assert_eq!(summary.machines[0].label, "Chat & Vision");
         assert_eq!(summary.machines[0].gpu_pct, Some(55.0));
         assert_eq!(summary.machines[0].vram_used_gb, Some(16.0));
         assert_eq!(summary.machines[1].label, "External notebook");
-        assert_eq!(summary.machines[2].label, "FLUX");
+        assert_eq!(summary.machines[2].label, "Image Studio");
     }
 }
