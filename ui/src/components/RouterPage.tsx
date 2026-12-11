@@ -99,6 +99,8 @@ export const RouterPage: React.FC<RouterPageProps> = ({
                 <button
                   type="button"
                   className="btn btn-sm"
+                  aria-label={`${t.snippets.copy}: ${ep.label}`}
+                  title={`${t.snippets.copy}: ${ep.label}`}
                   onClick={() => void copyText(ep.id, ep.url)}
                 >
                   <CopyIcon status={statusFor(ep.id)} t={t} />
@@ -117,6 +119,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
           <div className="field">
             <label>{t.settings.apiPort}</label>
             <input
+              aria-label={t.settings.apiPort}
               className="input"
               type="number"
               min={1024}
@@ -130,6 +133,7 @@ export const RouterPage: React.FC<RouterPageProps> = ({
             <label>{t.settings.apiKey}</label>
             <div style={{ display: 'flex', gap: 6 }}>
               <input
+                aria-label={t.settings.apiKey}
                 className="input"
                 type={showKey ? 'text' : 'password'}
                 value={apiKeyDraft}
@@ -187,6 +191,8 @@ export const RouterPage: React.FC<RouterPageProps> = ({
             <button
               type="button"
               className="btn btn-sm"
+              aria-label={`${t.snippets.copy}: Claude Code`}
+              title={`${t.snippets.copy}: Claude Code`}
               onClick={() => void copyText('claude', claudeCodeSnippet)}
             >
               <CopyIcon status={statusFor('claude')} t={t} />
@@ -201,6 +207,8 @@ export const RouterPage: React.FC<RouterPageProps> = ({
             <button
               type="button"
               className="btn btn-sm"
+              aria-label={`${t.snippets.copy}: Codex`}
+              title={`${t.snippets.copy}: Codex`}
               onClick={() => void copyText('codex', codexSnippet)}
             >
               <CopyIcon status={statusFor('codex')} t={t} />

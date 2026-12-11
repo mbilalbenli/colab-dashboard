@@ -435,7 +435,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
                       <button
                         type="button"
                         className="ref-thumb-remove"
-                        aria-label={`Remove ${item.name}`}
+                        aria-label={t.flux.removeRef.replace('{name}', item.name)}
                         onClick={(e) => {
                           e.stopPropagation();
                           setRefImages((prev) => prev.filter((x) => x.id !== item.id));
@@ -454,6 +454,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
           <div className="field">
             <label>{t.flux.promptLabel}</label>
             <textarea
+              aria-label={t.flux.promptLabel}
               className="textarea"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
@@ -464,6 +465,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
           <div className="field">
             <label>{t.flux.negativeLabel}</label>
             <input
+              aria-label={t.flux.negativeLabel}
               className="input"
               value={negativePrompt}
               onChange={(e) => setNegativePrompt(e.target.value)}
@@ -489,6 +491,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
               </label>
               <input
                 type="range"
+                aria-label={t.flux.stepsLabel}
                 min={1}
                 max={50}
                 value={steps}
@@ -502,6 +505,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
             <div className="field">
               <label>{t.flux.seedLabel}</label>
               <input
+                aria-label={t.flux.seedLabel}
                 className="input"
                 type="number"
                 value={seed}
@@ -513,6 +517,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
             <div className="field">
               <label>{t.flux.loraLabel}</label>
               <input
+                aria-label={t.flux.loraLabel}
                 className="input"
                 value={loraRepo}
                 onChange={(e) => setLoraRepo(e.target.value)}
@@ -595,6 +600,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
                         <button
                           type="button"
                           className="btn btn-sm btn-ghost"
+                          aria-label={t.flux.reusePrompt}
                           title={t.flux.reusePrompt}
                           onClick={() => reuseImage(img)}
                         >
@@ -603,6 +609,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
                         <button
                           type="button"
                           className="btn btn-sm"
+                          aria-label={t.flux.downloadPng}
                           title={t.flux.downloadPng}
                           onClick={() => downloadImage(img)}
                         >
@@ -611,6 +618,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
                         <button
                           type="button"
                           className="btn btn-sm btn-ghost"
+                          aria-label={t.flux.deleteImage}
                           title={t.flux.deleteImage}
                           onClick={() => void handleDeleteImage(img.id)}
                         >

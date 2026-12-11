@@ -276,6 +276,7 @@ export const AccountsSection: React.FC<AccountsSectionProps> = ({
             <label>{t.accounts.oauthManualLabel}</label>
             <div style={{ display: 'flex', gap: 6 }}>
               <input
+                aria-label={t.accounts.oauthManualLabel}
                 className="input"
                 value={manualOAuthInput}
                 onChange={(e) => setManualOAuthInput(e.target.value)}

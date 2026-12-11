@@ -451,6 +451,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <label>{t.settings.apiKey}</label>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <input
+                  aria-label={t.settings.apiKey}
                   className="input"
                   type={showApiKey ? 'text' : 'password'}
                   data-testid="settings-api-key-input"
@@ -581,6 +582,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <div className="field">
                 <label>{t.settings.dailyCuLimit}</label>
                 <input
+                  aria-label={t.settings.dailyCuLimit}
                   className="input"
                   type="number"
                   min={0}
@@ -599,6 +601,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <div className="field">
                 <label>{t.settings.sessionCuLimit}</label>
                 <input
+                  aria-label={t.settings.sessionCuLimit}
                   className="input"
                   type="number"
                   min={0}

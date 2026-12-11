@@ -285,6 +285,8 @@ export interface Translations {
   };
   chat: {
     title: string;
+    /** Screen-reader name of the message box (its placeholder is a hint, not a name). */
+    messageLabel: string;
     newChat: string;
     untitledChat: string;
     threadsToggle: string;
@@ -377,6 +379,8 @@ export interface Translations {
     reusePrompt: string;
     deleteImage: string;
     refImagesLabel: string;
+    /** Screen-reader name of a reference thumbnail's remove button; `{name}` is the file name. */
+    removeRef: string;
     refDropHint: string;
     refBrowse: string;
     refLimitError: string;
@@ -1049,6 +1053,7 @@ export const translations: Record<Language, Translations> = {
     },
     chat: {
       title: 'Sohbet & Görüş',
+      messageLabel: 'Mesaj',
       newChat: 'Yeni Sohbet',
       untitledChat: 'Yeni Sohbet',
       threadsToggle: 'Sohbetler',
@@ -1141,6 +1146,7 @@ export const translations: Record<Language, Translations> = {
       reusePrompt: 'Tekrar Kullan',
       deleteImage: 'Sil',
       refImagesLabel: 'Referans Görseller',
+      removeRef: '{name} görselini kaldır',
       refDropHint: 'Sürükleyip bırakın veya dosya seçin',
       refBrowse: 'Dosya Seç',
       refLimitError: 'En fazla {max} referans görsel eklenebilir.',
@@ -1845,6 +1851,7 @@ export const translations: Record<Language, Translations> = {
     },
     chat: {
       title: 'Chat & Vision',
+      messageLabel: 'Message',
       newChat: 'New Chat',
       untitledChat: 'New Chat',
       threadsToggle: 'Threads',
@@ -1937,6 +1944,7 @@ export const translations: Record<Language, Translations> = {
       reusePrompt: 'Reuse',
       deleteImage: 'Delete',
       refImagesLabel: 'Reference Images',
+      removeRef: 'Remove {name}',
       refDropHint: 'Drop images here or browse',
       refBrowse: 'Browse',
       refLimitError: 'Maximum {max} reference images allowed.',

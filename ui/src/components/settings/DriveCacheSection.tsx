@@ -147,6 +147,7 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
         <label>{t.settings.hfToken}</label>
         <div style={{ display: 'flex', gap: 6 }}>
           <input
+            aria-label={t.settings.hfToken}
             className="input"
             type={showHfToken ? 'text' : 'password'}
             value={draft.hf_token ?? ''}
@@ -252,6 +253,7 @@ export const DriveCacheSection: React.FC<DriveCacheSectionProps> = ({
       <div className="field">
         <label>{t.settings.driveCachePath}</label>
         <input
+          aria-label={t.settings.driveCachePath}
           className="input"
           disabled={!draft.use_drive_cache}
           value={draft.drive_cache_path}

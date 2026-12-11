@@ -127,6 +127,9 @@ describe('ChatPlayground', () => {
     );
     expect(await screen.findByText(t.chat.emptyTitle)).toBeInTheDocument();
     expect(screen.getByText(t.chat.emptyWakeHint)).toBeInTheDocument();
+    // The message box and the icon-only buttons have names, not just placeholders or tooltips.
+    expect(screen.getByRole('textbox', { name: t.chat.messageLabel })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: t.chat.attachImage })).toBeInTheDocument();
 
     rerender(
       <ChatPlayground

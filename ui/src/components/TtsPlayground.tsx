@@ -214,6 +214,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
             <div className="field">
               <label>{t.tts.voiceLabel}</label>
               <input
+                aria-label={t.tts.voiceLabel}
                 className="input"
                 value={voice}
                 onChange={(e) => setVoice(e.target.value)}
@@ -234,6 +235,7 @@ export const TtsPlayground: React.FC<TtsPlaygroundProps> = ({
           <div className="field">
             <label>{t.tts.textLabel}</label>
             <textarea
+              aria-label={t.tts.textLabel}
               className="textarea"
               style={{ minHeight: 110 }}
               value={text}

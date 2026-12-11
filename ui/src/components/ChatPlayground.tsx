@@ -248,6 +248,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
             type="button"
             className="btn btn-ghost btn-icon"
             onClick={() => setSidebarOpen((v) => !v)}
+            aria-label={t.chat.threadsToggle}
             title={t.chat.threadsToggle}
           >
             {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
@@ -310,6 +311,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
                           type="button"
                           className="btn btn-ghost btn-icon"
                           style={{ width: 22, height: 22 }}
+                          aria-label={t.chat.rename}
                           title={t.chat.rename}
                           onClick={() => {
                             setEditingId(th.id);
@@ -322,6 +324,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
                           type="button"
                           className="btn btn-ghost btn-icon"
                           style={{ width: 22, height: 22 }}
+                          aria-label={t.chat.deleteChat}
                           title={t.chat.deleteChat}
                           onClick={() =>
                             void chatManager.deleteThread(
@@ -374,6 +377,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
               type="button"
               className={`btn btn-sm ${showSystemPrompt ? 'btn-primary' : ''}`}
               onClick={() => setShowSystemPrompt((v) => !v)}
+              aria-expanded={showSystemPrompt}
               title={t.chat.systemPrompt}
             >
               <SlidersHorizontal size={13} />
@@ -397,6 +401,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
             <div className="field chat-settings-prompt">
               <label>{t.chat.systemPrompt}</label>
               <input
+                aria-label={t.chat.systemPrompt}
                 className="input"
                 style={{ fontSize: 12 }}
                 value={activeThread.system_prompt}
@@ -561,6 +566,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
               className="btn"
               style={{ height: 42 }}
               onClick={() => fileInputRef.current?.click()}
+              aria-label={t.chat.attachImage}
               title={t.chat.attachImage}
             >
               <ImagePlus size={16} />
@@ -568,6 +574,7 @@ export const ChatPlayground: React.FC<ChatPlaygroundProps> = ({
 
             <textarea
               className="textarea"
+              aria-label={t.chat.messageLabel}
               style={{ minHeight: 42, maxHeight: 140, height: 42 }}
               value={input}
               onChange={(e) => setInput(e.target.value)}
