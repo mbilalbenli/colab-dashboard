@@ -22,6 +22,7 @@ impl Fake {
         std::fs::create_dir_all(&dir).unwrap();
         let script = format!(
             r#"#!/bin/sh
+[ "$1" = "--fake-probe" ] && exit 0
 dir='{dir}'
 printf '%s\n' "$@" > "$dir/argv.txt"
 printf 'id=%s\nsecret=%s\n' "${{RCLONE_DRIVE_CLIENT_ID-<unset>}}" "${{RCLONE_DRIVE_CLIENT_SECRET-<unset>}}" > "$dir/env.txt"
@@ -52,6 +53,7 @@ esac
         let bin = dir.join("rclone");
         std::fs::write(&bin, script).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        wait_until_executable(&bin);
         Fake { dir }
     }
 
@@ -80,6 +82,26 @@ esac
 
     async fn run(&self, client: Option<&DriveOauthClient>, wait: Duration) -> Result<(), String> {
         run_rclone_drive_setup(self.program().as_os_str(), &self.conf(), client, wait).await
+    }
+}
+
+/// A script that was just written cannot be executed while any process still holds it open for
+/// writing (`ETXTBSY`). The suite spawns subprocesses from many threads, and a child forked by
+/// another test between this file's `open` and `close` keeps that descriptor until its own
+/// `exec`. Once one run gets through, no writer is left and none can appear.
+fn wait_until_executable(bin: &Path) {
+    const ETXTBSY: i32 = 26;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match std::process::Command::new(bin).arg("--fake-probe").status() {
+            Err(e) if e.raw_os_error() == Some(ETXTBSY) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            other => {
+                assert!(other.expect("fake rclone must start").success());
+                return;
+            }
+        }
     }
 }
 
