@@ -398,7 +398,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
 
     await waitFor(() => {
       expect(screen.getByText('142.3')).toBeInTheDocument();
-      expect(screen.getByText('3.57 CU/hr')).toBeInTheDocument();
+      expect(screen.getByText('3.57 CU/h')).toBeInTheDocument();
       expect(screen.getByTestId('topbar-guardrail-warn')).toHaveTextContent(
         'Session CU guardrail triggered'
       );
@@ -1078,7 +1078,9 @@ describe('App Tauri IPC & Live Events Integration', () => {
     expect(banner).toHaveTextContent('https://accounts.google.com/o/oauth2/auth?global=1');
     expect(screen.getByTestId('service-drive-auth-qwen_vl')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Chat & Vision/i }));
+    await user.click(
+      within(screen.getByRole('navigation')).getByRole('button', { name: /Chat & Vision/i })
+    );
     expect(screen.getByTestId('global-drive-auth-banner')).toBeInTheDocument();
     expect(await screen.findByTestId('wake-drive-auth-box')).toHaveTextContent(
       'https://accounts.google.com/o/oauth2/auth?global=1'
@@ -1236,7 +1238,9 @@ describe('App Tauri IPC & Live Events Integration', () => {
     await user.click(drawer.querySelector('.modal-header button') as HTMLButtonElement);
 
     // Navigate to FLUX Playground and verify live Tauri fetch hits /openai/v1 with Bearer key
-    await user.click(screen.getByRole('button', { name: /Image Studio/i }));
+    await user.click(
+      within(screen.getByRole('navigation')).getByRole('button', { name: /Image Studio/i })
+    );
     await user.type(await screen.findByPlaceholderText(/Cinematic cyberpunk/i), 'Test prompt');
     await user.click(screen.getByRole('button', { name: 'Generate' }));
 
@@ -2005,7 +2009,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
       act(() => {
         for (let i = 0; i < 600; i++) emit('log-appended', logEntry(i, i < 100 ? 'flux' : 'qwen_vl'));
       });
-      await user.click(within(consoleSection()).getByRole('button', { name: 'FLUX' }));
+      await user.click(within(consoleSection()).getByRole('button', { name: 'Image Studio' }));
       expect(consoleLines()).toHaveLength(0);
 
       act(() => emit('log-appended', logEntry(600, 'flux')));
@@ -2016,7 +2020,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
       await user.click(navButton(translationsEn.nav.logs));
       await user.click(navButton(translationsEn.nav.dashboard));
       expect(
-        within(consoleSection()).getByRole('button', { name: 'FLUX' })
+        within(consoleSection()).getByRole('button', { name: 'Image Studio' })
       ).toHaveAttribute('aria-pressed', 'true');
       expect(consoleLines()).toHaveLength(1);
     });
@@ -2029,7 +2033,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
       render(<App />);
       await waitFor(() => expect(consoleLines()).toHaveLength(3));
 
-      await user.click(within(consoleSection()).getByRole('button', { name: 'FLUX' }));
+      await user.click(within(consoleSection()).getByRole('button', { name: 'Image Studio' }));
       await user.click(
         within(consoleSection()).getByRole('button', { name: translationsEn.dashboard.logsClear })
       );

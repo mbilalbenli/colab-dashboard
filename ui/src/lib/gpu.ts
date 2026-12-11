@@ -56,7 +56,8 @@ export function buildGpuOptions(
   currentGpu: GpuType,
   model: ModelEntry | undefined,
   eligibleGpus: GpuType[] | null,
-  occupiedGpus: GpuType[] = []
+  occupiedGpus: GpuType[] = [],
+  busyLabel = 'busy'
 ): DarkSelectOption[] {
   const allowed = GPU_SPECS.filter((spec) => {
     if (spec.id === currentGpu) return true;
@@ -70,7 +71,7 @@ export function buildGpuOptions(
     const isOccupied = occupiedGpus.includes(spec.id);
     let badge = `${spec.vramGb} GB`;
     if (isOccupied) {
-      badge = `${spec.vramGb} GB · busy`;
+      badge = `${spec.vramGb} GB · ${busyLabel}`;
     } else if (isRecommended) {
       badge = `${spec.vramGb} GB ★`;
     } else if (isInsufficient) {
@@ -78,7 +79,9 @@ export function buildGpuOptions(
     }
     return {
       value: spec.id,
-      label: spec.label,
+      // The short id ("A100") fits the narrow select beside its VRAM badge; the full
+      // "NVIDIA A100" was cut to "NVIDIA …" on every card.
+      label: spec.id,
       badge,
     };
   });

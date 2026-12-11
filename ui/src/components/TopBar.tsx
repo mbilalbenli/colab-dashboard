@@ -361,8 +361,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Flame size={12} color="#f59e0b" />
             <span className="topbar-rate">
               {usage.usage_rate_per_hour != null
-                ? `${formatNumber(usage.usage_rate_per_hour, t.locale, 2)} CU/hr`
-                : `${formatNumber(0, t.locale, 2)} CU/hr`}
+                ? `${formatNumber(usage.usage_rate_per_hour, t.locale, 2)} ${t.common.cuPerHour}`
+                : `${formatNumber(0, t.locale, 2)} ${t.common.cuPerHour}`}
             </span>
             <span className="sr-only" data-testid="topbar-cu-meta">
               {t.topbar.dailyShort}: {formatNumber(usage.daily_cu_spent, t.locale, 1)} · {t.topbar.sessionShort}:{' '}
@@ -401,10 +401,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <Activity size={13} color={totalVms > 0 ? '#10b981' : '#64748b'} />
             <strong className="topbar-vm-count">{totalVms}</strong>
-            {activeVmResourceSummary.length === 0 ? (
-              <span className="topbar-vm-empty">{t.topbar.activeVms}</span>
-            ) : (
-              activeVmResourceSummary.map((vm) => {
+            {/* The unit never shrinks: on a narrow window the resource chips give way first. */}
+            <span className="topbar-vm-unit">{t.topbar.activeVms}</span>
+            {activeVmResourceSummary.map((vm) => {
                 const full = [
                   vm.gpu,
                   vm.vram && `VRAM ${vm.vram}`,
@@ -429,8 +428,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   {vm.cpu && <span>{vm.cpu}</span>}
                 </span>
                 );
-              })
-            )}
+              })}
           </div>
 
           <div className="api-menu-wrap" ref={apiMenuRef} style={{ display: 'none' }}>

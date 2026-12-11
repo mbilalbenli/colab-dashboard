@@ -161,7 +161,13 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
   const isActive = isRunning || isTransitioning;
   const selectedModel = models.find((m) => m.id === config.selected_model_id);
   const currentGpuSpec = getGpuSpec(config.gpu);
-  const gpuOptions = buildGpuOptions(config.gpu, selectedModel, eligibleGpus, occupiedGpus);
+  const gpuOptions = buildGpuOptions(
+    config.gpu,
+    selectedModel,
+    eligibleGpus,
+    occupiedGpus,
+    t.services.gpuBusy
+  );
   const vramInsufficient =
     selectedModel != null && currentGpuSpec.vramGb < selectedModel.vram_gb;
   const fallbackGpuButtons = getFallbackGpuButtons(
@@ -339,7 +345,11 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
           <label>{t.services.highRam}</label>
           <div className="toggle-row" style={{ height: 36 }}>
             <span className="toggle-label" style={{ fontSize: 12 }}>
-              {!currentGpuSpec.supportsHighMem ? '—' : config.high_mem ? 'ON' : 'OFF'}
+              {!currentGpuSpec.supportsHighMem
+                ? '—'
+                : config.high_mem
+                  ? t.services.highRamOn
+                  : t.services.highRamOff}
             </span>
             <button
               type="button"
@@ -383,7 +393,7 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
                 type="button"
                 className={`btn btn-sm${selected ? ' btn-primary' : ''}`}
                 disabled={isActive}
-                title={`${spec.label} (${spec.vramGb} GB)${busyOther ? ' · busy' : ''}`}
+                title={`${spec.label} (${spec.vramGb} GB)${busyOther ? ` · ${t.services.gpuBusy}` : ''}`}
                 onClick={() => {
                   const next = selected
                     ? currentRetry.filter((g) => g !== spec.id)

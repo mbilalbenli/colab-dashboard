@@ -337,7 +337,7 @@ export const TrayDetailView: React.FC = () => {
       : '—';
   const burnText =
     usage?.usage_rate_per_hour != null && usage.usage_rate_per_hour > 0
-      ? `-${formatNumber(usage.usage_rate_per_hour, t.locale, 1)} CU/h`
+      ? `-${formatNumber(usage.usage_rate_per_hour, t.locale, 1)} ${t.common.cuPerHour}`
       : t.tray.idle;
 
   return (

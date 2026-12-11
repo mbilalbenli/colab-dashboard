@@ -50,10 +50,10 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
 
   const serviceOptions: DarkSelectOption[] = [
     { value: 'all', label: t.logsPage.allServices },
-    { value: 'qwen_vl', label: 'Qwen 2.5' },
-    { value: 'flux', label: 'FLUX' },
-    { value: 'tts_tr', label: 'TTS TR' },
-    { value: 'blender', label: 'Blender' },
+    { value: 'qwen_vl', label: t.services.qwen_vl.title },
+    { value: 'flux', label: t.services.flux.title },
+    { value: 'tts_tr', label: t.services.tts_tr.title },
+    { value: 'blender', label: t.services.blender.title },
     { value: 'system', label: t.logsPage.systemService },
   ];
 
@@ -245,7 +245,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
       >
         <div className="console-header" data-tour="logs-filters">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', flex: 1 }}>
-            <div style={{ width: 155 }}>
+            <div style={{ width: 172 }}>
               <DarkSelect
                 value={serviceFilter}
                 options={serviceOptions}

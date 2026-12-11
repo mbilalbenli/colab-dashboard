@@ -76,6 +76,33 @@ function makeAccounts(): ColabAccountSummary[] {
 describe('TopBar', () => {
   const t = translations.en;
 
+  it('shows the burn rate with the Turkish unit and keeps the VM unit beside the count while VMs run', () => {
+    const tr = translations.tr;
+    render(
+      <TopBar
+        usage={makeUsage({ balance_cu: 142.3, usage_rate_per_hour: 3.57 })}
+        usageLoading={false}
+        activeVms={1}
+        services={makeServices({
+          qwen_vl: { status: 'running', resources: { gpu_name: 'NVIDIA L4' } },
+        })}
+        apiBaseUrl="http://127.0.0.1:8765/v1"
+        completedTourSections={[]}
+        accounts={makeAccounts()}
+        activeAccountId="acc-1"
+        t={tr}
+        onStopServices={vi.fn().mockResolvedValue(undefined)}
+        onRefreshUsage={vi.fn().mockResolvedValue(undefined)}
+        onStartTourSection={vi.fn()}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    expect(screen.getByText('3,57 CU/sa')).toBeInTheDocument();
+    const bar = screen.getByTestId('topbar-vm-resources');
+    expect(bar.querySelectorAll('[data-testid="topbar-vm-chip"]').length).toBe(1);
+    expect(bar.querySelector('.topbar-vm-unit')).toHaveTextContent(tr.topbar.activeVms);
+  });
+
   it('renders live CU balance, burn rate, daily/session spent, last refreshed, and active VMs', () => {
     const { container } = render(
       <TopBar
@@ -108,7 +135,7 @@ describe('TopBar', () => {
     expect(cuPill).toHaveTextContent('142.3');
     expect(cuPill).toHaveAttribute('title', expect.stringContaining('2026-11-28T12:05:30Z'));
     expect(screen.getByTestId('topbar-cu-meta')).toHaveTextContent('Daily: 8.2 · Session: 2.4');
-    expect(screen.getByText('3.57 CU/hr')).toBeInTheDocument();
+    expect(screen.getByText('3.57 CU/h')).toBeInTheDocument();
     expect(screen.getByTitle('VMs')).toHaveTextContent('2');
     expect(screen.queryByTestId('topbar-guardrail-warn')).not.toBeInTheDocument();
   });

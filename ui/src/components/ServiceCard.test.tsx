@@ -525,3 +525,29 @@ describe('ServiceCard runtime error', () => {
     expect(box).not.toHaveTextContent(t.services.errorHint);
   });
 });
+
+describe('ServiceCard copy', () => {
+  it('shows the high-RAM state in the current language', () => {
+    for (const tt of [translations.tr, translations.en]) {
+      const { unmount, container } = render(
+        <ServiceCard
+          serviceId="qwen_vl"
+          config={{ ...baseConfig, gpu: 'T4', high_mem: false }}
+          runtime={baseRuntime}
+          models={models}
+          t={tt}
+          busy={false}
+          useDriveCache={false}
+          onConfigChange={vi.fn()}
+          onStart={vi.fn()}
+          onStop={vi.fn()}
+          onOpenPlayground={vi.fn()}
+        />
+      );
+      const sw = screen.getByRole('switch', { name: tt.services.highRam });
+      expect(sw.parentElement).toHaveTextContent(tt.services.highRamOff);
+      expect(container).not.toHaveTextContent(/\bOFF\b/);
+      unmount();
+    }
+  });
+});

@@ -79,3 +79,16 @@ describe('LogsPage diagnostics export errors', () => {
     spy.mockRestore();
   });
 });
+
+describe('LogsPage service filter', () => {
+  it('lists services by their card titles instead of model names', async () => {
+    const user = userEvent.setup();
+    const t = translations.tr;
+    render(<LogsPage logs={[]} t={t} onClearLogs={vi.fn(async () => {})} />);
+    await user.click(screen.getByRole('button', { name: t.logsPage.serviceFilter }));
+    for (const sid of ['qwen_vl', 'flux', 'tts_tr', 'blender'] as const) {
+      expect(screen.getByRole('option', { name: t.services[sid].title })).toBeInTheDocument();
+    }
+    expect(screen.queryByText('Qwen 2.5')).not.toBeInTheDocument();
+  });
+});

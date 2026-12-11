@@ -12,6 +12,8 @@ export interface Translations {
     loadingView: string;
     copied: string;
     copyFailed: string;
+    /** CU burn-rate unit, shown after a number everywhere a rate appears. */
+    cuPerHour: string;
   };
   /** Startup screen and page-level load failures. */
   boot: {
@@ -191,6 +193,10 @@ export interface Translations {
     model: string;
     gpu: string;
     highRam: string;
+    highRamOn: string;
+    highRamOff: string;
+    /** Suffix on a GPU another service is already using. */
+    gpuBusy: string;
     retryGpus: string;
     retryAuto: string;
     idleRemaining: string;
@@ -745,6 +751,7 @@ export const translations: Record<Language, Translations> = {
       loadingView: '{page} açılıyor…',
       copied: 'Kopyalandı',
       copyFailed: 'Kopyalanamadı',
+      cuPerHour: 'CU/sa',
     },
     boot: {
       hint: 'Arka plan servisi başlatılıyor ve ayarlarınız okunuyor.',
@@ -896,7 +903,7 @@ export const translations: Record<Language, Translations> = {
       switchAccount: 'Hesap değiştir',
       switchVmWarning: 'Hesap değiştirmek için önce çalışan VM\'leri durdurun.',
       manageAccounts: 'Hesapları Yönet',
-      addAccount: '+ Hesap Ekle',
+      addAccount: 'Hesap Ekle',
       refreshAccountsUsage: 'CU Yenile',
       stopAndSwitch: 'Servisleri durdur ve geç',
       reauthNeeded: 'Yeniden giriş',
@@ -926,16 +933,19 @@ export const translations: Record<Language, Translations> = {
       sleepingManual: 'Servis uyuyor ve otomatik uyandırma kapalı.',
     },
     services: {
-      errorHint: 'Ayrıntıların tamamı Loglar sayfasında. Yeniden denemek için Başlat\'a basın ya da yukarıdan başka bir GPU seçin.',
-      errorHintRunning: 'VM hâlâ çalışıyor ve CU harcıyor olabilir. Üst çubuktaki VM Durdur düğmesiyle ya da Makineler & Kredi sayfasından durdurun; ayrıntılar Loglar\'da.',
+      errorHint: 'Ayrıntıların tamamı Günlükler sayfasında. Yeniden denemek için Başlat\'a basın ya da yukarıdan başka bir GPU seçin.',
+      errorHintRunning: 'VM hâlâ çalışıyor ve CU harcıyor olabilir. Üst çubuktaki VM Durdur düğmesiyle ya da Makineler & Kredi sayfasından durdurun; ayrıntılar Günlükler\'de.',
       qwen_vl: { title: 'Sohbet & Görüş' },
-      flux: { title: 'Görsel Üretimi' },
+      flux: { title: 'Görsel Stüdyosu' },
       tts_tr: { title: 'Türkçe TTS' },
       blender: { title: 'Blender 3D' },
       model: 'Model',
       gpu: 'GPU',
       highRam: 'Yüksek RAM',
-      retryGpus: 'Yedek (Retry) GPU',
+      highRamOn: 'Açık',
+      highRamOff: 'Kapalı',
+      gpuBusy: 'kullanımda',
+      retryGpus: 'Yedek GPU\'lar',
       retryAuto: 'Otomatik',
       idleRemaining: 'Kapanmaya kalan',
       idleSleeping: 'Boşta kapanma',
@@ -1029,8 +1039,8 @@ export const translations: Record<Language, Translations> = {
       progress: '{total} sayfa turundan {done} tanesi görüldü',
       sections: {
         dashboard: 'Kontrol Paneli',
-        chat: 'Qwen 2.5 Sohbet',
-        flux: 'FLUX Görsel',
+        chat: 'Sohbet & Görüş',
+        flux: 'Görsel Stüdyosu',
         tts: 'Türkçe TTS',
         mcp: 'MCP',
         logs: 'Günlükler',
@@ -1259,13 +1269,13 @@ export const translations: Record<Language, Translations> = {
     },
     accounts: {
       sectionTitle: 'Google / Colab Hesapları',
-      addAccount: '+ Hesap Ekle',
+      addAccount: 'Hesap Ekle',
       importCli: 'CLI Hesabını İçe Aktar',
       refreshAll: 'Tümünü Yenile',
       activeBadge: 'Aktif',
       switch: 'Geç',
       remove: 'Sil',
-      empty: 'Kayıtlı hesap yok. "+ Hesap Ekle" veya "CLI Hesabını İçe Aktar" ile başlayın.',
+      empty: 'Kayıtlı hesap yok. "Hesap Ekle" veya "CLI Hesabını İçe Aktar" ile başlayın.',
       activeVmWarning:
         'Çalışan VM varken hesap değiştirilemez ve aktif hesap silinemez. Önce aktif servisleri durdurun.',
       dailySpent: 'Günlük',
@@ -1537,6 +1547,7 @@ export const translations: Record<Language, Translations> = {
       loadingView: 'Opening {page}…',
       copied: 'Copied',
       copyFailed: 'Copy failed',
+      cuPerHour: 'CU/h',
     },
     boot: {
       hint: 'Starting the background service and reading your settings.',
@@ -1688,7 +1699,7 @@ export const translations: Record<Language, Translations> = {
       switchAccount: 'Switch account',
       switchVmWarning: 'Stop active VMs before switching accounts.',
       manageAccounts: 'Manage Accounts',
-      addAccount: '+ Add Account',
+      addAccount: 'Add Account',
       refreshAccountsUsage: 'Refresh Usage',
       stopAndSwitch: 'Stop services & switch',
       reauthNeeded: 'Sign in again',
@@ -1727,6 +1738,9 @@ export const translations: Record<Language, Translations> = {
       model: 'Model',
       gpu: 'GPU',
       highRam: 'High-RAM',
+      highRamOn: 'On',
+      highRamOff: 'Off',
+      gpuBusy: 'busy',
       retryGpus: 'Fallback GPUs',
       retryAuto: 'Auto',
       idleRemaining: 'Stops in',
@@ -1821,8 +1835,8 @@ export const translations: Record<Language, Translations> = {
       progress: '{done} of {total} page tours seen',
       sections: {
         dashboard: 'Dashboard',
-        chat: 'Qwen 2.5 Chat',
-        flux: 'FLUX Image',
+        chat: 'Chat & Vision',
+        flux: 'Image Studio',
         tts: 'Turkish TTS',
         mcp: 'MCP',
         logs: 'Logs',
@@ -2051,7 +2065,7 @@ export const translations: Record<Language, Translations> = {
     },
     accounts: {
       sectionTitle: 'Google / Colab Accounts',
-      addAccount: '+ Add Account',
+      addAccount: 'Add Account',
       importCli: 'Import CLI Account',
       refreshAll: 'Refresh All CU',
       activeBadge: 'Active',

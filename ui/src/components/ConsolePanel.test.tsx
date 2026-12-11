@@ -58,4 +58,17 @@ describe('ConsolePanel', () => {
     rerender(<ConsolePanel {...props} logs={appended} onClear={() => {}} />);
     expect(formatSpy).toHaveBeenCalledTimes(0);
   });
+
+  it('names the service filters like the service cards, in the current language', () => {
+    for (const tt of [translations.tr, translations.en]) {
+      const { unmount } = render(
+        <ConsolePanel logs={[]} filter="all" onFilterChange={() => {}} onClear={() => {}} t={tt} />
+      );
+      for (const sid of ['qwen_vl', 'flux', 'tts_tr', 'blender'] as const) {
+        expect(screen.getByRole('button', { name: tt.services[sid].title })).toBeInTheDocument();
+      }
+      expect(screen.queryByRole('button', { name: 'Qwen 2.5' })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
 });

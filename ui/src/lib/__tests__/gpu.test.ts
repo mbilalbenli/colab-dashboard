@@ -90,3 +90,15 @@ describe('gpu helpers', () => {
     expect(optsWithBusy.find((o) => o.value === 'A100')?.badge).toBe('40 GB · busy');
   });
 });
+
+describe('GPU select options fit the service card', () => {
+  it('labels each option with the short GPU id so the narrow select never shows "NVIDIA …"', () => {
+    const opts = buildGpuOptions('A100', undefined, null);
+    expect(opts.map((o) => o.label)).toEqual(['T4', 'L4', 'A100', 'H100', 'G4']);
+  });
+
+  it('takes the busy suffix from the caller so it can be translated', () => {
+    const opts = buildGpuOptions('L4', undefined, null, ['A100'], 'kullanımda');
+    expect(opts.find((o) => o.value === 'A100')?.badge).toBe('40 GB · kullanımda');
+  });
+});

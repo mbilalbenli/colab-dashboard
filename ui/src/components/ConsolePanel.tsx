@@ -56,10 +56,10 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
             {(
               [
                 { id: 'all', label: t.dashboard.logsAll },
-                { id: 'qwen_vl', label: 'Qwen 2.5' },
-                { id: 'flux', label: 'FLUX' },
-                { id: 'tts_tr', label: 'TTS TR' },
-                { id: 'blender', label: 'Blender' },
+                { id: 'qwen_vl', label: t.services.qwen_vl.title },
+                { id: 'flux', label: t.services.flux.title },
+                { id: 'tts_tr', label: t.services.tts_tr.title },
+                { id: 'blender', label: t.services.blender.title },
               ] as const
             ).map((tab) => (
               <button

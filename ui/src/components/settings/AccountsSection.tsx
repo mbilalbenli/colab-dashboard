@@ -342,8 +342,8 @@ export const AccountsSection: React.FC<AccountsSectionProps> = ({
                     </span>
                     <span>
                       {u?.usage_rate_per_hour != null
-                        ? `${formatNumber(u.usage_rate_per_hour, t.locale, 2)} CU/hr`
-                        : `${formatNumber(0, t.locale, 2)} CU/hr`}
+                        ? `${formatNumber(u.usage_rate_per_hour, t.locale, 2)} ${t.common.cuPerHour}`
+                        : `${formatNumber(0, t.locale, 2)} ${t.common.cuPerHour}`}
                     </span>
                     <span>
                       {t.accounts.dailySpent}: {u ? formatNumber(u.daily_cu_spent, t.locale, 1) : formatNumber(0, t.locale, 1)}

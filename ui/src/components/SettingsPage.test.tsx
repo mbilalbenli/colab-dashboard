@@ -382,14 +382,14 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
     const row2 = screen.getByTestId('account-row-acc-2');
     expect(row1).toHaveTextContent('acca@example.com');
     expect(row1).toHaveTextContent('98.4 CU');
-    expect(row1).toHaveTextContent('1.96 CU/hr');
+    expect(row1).toHaveTextContent('1.96 CU/h');
     expect(row1).toHaveTextContent('Daily: 5.4');
     expect(row1).toHaveTextContent('Session: 2.1');
     expect(row1).toHaveTextContent('Active');
 
     expect(row2).toHaveTextContent('accb@example.com');
     expect(row2).toHaveTextContent('31.2 CU');
-    expect(row2).toHaveTextContent('0.00 CU/hr');
+    expect(row2).toHaveTextContent('0.00 CU/h');
     expect(row2).toHaveTextContent('Daily: 0.8');
 
     // Contiguous "Add Account" button auto-opens browser and auto-completes loopback in one click

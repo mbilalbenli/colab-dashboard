@@ -163,4 +163,36 @@ describe('translations parity & user error sanitization', () => {
       formatUserError('Downloaded update failed SHA-256 verification (got a, expected b); refusing to install', en)
     ).toBe(en.errors.updateVerificationFailed);
   });
+
+  it('names each studio the same way in the nav, on its service card and in the tour menu', () => {
+    for (const lang of ['tr', 'en'] as const) {
+      const t = translations[lang];
+      expect(t.services.qwen_vl.title, lang).toBe(t.nav.chat);
+      expect(t.services.flux.title, lang).toBe(t.nav.flux);
+      expect(t.services.tts_tr.title, lang).toBe(t.nav.tts);
+      expect(t.tour.sections.chat, lang).toBe(t.nav.chat);
+      expect(t.tour.sections.flux, lang).toBe(t.nav.flux);
+      expect(t.tour.sections.tts, lang).toBe(t.nav.tts);
+      expect(t.tour.sections.logs, lang).toBe(t.nav.logs);
+    }
+  });
+
+  it('calls the Logs page by its nav name in Turkish hints, and keeps button labels free of a literal plus', () => {
+    const tr = translations.tr;
+    expect(tr.services.errorHint).toContain(tr.nav.logs);
+    expect(tr.services.errorHint).not.toMatch(/Loglar/);
+    expect(tr.services.errorHintRunning).not.toMatch(/Loglar/);
+    for (const t of [translations.tr, translations.en]) {
+      expect(t.accounts.addAccount).not.toMatch(/^\+/);
+      expect(t.topbar.addAccount).not.toMatch(/^\+/);
+    }
+  });
+
+  it('has one CU rate unit per language, matching the Machines page suffix', () => {
+    expect(translations.tr.common.cuPerHour).toBe('CU/sa');
+    expect(translations.en.common.cuPerHour).toBe('CU/h');
+    for (const t of [translations.tr, translations.en]) {
+      expect(t.common.cuPerHour.endsWith(t.machines.perHour)).toBe(true);
+    }
+  });
 });
