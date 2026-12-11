@@ -412,3 +412,133 @@ def test_code_moved_out_of_app_tsx_selects_the_same_e2e_tests_as_app_tsx(path: s
     e2e_cmds = _cmd_by_suite(plan, "e2e")
     assert len(e2e_cmds) == 1
     assert expected <= set(e2e_cmds[0].argv)
+
+
+# --- Blender GPU pipeline mappings -------------------------------------------------------------
+
+
+def _argv_tail_after_dashdash(cmd: tia.PlannedCommand) -> set[str]:
+    assert "--" in cmd.argv
+    return set(cmd.argv[cmd.argv.index("--") + 1 :])
+
+
+def test_blender_gateway_maps_to_gateway_api_colab_tests_and_blender_e2e():
+    plan = tia.plan_impact(REPO_ROOT, files=["src-tauri/src/blender_gateway.rs"])
+    assert plan.reason == "targeted" and plan.full_suite is False
+    rust = _cmd_by_suite(plan, "rust")
+    assert len(rust) == 1
+    assert _argv_tail_after_dashdash(rust[0]) == {
+        "blender_gateway::tests",
+        "api::tests",
+        "colab::tests",
+    }
+    assert "e2e/tests/test_tier1_blender_gateway.py" in plan.impacted_e2e_files
+
+
+def test_blender_gateway_tests_file_is_mapped_like_the_module():
+    plan = tia.plan_impact(REPO_ROOT, files=["src-tauri/src/blender_gateway_tests.rs"], skip_e2e=True)
+    rust = _cmd_by_suite(plan, "rust")
+    assert plan.full_suite is False and len(rust) == 1
+    assert "blender_gateway::tests" in _argv_tail_after_dashdash(rust[0])
+
+
+def test_blender_cli_maps_to_lib_filter_and_bin_target():
+    plan = tia.plan_impact(REPO_ROOT, files=["src-tauri/src/blender_cli.rs"], skip_e2e=True)
+    rust = _cmd_by_suite(plan, "rust")
+    assert any(
+        c.argv[-2:] == ["--", "blender_cli::tests"] for c in rust
+    ), [c.argv for c in rust]
+    assert any(c.argv[-2:] == ["--test", "blender_cli_bin"] for c in rust)
+
+
+def test_blender_cli_bin_test_file_runs_only_its_integration_target():
+    plan = tia.plan_impact(REPO_ROOT, files=["src-tauri/tests/blender_cli_bin.rs"], skip_e2e=True)
+    assert plan.commands, "a changed integration test must not produce an empty plan"
+    assert [c.argv[-2:] for c in plan.commands] == [["--test", "blender_cli_bin"]]
+
+
+def test_blender_cli_mock_support_runs_lib_and_bin_tests():
+    plan = tia.plan_impact(
+        REPO_ROOT, files=["src-tauri/tests/blender_cli_support/mock.rs"], skip_e2e=True
+    )
+    tails = [c.argv[-2:] for c in plan.commands]
+    assert ["--", "blender_cli::tests"] in tails
+    assert ["--test", "blender_cli_bin"] in tails
+
+
+def test_unknown_integration_test_file_runs_full_rust_suite():
+    plan = tia.plan_impact(REPO_ROOT, files=["src-tauri/tests/other_new_test.rs"], skip_e2e=True)
+    rust = _cmd_by_suite(plan, "rust")
+    assert rust[0].argv == ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml"]
+
+
+def test_skill_markdown_is_not_doc_only_and_runs_skills_tests():
+    plan = tia.plan_impact(REPO_ROOT, files=["skills/colab-blender/SKILL.md"], skip_e2e=True)
+    assert plan.reason == "targeted"
+    rust = _cmd_by_suite(plan, "rust")
+    assert len(rust) == 1
+    assert _argv_tail_after_dashdash(rust[0]) == {"skills::tests"}
+
+
+def test_ordinary_markdown_stays_doc_only():
+    plan = tia.plan_impact(REPO_ROOT, files=["docs/blender.md", "README.md"], skip_e2e=True)
+    assert plan.reason == "docs_only" and plan.commands == []
+
+
+def test_skills_rs_maps_to_skills_tests():
+    plan = tia.plan_impact(REPO_ROOT, files=["src-tauri/src/skills.rs"], skip_e2e=True)
+    rust = _cmd_by_suite(plan, "rust")
+    assert _argv_tail_after_dashdash(rust[0]) == {"skills::tests"}
+
+
+def test_blender_requirements_run_requirements_test_and_colab_tests():
+    plan = tia.plan_impact(
+        REPO_ROOT, files=["colab-workers/requirements/blender.txt"], skip_e2e=True
+    )
+    rust = _cmd_by_suite(plan, "rust")
+    assert _argv_tail_after_dashdash(rust[0]) == {"colab::tests"}
+    workers = _cmd_by_suite(plan, "workers")
+    assert "colab-workers/tests/test_requirements.py" in workers[0].argv
+
+
+def test_blender_worker_source_runs_worker_embed_and_e2e_tests():
+    plan = tia.plan_impact(REPO_ROOT, files=["colab-workers/blender_server.py"])
+    rust = _cmd_by_suite(plan, "rust")
+    assert _argv_tail_after_dashdash(rust[0]) == {"config::tests"}
+    workers = _cmd_by_suite(plan, "workers")
+    assert "colab-workers/tests/test_blender_server.py" in workers[0].argv
+    assert "e2e/tests/test_tier1_blender_gateway.py" in plan.impacted_e2e_files
+    assert "e2e/tests/test_tier2_blender_cli.py" in plan.impacted_e2e_files
+
+
+def test_blender_worker_test_doubles_run_blender_worker_tests_only():
+    plan = tia.plan_impact(
+        REPO_ROOT,
+        files=["colab-workers/tests/blender_doubles/fake_blender.py"],
+        skip_e2e=True,
+    )
+    assert _cmd_by_suite(plan, "rust") == []
+    workers = _cmd_by_suite(plan, "workers")
+    assert "colab-workers/tests/test_blender_server.py" in workers[0].argv
+    assert "colab-workers/tests" not in workers[0].argv
+
+
+def test_packaging_only_change_plans_nothing_to_run():
+    plan = tia.plan_impact(
+        REPO_ROOT, files=["src-tauri/packaging/colab-blender.sh"], skip_e2e=True
+    )
+    assert plan.reason == "targeted" and plan.commands == []
+
+
+def test_unmapped_colab_submodule_still_runs_full_rust_suite():
+    plan = tia.plan_impact(
+        REPO_ROOT, files=["src-tauri/src/colab/provisioning.rs"], skip_e2e=True
+    )
+    rust = _cmd_by_suite(plan, "rust")
+    assert rust[0].argv == ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml"]
+
+
+def test_blender_changes_in_shared_modules_select_blender_e2e():
+    for module in ("colab.rs", "state.rs", "api.rs", "watchdog.rs"):
+        plan = tia.plan_impact(REPO_ROOT, files=[f"src-tauri/src/{module}"], skip_e2e=True)
+        assert "e2e/tests/test_tier1_blender_gateway.py" in plan.impacted_e2e_files, module

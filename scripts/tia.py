@@ -137,7 +137,31 @@ RUST_MODULE_TESTS: Dict[str, List[str]] = {
         "watchdog::tests",
     ],
     "watchdog.rs": ["watchdog::tests"],
+    # Blender GPU pipeline. blender_gateway_tests.rs is `#[path]`-included by blender_gateway.rs.
+    "blender_gateway.rs": ["blender_gateway::tests", "api::tests", "colab::tests"],
+    "blender_gateway_tests.rs": ["blender_gateway::tests", "api::tests", "colab::tests"],
+    "blender_cli.rs": ["blender_cli::tests"],
+    "skills.rs": ["skills::tests"],
 }
+
+# Rust integration-test targets (`src-tauri/tests/<name>.rs`) that go with a module. They are
+# separate cargo targets, so a `-- <filter>` on the lib run never reaches them.
+RUST_INTEGRATION_TARGETS: Dict[str, List[str]] = {
+    "blender_cli.rs": ["blender_cli_bin"],
+}
+
+# `src-tauri/tests/<file>.rs` / `src-tauri/tests/<dir>/**` -> integration target to run.
+RUST_INTEGRATION_TEST_FILES: Dict[str, str] = {
+    "blender_cli_bin.rs": "blender_cli_bin",
+}
+
+# Skill sources are Markdown but are embedded in the binary (`skills.rs` `include_str!`), so they
+# are NOT doc-only: they run the skills tests. Checked before `_is_doc_only_file`.
+SKILL_PREFIX = "skills/"
+SKILL_TESTS = ["skills::tests"]
+
+# Files that only ship in packages (no behaviour to test here; `tauri.conf.json` is shared infra).
+NO_TEST_PREFIXES: tuple[str, ...] = ("src-tauri/packaging/",)
 
 RUST_FULL_SUITE_MODULE_THRESHOLD = 5
 
@@ -157,7 +181,23 @@ WORKER_TEST_MAP: Dict[str, List[str]] = {
     "colab-workers/models_catalog.json": [
         "colab-workers/tests/test_qwen_vl_server.py",
     ],
+    "colab-workers/blender_server.py": [
+        "colab-workers/tests/test_blender_server.py",
+        "colab-workers/tests/test_blender_real_cpu.py",
+    ],
 }
+
+# Everything the Blender worker tests build on (fake blender, harness, M0 probe).
+BLENDER_WORKER_TEST_SUPPORT_PREFIXES: tuple[str, ...] = (
+    "colab-workers/tests/blender_doubles/",
+    "colab-workers/tests/blender_harness.py",
+    "colab-workers/tests/blender_m0_probe.py",
+)
+BLENDER_WORKER_TESTS = [
+    "colab-workers/tests/test_blender_server.py",
+    "colab-workers/tests/test_blender_real_cpu.py",
+]
+WORKER_REQUIREMENTS_TESTS = ["colab-workers/tests/test_requirements.py"]
 
 E2E_CATALOG_TOUR_TESTS = [
     "e2e/tests/test_tier1_f8_f11_catalog_tour_hygiene.py",
@@ -186,20 +226,28 @@ E2E_FEATURES_BOUNDARIES_TESTS = [
     "e2e/tests/test_tier2_boundaries.py",
 ]
 
+E2E_BLENDER_TESTS = [
+    "e2e/tests/test_tier1_blender_gateway.py",
+    "e2e/tests/test_tier2_blender_cli.py",
+]
+
 RUST_E2E_MAP: Dict[str, List[str]] = {
     "accounts.rs": E2E_FEATURES_BOUNDARIES_TESTS,
     "anthropic.rs": E2E_ROUTERS_AUTH_TESTS,
-    "api.rs": E2E_ROUTERS_AUTH_TESTS,
+    "api.rs": E2E_ROUTERS_AUTH_TESTS + E2E_BLENDER_TESTS,
     "chats.rs": E2E_FEATURES_BOUNDARIES_TESTS,
-    "colab.rs": E2E_DRIVE_AUTOWAKE_TESTS + E2E_RESOURCES_SHUTDOWN_TESTS,
+    "colab.rs": E2E_DRIVE_AUTOWAKE_TESTS + E2E_RESOURCES_SHUTDOWN_TESTS + E2E_BLENDER_TESTS,
     "commands.rs": E2E_DRIVE_AUTOWAKE_TESTS,
-    "config.rs": E2E_DRIVE_AUTOWAKE_TESTS,
+    "config.rs": E2E_DRIVE_AUTOWAKE_TESTS + E2E_BLENDER_TESTS,
     "diagnostics.rs": E2E_FEATURES_BOUNDARIES_TESTS,
     "gateway.rs": E2E_ROUTERS_AUTH_TESTS,
     "mcp.rs": E2E_FEATURES_BOUNDARIES_TESTS,
     "process.rs": E2E_RESOURCES_SHUTDOWN_TESTS,
-    "state.rs": E2E_DRIVE_AUTOWAKE_TESTS,
-    "watchdog.rs": E2E_RESOURCES_SHUTDOWN_TESTS,
+    "state.rs": E2E_DRIVE_AUTOWAKE_TESTS + E2E_BLENDER_TESTS,
+    "watchdog.rs": E2E_RESOURCES_SHUTDOWN_TESTS + E2E_BLENDER_TESTS,
+    "blender_gateway.rs": E2E_BLENDER_TESTS,
+    "blender_gateway_tests.rs": E2E_BLENDER_TESTS,
+    "blender_cli.rs": E2E_BLENDER_TESTS,
 }
 
 # Modules extracted from App.tsx; they select the same e2e tests as App.tsx.
@@ -589,8 +637,12 @@ def resolve_python_executable(repo_root: Path) -> str:
     return sys.executable
 
 
+def _is_skill_file(path: str) -> bool:
+    return path.startswith(SKILL_PREFIX)
+
+
 def _is_doc_only_file(path: str) -> bool:
-    if path.startswith("e2e/"):
+    if path.startswith("e2e/") or _is_skill_file(path):
         return False
     lower = path.lower()
     if lower.endswith(".md"):
@@ -985,6 +1037,7 @@ def plan_impact(
         )
 
     rust_filters: Set[str] = set()
+    rust_integration: Set[str] = set()
     rust_full = False
     ui_typecheck = False
     ui_tour_sha = False
@@ -1005,6 +1058,24 @@ def plan_impact(
             else:
                 rust_filters.update(filters)
             e2e_files.update(RUST_E2E_MAP.get(mod_file, []))
+            rust_integration.update(RUST_INTEGRATION_TARGETS.get(mod_file, []))
+
+        elif path.startswith("src-tauri/tests/"):
+            rel = path[len("src-tauri/tests/") :]
+            if rel in RUST_INTEGRATION_TEST_FILES:
+                rust_integration.add(RUST_INTEGRATION_TEST_FILES[rel])
+            elif rel.startswith("blender_cli_support/"):
+                # The scripted mock gateway is `#[path]`-included by blender_cli.rs and the bin test.
+                rust_filters.add("blender_cli::tests")
+                rust_integration.add("blender_cli_bin")
+            else:
+                rust_full = True
+
+        elif path.startswith(NO_TEST_PREFIXES):
+            continue
+
+        elif _is_skill_file(path):
+            rust_filters.update(SKILL_TESTS)
 
         elif path.startswith("ui/"):
             if path.startswith("ui/src/"):
@@ -1029,14 +1100,23 @@ def plan_impact(
                     e2e_files.update(E2E_FEATURES_BOUNDARIES_TESTS)
 
         elif path.startswith("colab-workers/"):
-            if path in WORKER_TEST_MAP:
+            if path.startswith(BLENDER_WORKER_TEST_SUPPORT_PREFIXES):
+                worker_tests.update(BLENDER_WORKER_TESTS)
+            elif path.startswith("colab-workers/requirements/") and path.endswith(".txt"):
+                worker_tests.update(WORKER_REQUIREMENTS_TESTS)
+                rust_filters.add("colab::tests")
+            elif path in WORKER_TEST_MAP:
                 worker_tests.update(WORKER_TEST_MAP[path])
             elif path.startswith("colab-workers/tests/test_") and path.endswith(".py"):
                 worker_tests.add(path)
             elif path.endswith(".py"):
                 worker_tests.add("colab-workers/tests")
 
-            if path == "colab-workers/models_catalog.json":
+            if path == "colab-workers/blender_server.py":
+                # Embedded into the binary (config::tests) and driven end to end by the app.
+                rust_filters.add("config::tests")
+                e2e_files.update(E2E_BLENDER_TESTS)
+            elif path == "colab-workers/models_catalog.json":
                 rust_filters.add("config::tests")
                 e2e_files.update(E2E_CATALOG_TOUR_TESTS)
             elif path == "colab-workers/qwen_vl_server.py":
@@ -1107,6 +1187,27 @@ def plan_impact(
             )
         )
         suites["rust"] = {"full": False, "filters": sorted_filters}
+
+    if rust_integration and not (suites.get("rust") or {}).get("full"):
+        sorted_targets = sorted(rust_integration)
+        for target in sorted_targets:
+            commands.append(
+                PlannedCommand(
+                    suite="rust",
+                    label=f"Rust integration test target ({target})",
+                    argv=[
+                        "cargo",
+                        "test",
+                        "--manifest-path",
+                        "src-tauri/Cargo.toml",
+                        "--test",
+                        target,
+                    ],
+                    cwd=".",
+                )
+            )
+        rust_suite = suites.setdefault("rust", {"full": False, "filters": []})
+        rust_suite["integration"] = sorted_targets
 
     if worker_tests:
         sorted_worker_tests = sorted(worker_tests)
