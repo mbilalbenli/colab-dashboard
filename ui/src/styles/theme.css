@@ -3259,9 +3259,12 @@ body,
   gap: 12px;
 }
 
-@media (max-width: 1200px) {
+/* 150px holds "VRAM 22.0 / 80.0 GB" whole; at 110px a third column squeezed in and cut every
+   value to "22.0 / 80.…". The single-row layout needs about 1400px of window, so the default
+   1240px window uses this one too. */
+@media (max-width: 1400px) {
   .active-vm-metrics {
-    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   }
 }
 

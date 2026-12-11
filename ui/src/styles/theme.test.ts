@@ -45,4 +45,13 @@ describe('theme layout guards (jsdom has no layout, so these read the stylesheet
     expect(ring).toBeGreaterThan(-1);
     expect(reset).toBeGreaterThan(ring);
   });
+
+  it('wraps the Active VM metrics at the default window size, with columns wide enough for a value', () => {
+    const wrap = css.match(
+      /@media \(max-width: (\d+)px\) \{\s*\.active-vm-metrics \{\s*grid-template-columns: repeat\(auto-fit, minmax\((\d+)px,/
+    );
+    expect(wrap).not.toBeNull();
+    expect(Number(wrap![1])).toBeGreaterThanOrEqual(1240);
+    expect(Number(wrap![2])).toBeGreaterThanOrEqual(150);
+  });
 });
