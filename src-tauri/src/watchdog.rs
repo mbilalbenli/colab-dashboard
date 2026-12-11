@@ -2638,6 +2638,7 @@ sys.exit(0)
         );
     }
 
+    #[cfg(unix)]
     async fn timeout_until_sleeping(state: &Arc<AppState>) {
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
@@ -2651,5 +2652,51 @@ sys.exit(0)
         })
         .await
         .expect("the D9 stop must finish");
+    }
+
+    /// The watchdog's own stop calls pass their reasons to the Blender pre-stop hook.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_stop_and_guardrail_kill_pass_their_reasons_to_the_blender_hook() {
+        use crate::test_support::{MockColabPathGuard, COLAB_PATH_LOCK};
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        // `exec` fails, so the tunnel-less rescue ends at once; everything else succeeds.
+        let _mock = MockColabPathGuard::new(
+            "#!/usr/bin/env python3\nimport sys\nif sys.argv[1:2] == ['exec']:\n    sys.stdin.read()\n    sys.exit(1)\nsys.exit(0)\n",
+        );
+        let running_blender = |idle: u64| async move {
+            let mut cfg = AppConfig {
+                notifications_enabled: false,
+                ..Default::default()
+            };
+            cfg.services
+                .get_mut(&ServiceId::Blender)
+                .unwrap()
+                .idle_timeout_minutes = idle;
+            let state = AppState::new(cfg);
+            {
+                let mut svcs = state.services.write().await;
+                let rt = svcs.get_mut(&ServiceId::Blender).unwrap();
+                rt.status = ServiceStatus::Running;
+                rt.local_port = crate::test_support::unique_free_port();
+                let old = Utc::now() - chrono::Duration::minutes(30);
+                rt.started_at = Some(old);
+                rt.last_activity_at = Some(old);
+            }
+            state
+        };
+
+        let state = running_blender(5).await;
+        check_idle_timeouts(&state).await;
+        timeout_until_sleeping(&state).await;
+        assert_eq!(state.blender_last_rescue().unwrap().reason, "idle");
+
+        let state = running_blender(0).await;
+        guardrail_kill_all(&state).await;
+        assert_eq!(
+            state.services.read().await[&ServiceId::Blender].status,
+            ServiceStatus::Sleeping
+        );
+        assert_eq!(state.blender_last_rescue().unwrap().reason, "guardrail");
     }
 }

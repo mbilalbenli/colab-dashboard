@@ -1751,6 +1751,9 @@ async fn start_service_inner(
     let mut drive_verified_mounted = false;
     if reattached {
         // The kept worker already has whatever Drive mount it booted with.
+    } else if service == ServiceId::Blender && mount_drive == Some(false) {
+        // D1: `mount_drive: false` means no Drive for Blender, even with the Drive cache on.
+        log_blender_drive_outcome(state, &BlenderDriveOutcome::Disabled).await;
     } else if use_drive_cache {
         state
             .set_boot_stage(

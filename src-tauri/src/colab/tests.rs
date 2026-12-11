@@ -3607,4 +3607,60 @@ sys.exit(0)
         }
         server.abort();
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn blender_mount_drive_false_skips_drive_even_with_the_drive_cache_on() {
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        let sha = embedded_worker_sha();
+        let probe = serde_json::json!({
+            "alive": false, "file_sha256": null, "health": null, "autosave": false
+        });
+        let mock = MockColabPathGuard::new(&live_vm_mock(&probe.to_string()));
+        install_sleeping_ssh(&mock);
+        let root = temp_root("d1-cache");
+        let port = crate::test_support::unique_free_port();
+        let server = spawn_fake_blender_worker(port, mock.dir.join("uploaded_token"), sha).await;
+        let mut cfg = crate::config::AppConfig {
+            notifications_enabled: false,
+            provision_retry_rounds: 1,
+            use_drive_cache: true,
+            ..Default::default()
+        };
+        let blender = cfg.services.get_mut(&ServiceId::Blender).unwrap();
+        blender.local_port = port;
+        blender.mount_drive = Some(false);
+        let state = AppState::new_with_accounts(
+            cfg,
+            crate::accounts::AccountsStore::load_from_dir(root.clone()),
+        );
+
+        timeout(
+            Duration::from_secs(90),
+            start_service(&state, ServiceId::Blender),
+        )
+        .await
+        .expect("start must not hang")
+        .expect("start succeeds");
+
+        let cmds = std::fs::read_to_string(mock.dir.join("commands.log")).unwrap();
+        assert!(!cmds.contains("drivemount"), "{cmds}");
+        assert!(
+            !cmds.lines().any(|l| l == "exec other"),
+            "no Drive check/mount exec: {cmds}"
+        );
+        assert!(
+            !cmds.lines().any(|l| l == "exec rescue-copy"),
+            "no autosave: {cmds}"
+        );
+        assert!(state
+            .logs
+            .read()
+            .await
+            .iter()
+            .any(|l| l.message.contains("mount_drive = false")));
+
+        super::super::tunnel::kill_tunnel(&state, ServiceId::Blender).await;
+        server.abort();
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
