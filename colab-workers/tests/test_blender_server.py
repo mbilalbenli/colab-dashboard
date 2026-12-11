@@ -1284,6 +1284,34 @@ def test_subprocess_worker_boots_with_test_hooks_and_prints_progress(env, fake_b
     assert '[COLAB_PROGRESS] {"stage": "loading_model"' in text and '[COLAB_PROGRESS] {"stage": "ready"' in text
 
 
+def test_s22_user_code_finds_no_secret_in_the_worker_process_env(env, fake_bin, monkeypatch):
+    """S22: launched like the dashboard does it (no HF token in the env, the worker token only via
+    the upload file), root `exec` code reading the worker's /proc/<ppid>/environ finds no secret."""
+    for key in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "BLENDER_WORKER_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    proc, url, log = bh.start_worker_subprocess(env, fake_bin)
+    try:
+        assert bh.wait_until(lambda: _health_or_none(url).get("loaded"), 30)
+        headers = {"Authorization": "Bearer " + bh.TOKEN}
+        code = (
+            "import os\n"
+            "raw = open(f'/proc/{os.getppid()}/environ', 'rb').read()\n"
+            "RESULT = {'ppid_env_bytes': len(raw), 'hf': b'HF_TOKEN' in raw or b'HUGGING_FACE' in raw, "
+            "'bwt': ARGS['tok'].encode() in raw or b'bwt-' in raw}"
+        )
+        r = httpx.post(
+            url + "/v1/blender/jobs",
+            json={"type": "exec", "params": {"code": code, "args": {"tok": bh.TOKEN}}, "wait_secs": 20},
+            headers=headers,
+        )
+        v = r.json()["result"]["value"]
+        assert v["ppid_env_bytes"] > 0, v
+        assert v == {"ppid_env_bytes": v["ppid_env_bytes"], "hf": False, "bwt": False}
+    finally:
+        bh.stop_subprocess(proc)
+        log.close()
+
+
 def test_bare_launch_outside_a_vm_reports_a_boot_error_without_downloading(tmp_path):
     """No test mode, no /content: uvicorn binds and /health reports the failure (no 384 MB download)."""
     if os.path.exists("/content") or os.geteuid() == 0:
