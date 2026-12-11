@@ -68,7 +68,8 @@ async fn request_correlation_middleware(
 ) -> Response {
     let req_id = resolve_request_id(req.headers());
     let method = req.method().clone();
-    let path = req.uri().path().to_string();
+    // File names under /blender/v1/files/ are never logged (S13).
+    let path = crate::blender_gateway::log_path_template(req.uri().path()).into_owned();
     let started = std::time::Instant::now();
     state
         .metrics
@@ -111,7 +112,18 @@ async fn request_correlation_middleware(
 }
 
 pub fn build_api_router(state: Arc<AppState>, include_mcp: bool) -> Router {
-    let mut router = Router::new()
+    build_api_router_on(state, include_mcp, None)
+}
+
+/// API router for a listener bound to `bound_port` (the Blender gateway's `Host` allowlist;
+/// `None` = `config.api_port`). The inference routes (and `/health`, `/mcp`) get permissive
+/// CORS; `/blender/v1/*` is nested next to them, never inside the CORS layer.
+pub(crate) fn build_api_router_on(
+    state: Arc<AppState>,
+    include_mcp: bool,
+    bound_port: Option<u16>,
+) -> Router {
+    let mut inference = Router::new()
         .route("/health", get(health))
         .nest("/openai/v1", openai_v1_routes(Arc::clone(&state)))
         .nest("/v1", openai_v1_routes(Arc::clone(&state)))
@@ -124,8 +136,13 @@ pub fn build_api_router(state: Arc<AppState>, include_mcp: bool) -> Router {
                 Arc::clone(&state),
                 openai_auth_middleware,
             ));
-        router = router.merge(mcp_routes);
+        inference = inference.merge(mcp_routes);
     }
+
+    let router = inference.layer(CorsLayer::permissive()).nest(
+        "/blender/v1",
+        crate::blender_gateway::guarded_router(Arc::clone(&state), bound_port),
+    );
 
     let corr_state = Arc::clone(&state);
     router
@@ -134,7 +151,6 @@ pub fn build_api_router(state: Arc<AppState>, include_mcp: bool) -> Router {
             request_correlation_middleware,
         ))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
-        .layer(CorsLayer::permissive())
         .with_state(state)
 }
 
@@ -341,7 +357,7 @@ pub async fn reconcile_servers(
 
     if let Some(listener) = new_api_listener {
         let addr = listener.local_addr().ok();
-        let router = build_api_router(Arc::clone(&state), want_shared);
+        let router = build_api_router_on(Arc::clone(&state), want_shared, Some(api_port));
         let (tx, handle) = spawn_bound_server(
             Arc::clone(&state),
             listener,
@@ -407,7 +423,7 @@ async fn restore_previous_servers(
             let addr = SocketAddr::from(([127, 0, 0, 1], p));
             match bind_localhost_listener(addr, true).await {
                 Ok(listener) => {
-                    let router = build_api_router(Arc::clone(state), prev_api_includes_mcp);
+                    let router = build_api_router_on(Arc::clone(state), prev_api_includes_mcp, Some(p));
                     let (tx, handle) = spawn_bound_server(
                         Arc::clone(state),
                         listener,
@@ -574,8 +590,10 @@ async fn list_models(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let services = state.services.read().await;
     let created = chrono::Utc::now().timestamp();
 
+    // Blender builds are not inference models; they are managed through /blender/v1.
     let data: Vec<Value> = catalog
         .into_iter()
+        .filter(|m| m.service != ServiceId::Blender)
         .map(|m| {
             let svc_status = services
                 .get(&m.service)
@@ -2539,5 +2557,84 @@ mod tests {
         assert_eq!(r2["metrics"]["http_errors_total"].as_u64(), Some(1));
 
         handle.abort();
+    }
+
+    /// Blender builds are in the catalog (MCP lists them) but are not inference models.
+    #[tokio::test]
+    async fn model_lists_exclude_blender_builds() {
+        let state = AppState::new(AppConfig {
+            api_key: Some("secret-token".to_string()),
+            auto_wake: false,
+            ..Default::default()
+        });
+        assert!(
+            state
+                .get_catalog()
+                .await
+                .iter()
+                .any(|m| m.service == ServiceId::Blender),
+            "precondition: the catalog has Blender entries"
+        );
+        let app = build_router(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for path in ["/v1/models", "/openai/v1/models", "/anthropic/v1/models"] {
+            let body: Value = client
+                .get(format!("http://{addr}{path}"))
+                .bearer_auth("secret-token")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let data = body["data"].as_array().unwrap();
+            assert!(!data.is_empty(), "{path}");
+            for m in data {
+                let id = m["id"].as_str().unwrap();
+                assert!(!id.starts_with("blender"), "{path} lists {id}");
+                assert_ne!(m["service"], "blender", "{path}");
+            }
+            if path.starts_with("/anthropic") {
+                assert_eq!(body["first_id"], data[0]["id"]);
+                assert_eq!(body["last_id"], data[data.len() - 1]["id"]);
+            }
+        }
+    }
+
+    /// S13: file names under /blender/v1/files/ never reach the request log.
+    #[tokio::test]
+    async fn blender_file_names_are_not_logged() {
+        let capture = global_log_capture();
+        let state = AppState::new_with_blender_key(AppConfig::default(), "sk-colab-k".into());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_api_router_on(Arc::clone(&state), false, Some(addr.port()));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client
+            .get(format!(
+                "http://{addr}/blender/v1/files/very-secret-render-name.png?root=outputs"
+            ))
+            .bearer_auth("sk-colab-k")
+            .header("x-request-id", "blender-log-s13")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 503, "not running");
+        let out = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        let line = out
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| v["fields"]["req_id"] == "blender-log-s13")
+            .unwrap_or_else(|| panic!("no request log in:\n{out}"));
+        assert_eq!(line["fields"]["path"], "/blender/v1/files/{path}");
+        assert!(!out.contains("very-secret-render-name"), "{out}");
     }
 }
