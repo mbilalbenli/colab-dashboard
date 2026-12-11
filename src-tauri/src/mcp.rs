@@ -559,7 +559,7 @@ async fn mark_upstream_error(state: &Arc<AppState>, service: ServiceId, err_msg:
             rt.tunnel_connected = false;
             rt.status = ServiceStatus::Error;
             rt.error_message = Some(err_msg.clone());
-            rt.resources = None;
+            rt.clear_telemetry();
         }
     }
     state.emit_service_state(service).await;

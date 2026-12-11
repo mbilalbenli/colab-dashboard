@@ -417,7 +417,7 @@ pub async fn ensure_tunnel_healthy(
                                 rt.status = ServiceStatus::Error;
                                 rt.tunnel_connected = false;
                                 rt.error_message = Some(err_msg.clone());
-                                rt.resources = None;
+                                rt.clear_telemetry();
                             }
                         }
                         state.emit_service_state(service).await;
@@ -532,7 +532,7 @@ pub async fn ensure_tunnel_healthy(
                                             rt.status = ServiceStatus::Error;
                                             rt.tunnel_connected = false;
                                             rt.error_message = Some(err_msg.clone());
-                                            rt.resources = None;
+                                            rt.clear_telemetry();
                                         }
                                     }
                                     state.emit_service_state(service).await;
@@ -555,7 +555,7 @@ pub async fn ensure_tunnel_healthy(
                     rt.tunnel_connected = false;
                     rt.error_message = Some(err.clone());
                 }
-                rt.resources = None;
+                rt.clear_telemetry();
             }
             drop(services);
             state.emit_service_state(service).await;
@@ -581,7 +581,7 @@ pub async fn ensure_tunnel_healthy(
             rt.status = ServiceStatus::Error;
             rt.tunnel_connected = false;
             rt.error_message = Some(err_msg.clone());
-            rt.resources = None;
+            rt.clear_telemetry();
         }
     }
     state.emit_service_state(service).await;
@@ -727,7 +727,7 @@ pub(super) async fn stop_service_inner(
             rt.started_at = None;
             rt.tunnel_connected = false;
             rt.error_message = stop_failure.clone();
-            rt.resources = None;
+            rt.clear_telemetry();
         }
     }
     match &stop_failure {

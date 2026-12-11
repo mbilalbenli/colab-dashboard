@@ -354,7 +354,7 @@ pub async fn start_service_with_options(
             rt.fallback_from_model_id = None;
             rt.error_message = None;
             rt.tunnel_connected = false;
-            rt.resources = None;
+            rt.clear_telemetry();
         }
     }
     state.notify_service_status_changed(service);
@@ -416,7 +416,7 @@ pub async fn start_service_with_options(
                 let mut services = state.services.write().await;
                 if let Some(rt) = services.get_mut(&service) {
                     if matches!(rt.status, ServiceStatus::Stopping | ServiceStatus::Sleeping) {
-                        rt.resources = None;
+                        rt.clear_telemetry();
                         true
                     } else {
                         rt.status = ServiceStatus::Running;
@@ -499,7 +499,7 @@ pub async fn start_service_with_options(
                         rt.status,
                         ServiceStatus::Stopping | ServiceStatus::Sleeping
                     );
-                    rt.resources = None;
+                    rt.clear_telemetry();
                     if !cancelled {
                         rt.status = ServiceStatus::Error;
                         rt.tunnel_connected = false;

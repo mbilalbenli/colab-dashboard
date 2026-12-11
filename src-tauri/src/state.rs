@@ -189,6 +189,13 @@ impl ServiceRuntimeState {
         self
     }
 
+    /// Drops the live per-VM telemetry (GPU/RAM/disk numbers) when the VM is stopping, gone or
+    /// errored. Every "VM no longer reports" transition goes through this one call so new
+    /// telemetry fields cannot be forgotten at one of the many stop/error sites.
+    pub fn clear_telemetry(&mut self) {
+        self.resources = None;
+    }
+
     pub fn initial(service: ServiceId, local_port: u16) -> Self {
         Self {
             service,
@@ -1682,7 +1689,7 @@ impl AppState {
                         rt.tunnel_connected = false;
                         rt.error_message = None;
                         rt.progress = ServiceBootProgress::default();
-                        rt.resources = None;
+                        rt.clear_telemetry();
                         reset_services.push(svc);
                     }
                 }

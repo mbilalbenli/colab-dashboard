@@ -570,7 +570,7 @@ async fn mark_running_service_error(state: &Arc<AppState>, svc: ServiceId, reaso
                 rt.status = ServiceStatus::Error;
                 rt.tunnel_connected = false;
                 rt.error_message = Some(reason.clone());
-                rt.resources = None;
+                rt.clear_telemetry();
                 true
             } else {
                 false
@@ -681,7 +681,7 @@ async fn reconcile_sessions(
                             rt.status = ServiceStatus::Error;
                             rt.tunnel_connected = false;
                             rt.error_message = Some(reason.clone());
-                            rt.resources = None;
+                            rt.clear_telemetry();
                             true
                         } else {
                             false
@@ -732,7 +732,7 @@ async fn reconcile_sessions(
                             rt.status = ServiceStatus::Error;
                             rt.tunnel_connected = false;
                             rt.error_message = Some(msg.clone());
-                            rt.resources = None;
+                            rt.clear_telemetry();
                             true
                         } else {
                             false
@@ -815,7 +815,7 @@ async fn reconcile_sessions(
                                 {
                                     rt.status = ServiceStatus::Sleeping;
                                     rt.error_message = None;
-                                    rt.resources = None;
+                                    rt.clear_telemetry();
                                     reset_to_sleeping = true;
                                     true
                                 } else if let Some(idx) = existing.find(" (Remote VM `") {
