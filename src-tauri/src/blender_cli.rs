@@ -1697,7 +1697,9 @@ async fn cmd_start(ctx: &Ctx, run: &Run) -> Res<i32> {
                 print_ready(ctx, &cur);
                 return Ok(EXIT_OK);
             }
-            "error" | "sleeping" | "stopping" => return Err(start_failure(&cur, requested_gpu)),
+            "error" | "sleeping" | "stopping" => {
+                return Err(start_failure(&cur, requested_gpu))
+            }
             _ => {}
         }
         if started.elapsed() >= budget {
@@ -3147,27 +3149,17 @@ mod tests {
         for (code, needle) in [
             ("BLENDER_MODEL_NOT_ALLOWED", "built-in Blender builds"),
             ("DRIVE_NOT_MOUNTED", "Connect Google Drive"),
-            (
-                "WORKER_TOKEN_DELIVERY_FAILED",
-                "run `colab-blender start` again",
-            ),
+            ("WORKER_TOKEN_DELIVERY_FAILED", "run `colab-blender start` again"),
             ("AUTH_REQUIRED", "Reconnect your Google account"),
             ("SOMETHING_NEW", "Logs page"),
         ] {
             let f = start_failure(&json!({"error_message": "m", "error_code": code}), None);
             assert_eq!(f.code, EXIT_NOT_READY);
-            assert_eq!(
-                f.msg.lines().next().unwrap(),
-                format!("start failed: m [{code}]")
-            );
+            assert_eq!(f.msg.lines().next().unwrap(), format!("start failed: m [{code}]"));
             assert!(f.msg.contains(needle), "{code}: {}", f.msg);
         }
         let f = start_failure(&json!({}), None);
-        assert!(
-            f.msg.starts_with("start failed: the service stopped\n"),
-            "{}",
-            f.msg
-        );
+        assert!(f.msg.starts_with("start failed: the service stopped\n"), "{}", f.msg);
 
         // Other refusals keep the generic mapping.
         let f = start_refusal(
@@ -3195,8 +3187,7 @@ mod tests {
         for cmd in commands {
             assert!(cmd_spec(cmd).is_some(), "{cmd}");
             assert!(
-                all.lines()
-                    .any(|l| l.trim_start().starts_with(cmd) || l.contains(&format!("  {cmd} "))),
+                all.lines().any(|l| l.trim_start().starts_with(cmd) || l.contains(&format!("  {cmd} "))),
                 "`{cmd}` missing from the usage"
             );
             let help = command_help(cmd).unwrap_or_else(|| panic!("no help for `{cmd}`"));
@@ -3221,23 +3212,12 @@ mod tests {
         assert_eq!(command_help("nope"), None);
         // Every exit code of the table is in the usage.
         for code in [
-            EXIT_OK,
-            EXIT_JOB_FAILED,
-            EXIT_USAGE,
-            EXIT_AUTH,
-            EXIT_TIMED_OUT,
-            EXIT_UNREACHABLE,
-            EXIT_NOT_READY,
-            EXIT_DRIVE,
-            EXIT_LOST,
-            EXIT_STILL_RUNNING,
-            EXIT_CANCELLED,
+            EXIT_OK, EXIT_JOB_FAILED, EXIT_USAGE, EXIT_AUTH, EXIT_TIMED_OUT, EXIT_UNREACHABLE,
+            EXIT_NOT_READY, EXIT_DRIVE, EXIT_LOST, EXIT_STILL_RUNNING, EXIT_CANCELLED,
         ] {
             let needle = format!("{code} ");
             assert!(
-                all.lines()
-                    .any(|l| l.trim_start().starts_with(&needle)
-                        || l.contains(&format!(" {needle}"))),
+                all.lines().any(|l| l.trim_start().starts_with(&needle) || l.contains(&format!(" {needle}"))),
                 "exit code {code} missing from the usage"
             );
         }
@@ -3257,26 +3237,11 @@ mod tests {
         assert_eq!(help_for(&["render", "--help"]).as_deref(), Some("render"));
         // Help wins before validation: `preview --help` must not complain about a missing -o.
         assert_eq!(help_for(&["preview", "-h"]).as_deref(), Some("preview"));
-        assert_eq!(
-            help_for(&["start", "--gpu", "T4", "--help"]).as_deref(),
-            Some("start")
-        );
-        assert!(matches!(
-            parse_args(&argv(&["--version"])),
-            Ok(Parsed::Version)
-        ));
-        assert!(matches!(
-            parse_args(&argv(&["version"])),
-            Ok(Parsed::Version)
-        ));
+        assert_eq!(help_for(&["start", "--gpu", "T4", "--help"]).as_deref(), Some("start"));
+        assert!(matches!(parse_args(&argv(&["--version"])), Ok(Parsed::Version)));
+        assert!(matches!(parse_args(&argv(&["version"])), Ok(Parsed::Version)));
         // After a command `--version` is not a thing.
-        assert_eq!(
-            parse_args(&argv(&["status", "--version"]))
-                .err()
-                .unwrap()
-                .code,
-            EXIT_USAGE
-        );
+        assert_eq!(parse_args(&argv(&["status", "--version"])).err().unwrap().code, EXIT_USAGE);
         let e = parse_args(&argv(&["nope"])).err().unwrap();
         assert!(e.msg.contains("colab-blender --help"), "{}", e.msg);
     }
@@ -3291,10 +3256,7 @@ mod tests {
         // 40 columns: at most 39 characters, so the cursor never wraps, and the cut is marked.
         let cut = fit_line(line, Some(40));
         assert_eq!(cut.chars().count(), 39);
-        assert!(
-            cut.ends_with('…') && cut.starts_with("starting mounting_drive 40% - /content"),
-            "{cut}"
-        );
+        assert!(cut.ends_with('…') && cut.starts_with("starting mounting_drive 40% - /content"), "{cut}");
         // Multi-byte text is cut on character boundaries.
         let tr = "starting provisioning_vm - Round 1/∞: trying T4 (16 GB VRAM)… ğüşiöç ĞÜŞİÖÇ";
         let cut = fit_line(tr, Some(30));
@@ -3312,36 +3274,21 @@ mod tests {
             http_fail(status, body.to_string().as_bytes()).msg
         };
         for (status, code, needle) in [
-            (
-                503,
-                "service_not_running",
-                "Run `colab-blender start` first.",
-            ),
-            (
-                503,
-                "service_starting",
-                "`colab-blender start` waits until it is ready",
-            ),
+            (503, "service_not_running", "Run `colab-blender start` first."),
+            (503, "service_starting", "`colab-blender start` waits until it is ready"),
             (503, "service_stopping", "wait for `colab-blender status`"),
             (503, "daemon_restarting", "retry in a few seconds"),
             (429, "queue_full", "colab-blender cancel <id>"),
             (502, "upstream_unreachable", "colab-blender restore latest"),
             (404, "job_not_found", "the job is gone"),
-            (
-                412,
-                "drive_not_mounted",
-                "Hugging Face and Drive Cache > Connect Drive",
-            ),
+            (412, "drive_not_mounted", "Hugging Face and Drive Cache > Connect Drive"),
             (504, "drive_sync_timeout", "colab-blender flush"),
             (404, "rescue_not_found", "colab-blender status"),
             (413, "payload_too_large", "64 MiB"),
             (401, "unauthorized", "COLAB_BLENDER_API_KEY"),
         ] {
             let m = msg(status, code);
-            assert!(
-                m.starts_with(&format!("{code} (HTTP {status}): m. ")),
-                "{m}"
-            );
+            assert!(m.starts_with(&format!("{code} (HTTP {status}): m. ")), "{m}");
             assert!(m.contains(needle), "{code}: {m}");
             assert!(!m.contains(".."), "{m}");
         }
