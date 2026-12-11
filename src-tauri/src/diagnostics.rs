@@ -92,6 +92,13 @@ pub fn redact_sensitive_with_emails(
     out = next;
     count += c;
 
+    // Blender worker token: `bwt-` + 64 hex chars.
+    let (next, c) = redact_prefixed_token(&out, "bwt-", 16, "<REDACTED_WORKER_TOKEN>", |ch| {
+        ch.is_ascii_hexdigit()
+    });
+    out = next;
+    count += c;
+
     let (next, c) = redact_prefixed_token(&out, "4/0A", 8, "<REDACTED_OAUTH_CODE>", |ch| {
         ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
     });
@@ -138,6 +145,24 @@ pub fn redact_sensitive_with_emails(
     out = next;
     count += c;
 
+    (out, count)
+}
+
+/// Replaces every exact occurrence of each non-trivial (>= 8 chars) secret.
+pub(crate) fn redact_exact_secrets(input: &str, secrets: &[(&str, &str)]) -> (String, usize) {
+    let mut out = input.to_string();
+    let mut count = 0usize;
+    for (secret, placeholder) in secrets {
+        let secret = secret.trim();
+        if secret.len() < 8 {
+            continue;
+        }
+        let n = out.matches(secret).count();
+        if n > 0 {
+            out = out.replace(secret, placeholder);
+            count += n;
+        }
+    }
     (out, count)
 }
 
@@ -880,6 +905,24 @@ pub async fn build_diagnostic_export(
         }
     };
 
+    // Secrets that live outside `AppConfig` (Blender key file, current worker token): exact match
+    // on the final text, so a hand-edited key without a known prefix is caught too.
+    let worker_token = state.blender_worker_token();
+    let (content, runtime_count) = redact_exact_secrets(
+        &content,
+        &[
+            (state.blender_api_key.as_str(), "<REDACTED_BLENDER_API_KEY>"),
+            (
+                worker_token
+                    .as_ref()
+                    .map(|t| t.expose())
+                    .unwrap_or_default(),
+                "<REDACTED_WORKER_TOKEN>",
+            ),
+        ],
+    );
+    let redacted_count = redacted_count + runtime_count;
+
     let filename = format!("colab-dashboard-diagnostics{svc_tag}-{stamp}.{ext}");
 
     DiagnosticExport {
@@ -1346,5 +1389,60 @@ Windows path: C:\\Users\\charlie\\AppData\\Local\\colab
         assert!(!redacted.contains("sk-colab-1234567890abcdef"));
         assert!(!redacted.contains("another-secret-val"));
         assert!(redacted.contains("<REDACTED_API_KEY>"));
+    }
+
+    #[test]
+    fn worker_token_prefix_is_redacted() {
+        let token = format!("bwt-{}", "0123456789abcdef".repeat(4));
+        let sample = format!("Authorization header value {token} in a log; short bwt-12ab stays");
+        let (redacted, count) = redact_sensitive(&sample, &AppConfig::default());
+        assert!(!redacted.contains(&token), "{redacted}");
+        assert!(redacted.contains("<REDACTED_WORKER_TOKEN>"), "{redacted}");
+        assert!(
+            redacted.contains("bwt-12ab"),
+            "short values are not tokens: {redacted}"
+        );
+        assert!(count >= 1);
+    }
+
+    #[tokio::test]
+    async fn diagnostic_exports_never_contain_the_blender_key_or_worker_token() {
+        use crate::state::{LogLevel, WorkerToken};
+        // Hand-edited key and a token without the bwt- prefix: only exact matching catches them.
+        let key = "blenderkey-handedited-7f3a9c";
+        let state = AppState::new_with_blender_key(AppConfig::default(), key.to_string());
+        let token = "worker-secret-not-prefixed-123";
+        state.set_blender_worker_token(Some(WorkerToken::from_string(token.to_string())));
+        let prefixed = format!("bwt-{}", "ab".repeat(32));
+        let leak = format!("key={key} token={token} other={prefixed}");
+        state
+            .services
+            .write()
+            .await
+            .get_mut(&ServiceId::Blender)
+            .unwrap()
+            .error_message = Some(leak.clone());
+        state
+            .push_log(Some(ServiceId::Blender), LogLevel::Warn, leak.clone())
+            .await;
+
+        for format in [
+            DiagnosticFormat::Log,
+            DiagnosticFormat::Json,
+            DiagnosticFormat::Markdown,
+        ] {
+            let export = build_diagnostic_export(&state, format, None).await;
+            for secret in [key, token, prefixed.as_str()] {
+                assert!(
+                    !export.content.contains(secret),
+                    "{format:?} export leaks {secret}:\n{}",
+                    export.content
+                );
+            }
+            if format == DiagnosticFormat::Json {
+                serde_json::from_str::<serde_json::Value>(&export.content)
+                    .expect("JSON export stays valid after redaction");
+            }
+        }
     }
 }
