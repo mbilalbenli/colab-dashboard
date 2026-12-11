@@ -7,6 +7,7 @@ import os
 import shutil
 import signal
 import subprocess
+import socket
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -269,12 +270,27 @@ class DashboardProcess:
             try:
                 r_api = httpx.get(f"{self.api_base}/health", timeout=1.0)
                 if r_api.status_code == 200:
+                    self._wait_mcp_listener(min(3.0, max(0.0, deadline - time.monotonic())))
                     return
             except Exception as exc:
                 last_err = exc
             time.sleep(0.15)
         log_txt = self.stdout_log.read_text(encoding="utf-8", errors="replace") if self.stdout_log.exists() else ""
         raise TimeoutError(f"colab-dashboard /health not ready within {timeout}s ({last_err}):\n{log_txt}")
+
+    def _wait_mcp_listener(self, timeout: float) -> None:
+        """The MCP listener is spawned right after the API one; under load a test could hit it
+        first and get ECONNREFUSED. Best effort: a test that occupies the MCP port on purpose
+        must still start, so this never fails."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                with socket.create_connection(("127.0.0.1", self.mcp_port), timeout=0.5):
+                    return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    return
+                time.sleep(0.05)
 
     def mcp_rpc(self, method: str, params: Optional[Dict[str, Any]] = None, rpc_id: Any = 1, timeout: float = 20.0) -> Dict[str, Any]:
         payload: Dict[str, Any] = {"jsonrpc": "2.0", "id": rpc_id, "method": method}
