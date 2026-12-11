@@ -727,6 +727,24 @@ def test_open_from_workspace_marks_dirty(worker, env):
     assert j["status"] == "failed" and j["error"]["code"] == "file_not_found"
 
 
+def test_gateway_restore_flow_put_then_open(worker, env):
+    """Gateway `restore`: PUT .restore.blend (the one writable dot-name) then an `open` job."""
+    doc = {"fake_blend": 1, "objects": [{"name": "Rescued", "type": "MESH", "location": [0, 0, 0]}], "camera": None}
+    with worker.client() as c:
+        r = c.put("/v1/blender/files/.restore.blend", params={"root": "workspace"}, content=json.dumps(doc).encode())
+        assert r.status_code == 200
+    j = worker.run("open", {"source": ".restore.blend"})
+    assert j["status"] == "succeeded" and _names(worker) == ["Rescued"]
+
+
+def test_rescue_can_read_the_autosave_and_deps(worker):
+    worker.run("exec", {"code": "RESULT=1"})
+    with worker.client() as c:
+        r = c.get("/v1/blender/files/.autosave.blend", params={"root": "workspace"})
+        assert r.status_code == 200 and r.content == Path(worker.settings.autosave).read_bytes()
+        assert c.get("/v1/blender/files/.autosave.deps.json").json()["blend_paths"] == []
+
+
 def test_scene_endpoint_and_stale_snapshot_while_busy(worker):
     with worker.client() as c:
         r = c.get("/v1/blender/scene")
@@ -1225,3 +1243,13 @@ def test_bare_launch_outside_a_vm_reports_a_boot_error_without_downloading(tmp_p
     finally:
         bh.stop_subprocess(proc)
         log.close()
+
+
+def test_m0_probe_script_compiles_and_has_no_secrets():
+    import ast
+
+    src = (bh.HERE / "blender_m0_probe.py").read_text()
+    ast.parse(src)
+    assert "colabdash-" not in src.replace("`colabdash-`", "")
+    for secret in ("hf_", "sk-colab-", "refresh_token"):
+        assert secret not in src

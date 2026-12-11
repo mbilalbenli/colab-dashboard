@@ -118,7 +118,7 @@ MAX_FRAMES = 10000
 WARN_FRAMES = 5000
 MAX_RELPATH_BYTES = 1024
 MAX_CLIENT_REQUEST_ID = 128
-MAX_JOBS_KEPT = 500
+MAX_JOBS_KEPT = 200
 PNG_IEND = bytes.fromhex("0000000049454e44ae426082")
 
 JOB_TYPES = ("exec", "preview", "render", "export", "scene", "reset", "save", "open", "batch")
