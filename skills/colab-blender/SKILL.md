@@ -2,7 +2,7 @@
 name: colab-blender
 description: Run headless Blender (bpy) on a Colab GPU through the Colab Dashboard CLI. Use when the user wants to model, script, preview, render (Cycles), batch-render to Google Drive, or export 3D scenes (glb, obj, fbx, stl, blend) and a local Blender or GPU is not available. Covers the start/stop lifecycle, the iterative modeling loop, Blender 5.2 and 4.5 safe Python patterns, Drive batch recipes and exit codes.
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
 ---
 
 # colab-blender
@@ -49,10 +49,14 @@ and `boot_stage`. Boot stages are free text: print them, never match on a fixed 
   take longer because kernels are JIT-compiled). Wait; do not re-run start in a loop.
 - `start` prints the real GPU and, after a recovery, `restored_from`.
 - If a live session already has a different GPU, `start --gpu X` fails with a "Blender GPU
-  mismatch" error and leaves the VM running. Run `stop` first, then `start --gpu X`.
+  mismatch" error (exit 6, `[BLENDER_GPU_MISMATCH]`) and leaves the session untouched. Either
+  keep the current GPU (`start` without `--gpu`), or switch: `stop` (takes a rescue copy of
+  unsaved work), `start --gpu X`, then `restore latest`. Ask the user before switching.
 - A100 and H100 are never picked automatically. They cost much more and are used only on request.
 - If `start` prints `start failed: ...` (exit 6, for example an unsupported Blender build or a
-  failed boot), report that message to the user. Do not re-run `start` in a loop.
+  failed boot), report that message to the user. The lines after it say what to do next. Do
+  not re-run `start` in a loop.
+- `{{COLAB_BLENDER_CMD}} <command> --help` prints the options of one command.
 
 Stop when finished, always:
 
@@ -328,13 +332,13 @@ active job and exits 130.
 | Code | Meaning | What you do |
 | --- | --- | --- |
 | 0 | Success | Continue. |
-| 1 | Job failed (bpy/script error, `frames_missing`) | Read stderr traceback, fix the script, rerun. |
+| 1 | Job failed (bpy/script error, `frames_missing`), job cancelled by someone else, or `stop` failed or was declined | Read stderr: fix the script and rerun, or follow the printed message. |
 | 2 | Usage error (bad argument, 400/413/422; for example `--frames 1-`, file over 64 MiB, EEVEE) | Fix the command. Do not retry unchanged. |
 | 3 | Auth or config error (401/403, no key, non-loopback URL) | Ask the user to set `COLAB_BLENDER_API_KEY` (or install the key file by launching the app once). Do not guess keys. |
 | 4 | Server-side timeout (`timed_out`) | Raise the timeout or split the work into smaller jobs. |
 | 5 | Gateway unreachable (app not running) | Ask the user to start Colab Dashboard. |
 | 6 | Service not ready (not running, starting, model loading; retryable) | `status --json`; if sleeping run `start`; if starting wait and retry. |
-| 7 | Drive missing or Drive I/O error (412, `drive_io_error`, `drive_sync_timeout`) | Report to the user (Drive mount needs a saved rclone login). Save locally with `export` + `pull` instead. |
+| 7 | Drive missing or Drive I/O error (412, `drive_io_error`, `drive_sync_timeout`) | Report to the user (Drive needs "Connect Drive" in the app's settings, then a restart of the service). Save locally with `export` + `pull` instead. |
 | 8 | VM or job lost (`instance_id` changed, job 404, `lost`) | Run `start` (it re-attaches to a live VM when possible), then `status --json` for `restored_from`, then `scene`. If the scene is empty or wrong, `restore latest`, then re-verify with `preview`. Rerun the lost job. |
 | 75 | Job or `stop` still running (`--wait` exceeded, stop over 260 s) | `job <id> --wait N` to reconnect, or `status` after a stop. Not a failure. |
 | 130 | Cancelled with Ctrl+C | The job was cancelled; decide whether to resume. |

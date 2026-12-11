@@ -180,8 +180,15 @@ impl Env {
 pub(crate) fn run_with_env(args: Vec<String>, env: Env) -> i32 {
     // 1. Argument parsing (usage errors are always exit 2).
     let parsed = match parse_args(&args) {
-        Ok(Parsed::Help) => {
-            println!("{}", usage());
+        Ok(Parsed::Help(cmd)) => {
+            match cmd.as_deref().and_then(command_help) {
+                Some(text) => println!("{text}"),
+                None => println!("{}", usage()),
+            }
+            return EXIT_OK;
+        }
+        Ok(Parsed::Version) => {
+            println!("colab-blender {}", env!("CARGO_PKG_VERSION"));
             return EXIT_OK;
         }
         Ok(Parsed::Run(p)) => p,
@@ -377,50 +384,283 @@ fn http_fail(status: u16, body: &[u8]) -> Fail {
         format!("{code} (HTTP {status}): {message}")
     };
     let exit = exit_for_http(status, code);
-    match code {
-        "unauthorized" => msg.push_str(
-            ". The Blender API key was rejected; set COLAB_BLENDER_API_KEY or restart Colab Dashboard to regenerate the key file",
-        ),
-        "service_not_running" => msg.push_str(". Run `colab-blender start` first"),
-        "drive_not_mounted" => {
-            msg.push_str(". Drive needs a saved rclone login in Colab Dashboard")
+    if let Some(hint) = next_step_for(code) {
+        if !msg.ends_with('.') {
+            msg.push('.');
         }
-        _ => {}
+        msg.push(' ');
+        msg.push_str(hint);
     }
     Fail { code: exit, msg }
+}
+
+/// What to do about a gateway or worker error code, in one sentence. `None` when the message
+/// already says it or nothing useful can be added.
+fn next_step_for(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "unauthorized" => {
+            "The Blender API key was rejected; set COLAB_BLENDER_API_KEY or restart Colab Dashboard to regenerate the key file."
+        }
+        "service_not_running" => "Run `colab-blender start` first.",
+        "service_starting" | "not_ready" | "token_missing" => {
+            "Blender is still starting; `colab-blender start` waits until it is ready."
+        }
+        "service_stopping" => {
+            "The VM is being stopped; wait for `colab-blender status` to show sleeping, then run `colab-blender start`."
+        }
+        "daemon_restarting" => {
+            "Blender is restarting on the VM; retry in a few seconds and check `colab-blender scene`."
+        }
+        "queue_full" => {
+            "Another job is still running; wait for it, or cancel it with `colab-blender cancel <id>`."
+        }
+        "upstream_unreachable" | "upstream_timeout" => {
+            "The VM did not answer; check `colab-blender status`. If it stays unreachable, run `colab-blender start` and then `colab-blender restore latest`."
+        }
+        "job_not_found" => {
+            "The VM or its worker was replaced, so the job is gone; run `colab-blender start`, check `colab-blender scene`, and `colab-blender restore latest` if the scene is missing."
+        }
+        "drive_not_mounted" => {
+            "Connect Google Drive in Colab Dashboard (Settings > Hugging Face and Drive Cache > Connect Drive), then `colab-blender stop` and `colab-blender start`; or use a workspace path instead of `drive:`."
+        }
+        "drive_io_error" | "drive_sync_timeout" => {
+            "The file may not be on Google Drive yet; run `colab-blender flush` and retry, or keep a copy with `export` and `pull`."
+        }
+        "rescue_not_found" => {
+            "Rescue copies are written by `colab-blender stop` (and automatic stops) when the scene has unsaved changes; `colab-blender status` shows the last one."
+        }
+        "payload_too_large" => "Uploads are limited to 64 MiB; put larger files on Google Drive.",
+        "gateway_disabled" => "Enable the local API in Colab Dashboard settings.",
+        _ => return None,
+    })
+}
+
+/// What to do after a start that was refused or failed, keyed on the app's error code.
+/// `requested_gpu` is the `--gpu` value of this invocation, if any.
+fn start_next_step(error_code: Option<&str>, requested_gpu: Option<&str>) -> String {
+    match error_code {
+        Some("BLENDER_GPU_MISMATCH") => {
+            let gpu = requested_gpu.unwrap_or("<GPU>");
+            format!(
+                "Nothing was changed: Blender keeps running on its current GPU.\n\
+                 \x20 Keep this GPU:   colab-blender start        (without --gpu)\n\
+                 \x20 Switch to {gpu}:  colab-blender stop         (saves a rescue copy of unsaved work)\n\
+                 \x20                  colab-blender start --gpu {gpu}\n\
+                 \x20                  colab-blender restore latest"
+            )
+        }
+        Some("BLENDER_MODEL_NOT_ALLOWED") => {
+            "Pick one of the built-in Blender builds on the Blender card in Colab Dashboard, then run `colab-blender start` again.".to_string()
+        }
+        Some("DRIVE_NOT_MOUNTED") => {
+            "Connect Google Drive in Colab Dashboard (Settings > Hugging Face and Drive Cache > Connect Drive) or set services.blender.mount_drive to false, then run `colab-blender start` again.".to_string()
+        }
+        Some("WORKER_TOKEN_DELIVERY_FAILED") => {
+            "The access token did not reach the VM; run `colab-blender start` again.".to_string()
+        }
+        Some("AUTH_REQUIRED") => {
+            "Reconnect your Google account in Colab Dashboard (Settings > Accounts), then run `colab-blender start` again.".to_string()
+        }
+        _ => {
+            "See the Logs page in Colab Dashboard for the cause. `colab-blender status` shows whether a VM is still running; do not rerun `start` in a loop.".to_string()
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Argument parsing
 // ---------------------------------------------------------------------------------------------
 
+/// Widest line of any help text, so it reads unwrapped in an 80-column terminal.
+#[cfg(test)]
+const HELP_WIDTH: usize = 80;
+
 fn usage() -> String {
     "Usage: colab-blender <command> [options]\n\
+     \x20      colab-blender <command> --help     details for one command\n\
      \n\
-     Commands:\n\
-     \x20 status [--json]                      show service status\n\
-     \x20 start [--gpu T4|L4|A100|H100|G4] [--no-wait]\n\
-     \x20 stop [--force]                       stop the VM (rescue copy of an unsaved scene)\n\
-     \x20 restore [latest|<name>]              upload and open a local rescue copy\n\
-     \x20 exec (<code> | --file p | -) [--args json]\n\
-     \x20 preview -o out.png [--res WxH] [--samples N]\n\
-     \x20 render -o out.png [--res WxH] [--samples N] [--frame N] [--pre-file p] [--engine cycles]\n\
-     \x20 export -o model.(glb|obj.zip|fbx|stl|blend) [--selected]\n\
-     \x20 scene [--json] | reset [--empty] | save <name|drive:rel> | open <name|drive:rel>\n\
-     \x20 push <local> [remote] | pull <remote> <local> | ls [prefix] [--root workspace|outputs|drive]\n\
-     \x20 batch --blend drive:.. --out drive:.. --frames 1-60 [--samples N] [--res WxH] [--trust-blend-scripts]\n\
-     \x20 job <id> [-o out] [--wait N] | cancel <id> | flush\n\
+     Lifecycle:\n\
+     \x20 status                 service state, GPU, Blender version, Drive, dirty scene\n\
+     \x20 start [--gpu G] [--no-wait]     boot the VM or re-attach to a live one\n\
+     \x20 stop [--force]         flush Drive, rescue an unsaved scene, stop the VM\n\
+     \x20 restore [latest|NAME]  upload a local rescue copy and open it\n\
      \n\
-     Global options: --url URL, --api-key-file FILE, --json, --verbose, --wait SECS, --timeout SECS\n\
-     The key comes from COLAB_BLENDER_API_KEY or a 0600 key file; there is no --api-key flag.\n\
-     Exit codes: 0 ok, 1 job failed, 2 usage, 3 auth/config, 4 server timeout, 5 gateway unreachable,\n\
-     6 service not ready, 7 Drive missing/IO, 8 VM or job lost, 75 still running, 130 Ctrl+C."
+     Scene:\n\
+     \x20 exec (CODE | --file P | -) [--args JSON]    run Python in the session\n\
+     \x20 scene                  objects, materials, camera, frame range\n\
+     \x20 reset [--empty]        back to the default (or an empty) scene\n\
+     \x20 save NAME|drive:REL    save the .blend (workspace or Google Drive)\n\
+     \x20 open NAME|drive:REL    open a .blend\n\
+     \n\
+     Output:\n\
+     \x20 preview -o OUT.png [--res WxH] [--samples N]\n\
+     \x20 render -o OUT.png [--res WxH] [--samples N] [--frame N] [--pre-file P]\n\
+     \x20 export -o OUT.(glb|obj.zip|fbx|stl|blend) [--selected]\n\
+     \x20 batch --blend drive:B --out drive:DIR --frames 1-60,70 [--samples N]\n\
+     \x20       [--res WxH] [--trust-blend-scripts]\n\
+     \n\
+     Files and jobs:\n\
+     \x20 push LOCAL [REMOTE]    upload a file (64 MiB limit)\n\
+     \x20 pull REMOTE LOCAL      download a file\n\
+     \x20 ls [PREFIX] [--root workspace|outputs|drive]\n\
+     \x20 job ID [-o OUT] [--wait N]    follow a job      cancel ID    cancel a job\n\
+     \x20 flush                  force and verify the Google Drive upload\n\
+     \n\
+     Global options:\n\
+     \x20 --json            one JSON document on stdout\n\
+     \x20 --wait SECS       how long to follow a job or a start before exit 75\n\
+     \x20 --timeout SECS    server-side limit for the job (then exit 4)\n\
+     \x20 --url URL         gateway address (default: the app on 127.0.0.1)\n\
+     \x20 --api-key-file F  key file with mode 0600\n\
+     \x20 --verbose         show the HTTP requests (the key is never printed)\n\
+     \x20 --version         print the version\n\
+     \n\
+     The key comes from COLAB_BLENDER_API_KEY, --api-key-file or the app's own key\n\
+     file; there is no --api-key flag. Progress and job output go to stderr.\n\
+     \n\
+     Exit codes:\n\
+     \x20  0 ok                    1 job failed            2 usage error\n\
+     \x20  3 auth or config        4 server-side timeout   5 app not reachable\n\
+     \x20  6 service not ready     7 Drive missing or I/O  8 VM or job lost\n\
+     \x20 75 still running (reconnect with `job ID`)     130 cancelled (Ctrl+C)"
         .to_string()
+}
+
+/// Help for one command: its syntax and what a first-time user (or an agent) needs to know.
+fn command_help(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "status" => {
+            "Usage: colab-blender status [--json]\n\
+             \n\
+             Shows the service state (sleeping, starting, running, error), the GPU,\n\
+             the Blender version and render device, whether Google Drive is mounted\n\
+             and whether the scene has unsaved changes. Never starts the VM."
+        }
+        "start" => {
+            "Usage: colab-blender start [--gpu T4|L4|A100|H100|G4] [--no-wait] [--wait SECS]\n\
+             \n\
+             Boots the Blender VM, or re-attaches to one that is still running, and\n\
+             waits until it is ready (default up to 20 minutes; exit 75 after that).\n\
+             Without --gpu the configured GPU is used (L4, falling back to T4).\n\
+             \x20 --no-wait   return at once; poll with `colab-blender status`\n\
+             \n\
+             A running session cannot change its GPU: `start --gpu X` is refused\n\
+             (exit 6, BLENDER_GPU_MISMATCH) and the session is left as it is. To\n\
+             switch, run `stop`, then `start --gpu X`, then `restore latest`."
+        }
+        "stop" => {
+            "Usage: colab-blender stop [--force]\n\
+             \n\
+             Flushes Google Drive, downloads a rescue copy of a scene with unsaved\n\
+             changes, then stops the VM (it bills compute units until stopped).\n\
+             With unsaved changes a terminal asks first; a script warns and goes on.\n\
+             \x20 --force   do not ask (the rescue copy is still taken)\n\
+             Can take about 4 minutes. Exit 75: still stopping, check `status`."
+        }
+        "restore" => {
+            "Usage: colab-blender restore [latest|NAME]\n\
+             \n\
+             Uploads a local rescue copy (written by `stop` or an automatic stop)\n\
+             and opens it in the running session. Default: the newest copy."
+        }
+        "exec" => {
+            "Usage: colab-blender exec (CODE | --file PATH | -) [--args JSON]\n\
+             \n\
+             Runs Python in the persistent Blender session (`bpy` is imported).\n\
+             `-` reads the code from stdin. --args JSON is available as ARGS; assign\n\
+             RESULT to return a JSON value on stdout. print() output and tracebacks\n\
+             go to stderr. A script error is exit 1."
+        }
+        "preview" => {
+            "Usage: colab-blender preview -o OUT.png [--res WxH] [--samples N]\n\
+             \n\
+             Fast low-sample Cycles render of the current frame, saved to OUT.png."
+        }
+        "render" => {
+            "Usage: colab-blender render -o OUT.png [--res WxH] [--samples N]\n\
+             \x20                           [--frame N] [--pre-file PATH] [--engine cycles]\n\
+             \n\
+             Full Cycles render of one frame, saved to OUT.png. --pre-file runs a\n\
+             Python file in the session first. Cycles is the only engine."
+        }
+        "export" => {
+            "Usage: colab-blender export -o OUT.(glb|obj.zip|fbx|stl|blend) [--selected]\n\
+             \n\
+             Exports the scene (or the selection) in the format of the file name."
+        }
+        "scene" => {
+            "Usage: colab-blender scene [--json]\n\
+             \n\
+             Lists objects, materials, the camera and the frame range."
+        }
+        "reset" => {
+            "Usage: colab-blender reset [--empty]\n\
+             \n\
+             Replaces the scene with Blender's default scene, or with an empty one.\n\
+             Unsaved changes are lost."
+        }
+        "save" => {
+            "Usage: colab-blender save NAME|drive:REL\n\
+             \n\
+             Saves the scene as a .blend in the VM workspace, or on Google Drive\n\
+             with a `drive:` path. A Drive save is durable once `flush` verified it."
+        }
+        "open" => {
+            "Usage: colab-blender open NAME|drive:REL\n\
+             \n\
+             Opens a .blend from the VM workspace or from Google Drive."
+        }
+        "push" => {
+            "Usage: colab-blender push LOCAL [REMOTE]\n\
+             \n\
+             Uploads a local file to the VM workspace (64 MiB limit; use Google\n\
+             Drive for larger assets)."
+        }
+        "pull" => {
+            "Usage: colab-blender pull REMOTE LOCAL [--root workspace|outputs|drive]\n\
+             \n\
+             Downloads a file from the VM and verifies its checksum."
+        }
+        "ls" => {
+            "Usage: colab-blender ls [PREFIX] [--root workspace|outputs|drive] [--json]\n\
+             \n\
+             Lists files on the VM (default root: workspace)."
+        }
+        "batch" => {
+            "Usage: colab-blender batch --blend drive:FILE.blend --out drive:DIR\n\
+             \x20                          --frames 1-60,70 [--samples N] [--res WxH]\n\
+             \x20                          [--trust-blend-scripts]\n\
+             \n\
+             Renders frames of a .blend on Google Drive straight into a Drive folder\n\
+             (frame_####.png). Rerun the same command to resume. Frames are written\n\
+             as 1-60,70 (not 1..60); at most 10000 per job. Scripts embedded in the\n\
+             .blend run only with --trust-blend-scripts."
+        }
+        "job" => {
+            "Usage: colab-blender job ID [-o OUT] [--wait SECS]\n\
+             \n\
+             Follows a job to its end (for example after exit 75) and saves its\n\
+             output to OUT."
+        }
+        "cancel" => {
+            "Usage: colab-blender cancel ID\n\
+             \n\
+             Cancels a queued or running job."
+        }
+        "flush" => {
+            "Usage: colab-blender flush\n\
+             \n\
+             Uploads pending Google Drive writes and verifies them by checksum."
+        }
+        _ => return None,
+    })
 }
 
 #[allow(clippy::large_enum_variant)]
 enum Parsed {
-    Help,
+    /// `--help`, or `<command> --help` / `help <command>` for one command.
+    Help(Option<String>),
+    Version,
     Run(Run),
 }
 
@@ -509,11 +749,18 @@ fn parse_args(args: &[String]) -> Res<Parsed> {
         if !is_flag {
             if cmd.is_none() {
                 if arg == "help" {
-                    return Ok(Parsed::Help);
+                    // `help <command>` is the same as `<command> --help`.
+                    let topic = it.next().filter(|t| cmd_spec(t).is_some()).cloned();
+                    return Ok(Parsed::Help(topic));
+                }
+                if arg == "version" {
+                    return Ok(Parsed::Version);
                 }
                 spec = cmd_spec(arg);
                 if spec.is_none() {
-                    return usage_err(format!("unknown command `{arg}` (try --help)"));
+                    return usage_err(format!(
+                        "unknown command `{arg}`; run `colab-blender --help` for the list"
+                    ));
                 }
                 cmd = Some(arg.clone());
             } else {
@@ -539,7 +786,8 @@ fn parse_args(args: &[String]) -> Res<Parsed> {
             }
         };
         match name.as_str() {
-            "h" | "help" => return Ok(Parsed::Help),
+            "h" | "help" => return Ok(Parsed::Help(cmd)),
+            "version" if cmd.is_none() => return Ok(Parsed::Version),
             "json" => run.json = true,
             "verbose" => run.verbose = true,
             "url" => run.url = Some(take_value("--url")?),
@@ -568,7 +816,7 @@ fn parse_args(args: &[String]) -> Res<Parsed> {
         }
     }
     let (Some(cmd), Some(sp)) = (cmd, spec) else {
-        return usage_err(format!("missing command\n{}", usage()));
+        return usage_err(format!("missing command\n\n{}", usage()));
     };
     if run.pos.len() < sp.min_pos || run.pos.len() > sp.max_pos {
         return usage_err(format!(
@@ -1044,7 +1292,7 @@ impl Ctx {
         Fail {
             code: EXIT_UNREACHABLE,
             msg: format!(
-                "cannot reach the Colab Dashboard gateway at {} ({why}). Is the app running?",
+                "cannot reach the Colab Dashboard gateway at {} ({why}). Start the Colab Dashboard app; if it listens elsewhere, set COLAB_DASHBOARD_URL or pass --url",
                 self.base
             ),
         }
@@ -1266,6 +1514,45 @@ async fn cmd_status(ctx: &Ctx) -> Res<i32> {
     Ok(EXIT_OK)
 }
 
+/// Columns of the terminal on stderr, or `None` when stderr is not a terminal (pipes, agents,
+/// log files: lines are then never shortened).
+#[cfg(unix)]
+fn stderr_columns() -> Option<usize> {
+    if !std::io::stderr().is_terminal() {
+        return None;
+    }
+    // SAFETY: TIOCGWINSZ only writes a `winsize` into the struct we pass.
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    let rc = unsafe { libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &mut ws) };
+    (rc == 0 && ws.ws_col > 0).then_some(ws.ws_col as usize)
+}
+
+#[cfg(not(unix))]
+fn stderr_columns() -> Option<usize> {
+    None
+}
+
+/// Shortens a progress line to `columns - 1` characters (with `…`) so it never wraps in a
+/// narrow terminal; a wrapped line per boot stage or frame makes the output unreadable.
+/// `None` (not a terminal) leaves the line as it is.
+fn fit_line(line: &str, columns: Option<usize>) -> String {
+    let Some(cols) = columns else {
+        return line.to_string();
+    };
+    let max = cols.saturating_sub(1).max(20);
+    if line.chars().count() <= max {
+        return line.to_string();
+    }
+    let mut out: String = line.chars().take(max - 1).collect();
+    out.push('…');
+    out
+}
+
+/// Prints one progress line on stderr, fitted to the terminal.
+fn print_progress(line: &str) {
+    eprintln!("{}", fit_line(line, stderr_columns()));
+}
+
 fn stage_line(v: &Value) -> String {
     let stage = s(v, "boot_stage")
         .or_else(|| v.get("progress").and_then(|p| s(p, "stage")))
@@ -1310,7 +1597,7 @@ fn print_ready(ctx: &Ctx, v: &Value) {
 
 /// A non-2xx `POST /start`. A start refused before it began (409 `start_failed`, e.g. a GPU
 /// mismatch) reads like one that failed during boot: `start failed: <message> [<CODE>]`, exit 6.
-fn start_refusal(status: u16, body: &[u8]) -> Fail {
+fn start_refusal(status: u16, body: &[u8], requested_gpu: Option<&str>) -> Fail {
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let err = v.get("error");
     if status == 409 && err.and_then(|e| s(e, "code")) == Some("start_failed") {
@@ -1318,38 +1605,46 @@ fn start_refusal(status: u16, body: &[u8]) -> Fail {
         if let Some(m) = err.and_then(|e| s(e, "message")) {
             flat["error_message"] = json!(m);
         }
-        return start_failure(&flat);
+        return start_failure(&flat, requested_gpu);
     }
     http_fail(status, body)
 }
 
-fn start_failure(v: &Value) -> Fail {
+/// `start failed: <message> [<CODE>]` on the first line (what scripts and agents match on),
+/// followed by what to do next.
+fn start_failure(v: &Value, requested_gpu: Option<&str>) -> Fail {
     let msg = s(v, "error_message").unwrap_or("the service stopped");
-    let code = s(v, "error_code")
-        .map(|c| format!(" [{c}]"))
-        .unwrap_or_default();
+    let error_code = s(v, "error_code");
+    let code = error_code.map(|c| format!(" [{c}]")).unwrap_or_default();
     Fail {
         code: EXIT_NOT_READY,
-        msg: format!("start failed: {msg}{code}"),
+        msg: format!(
+            "start failed: {msg}{code}\n{}",
+            start_next_step(error_code, requested_gpu)
+        ),
     }
 }
 
 async fn cmd_start(ctx: &Ctx, run: &Run) -> Res<i32> {
     let mut body = Map::new();
+    let mut requested_gpu: Option<String> = None;
     if let Some(g) = run.vals.get("gpu") {
-        body.insert("gpu".into(), json!(parse_gpu(g)?));
+        let gpu = parse_gpu(g)?;
+        body.insert("gpu".into(), json!(gpu));
+        requested_gpu = Some(gpu);
     }
+    let requested_gpu = requested_gpu.as_deref();
     let r = ctx
         .send(ctx.post("/start", &Value::Object(body), Duration::from_secs(30)))
         .await?;
     if !(200..300).contains(&r.status) {
-        return Err(start_refusal(r.status, &r.body));
+        return Err(start_refusal(r.status, &r.body, requested_gpu));
     }
     let first = r.json()?;
     check_api_version(&first)?;
     let status = s(&first, "status").unwrap_or("");
     if status == "error" {
-        return Err(start_failure(&first));
+        return Err(start_failure(&first, requested_gpu));
     }
     if status == "running" {
         print_ready(ctx, &first);
@@ -1370,7 +1665,7 @@ async fn cmd_start(ctx: &Ctx, run: &Run) -> Res<i32> {
     loop {
         let line = stage_line(&cur);
         if line != last_line {
-            eprintln!("{line}");
+            print_progress(&line);
             last_line = line;
         }
         match s(&cur, "status").unwrap_or("") {
@@ -1378,13 +1673,15 @@ async fn cmd_start(ctx: &Ctx, run: &Run) -> Res<i32> {
                 print_ready(ctx, &cur);
                 return Ok(EXIT_OK);
             }
-            "error" | "sleeping" | "stopping" => return Err(start_failure(&cur)),
+            "error" | "sleeping" | "stopping" => {
+                return Err(start_failure(&cur, requested_gpu))
+            }
             _ => {}
         }
         if started.elapsed() >= budget {
             return fail(
                 EXIT_STILL_RUNNING,
-                "the service is still starting; check with `colab-blender status`",
+                "the service is still starting; it keeps booting in the background. Check with `colab-blender status`, or run `colab-blender start` again to keep waiting",
             );
         }
         tokio::time::sleep(ctx.env.timing.start_poll).await;
@@ -2013,7 +2310,7 @@ async fn drive_job_to_end(ctx: &Ctx, first: Value, wait: u64, out: Option<&Path>
     let outcome = loop {
         if let Some(p) = progress_text(&job) {
             if p != last_progress {
-                eprintln!("{p}");
+                print_progress(&p);
                 last_progress = p;
             }
         }
@@ -2082,11 +2379,15 @@ async fn finish_job(ctx: &Ctx, mut job: Value, out: Option<&Path>) -> Res<i32> {
     let code = match status.as_str() {
         "succeeded" => EXIT_OK,
         "timed_out" => {
-            eprintln!("colab-blender: the job hit its server-side timeout");
+            eprintln!(
+                "colab-blender: the job hit its server-side timeout; raise it with --timeout SECS or split the work"
+            );
             EXIT_TIMED_OUT
         }
         "lost" => {
-            eprintln!("colab-blender: the job was lost (VM restarted?)");
+            eprintln!(
+                "colab-blender: the job was lost (the VM or Blender restarted). Run `colab-blender start`, check `colab-blender scene`, then rerun the job"
+            );
             EXIT_LOST
         }
         "cancelled" => {
@@ -2231,7 +2532,7 @@ mod tests {
     fn parsed_run(args: &[&str]) -> Run {
         match parse_args(&argv(args)).ok().unwrap() {
             Parsed::Run(r) => r,
-            Parsed::Help => unreachable!(),
+            Parsed::Help(_) | Parsed::Version => unreachable!(),
         }
     }
 
@@ -2772,24 +3073,222 @@ mod tests {
     fn a_refused_start_prints_the_reason_and_error_code() {
         let body = json!({"error":{"code":"start_failed","message":"Blender GPU mismatch: the live session runs on T4 but L4 was requested.","retryable":false},
                           "error_code":"BLENDER_GPU_MISMATCH"});
-        let f = start_refusal(409, body.to_string().as_bytes());
+        let f = start_refusal(409, body.to_string().as_bytes(), Some("L4"));
         assert_eq!(f.code, EXIT_NOT_READY);
+        // The first line is the stable part (reason and code) ...
         assert_eq!(
-            f.msg,
+            f.msg.lines().next().unwrap(),
             "start failed: Blender GPU mismatch: the live session runs on T4 but L4 was requested. [BLENDER_GPU_MISMATCH]"
         );
+        // ... followed by how to proceed, with the GPU the user asked for.
+        let rest: Vec<&str> = f.msg.lines().skip(1).collect();
+        assert!(rest[0].contains("Nothing was changed"), "{}", f.msg);
+        let steps = rest.join("\n");
+        for needle in [
+            "colab-blender start        (without --gpu)",
+            "colab-blender stop",
+            "colab-blender start --gpu L4",
+            "colab-blender restore latest",
+        ] {
+            assert!(steps.contains(needle), "missing `{needle}` in:\n{}", f.msg);
+        }
+        let stop_at = steps.find("colab-blender stop").unwrap();
+        let start_at = steps.find("colab-blender start --gpu L4").unwrap();
+        let restore_at = steps.find("colab-blender restore latest").unwrap();
+        assert!(stop_at < start_at && start_at < restore_at, "{steps}");
+        assert!(f.msg.lines().all(|l| l.chars().count() <= 110), "{}", f.msg);
+
+        // Other start failures get a next step too, never a bare message.
+        for (code, needle) in [
+            ("BLENDER_MODEL_NOT_ALLOWED", "built-in Blender builds"),
+            ("DRIVE_NOT_MOUNTED", "Connect Google Drive"),
+            ("WORKER_TOKEN_DELIVERY_FAILED", "run `colab-blender start` again"),
+            ("AUTH_REQUIRED", "Reconnect your Google account"),
+            ("SOMETHING_NEW", "Logs page"),
+        ] {
+            let f = start_failure(&json!({"error_message": "m", "error_code": code}), None);
+            assert_eq!(f.code, EXIT_NOT_READY);
+            assert_eq!(f.msg.lines().next().unwrap(), format!("start failed: m [{code}]"));
+            assert!(f.msg.contains(needle), "{code}: {}", f.msg);
+        }
+        let f = start_failure(&json!({}), None);
+        assert!(f.msg.starts_with("start failed: the service stopped\n"), "{}", f.msg);
+
         // Other refusals keep the generic mapping.
-        let f = start_refusal(401, br#"{"error":{"code":"unauthorized","message":"no"}}"#);
+        let f = start_refusal(
+            401,
+            br#"{"error":{"code":"unauthorized","message":"no"}}"#,
+            None,
+        );
         assert_eq!(f.code, EXIT_AUTH);
+    }
+
+    #[test]
+    fn help_fits_80_columns_and_covers_every_command() {
+        let all = usage();
+        for line in all.lines() {
+            assert!(
+                line.chars().count() <= HELP_WIDTH,
+                "usage line is {} columns: {line}",
+                line.chars().count()
+            );
+        }
+        let commands = [
+            "status", "start", "stop", "restore", "exec", "preview", "render", "export", "scene",
+            "reset", "save", "open", "push", "pull", "ls", "batch", "job", "cancel", "flush",
+        ];
+        for cmd in commands {
+            assert!(cmd_spec(cmd).is_some(), "{cmd}");
+            assert!(
+                all.lines().any(|l| l.trim_start().starts_with(cmd) || l.contains(&format!("  {cmd} "))),
+                "`{cmd}` missing from the usage"
+            );
+            let help = command_help(cmd).unwrap_or_else(|| panic!("no help for `{cmd}`"));
+            assert!(
+                help.starts_with(&format!("Usage: colab-blender {cmd}")),
+                "{help}"
+            );
+            for line in help.lines() {
+                assert!(line.chars().count() <= HELP_WIDTH, "{cmd}: {line}");
+            }
+            // Every option the parser accepts for the command is documented in its help.
+            let spec = cmd_spec(cmd).unwrap();
+            for opt in spec.values.iter().chain(spec.bools) {
+                let flag = if opt.len() == 1 {
+                    format!("-{opt}")
+                } else {
+                    format!("--{opt}")
+                };
+                assert!(help.contains(&flag), "`{cmd}` help does not mention {flag}");
+            }
+        }
+        assert_eq!(command_help("nope"), None);
+        // Every exit code of the table is in the usage.
+        for code in [
+            EXIT_OK, EXIT_JOB_FAILED, EXIT_USAGE, EXIT_AUTH, EXIT_TIMED_OUT, EXIT_UNREACHABLE,
+            EXIT_NOT_READY, EXIT_DRIVE, EXIT_LOST, EXIT_STILL_RUNNING, EXIT_CANCELLED,
+        ] {
+            let needle = format!("{code} ");
+            assert!(
+                all.lines().any(|l| l.trim_start().starts_with(&needle) || l.contains(&format!(" {needle}"))),
+                "exit code {code} missing from the usage"
+            );
+        }
+    }
+
+    #[test]
+    fn help_and_version_forms_parse() {
+        let help_for = |args: &[&str]| match parse_args(&argv(args)) {
+            Ok(Parsed::Help(topic)) => topic,
+            _ => panic!("{args:?} is not help"),
+        };
+        assert_eq!(help_for(&["--help"]), None);
+        assert_eq!(help_for(&["-h"]), None);
+        assert_eq!(help_for(&["help"]), None);
+        assert_eq!(help_for(&["help", "nope"]), None);
+        assert_eq!(help_for(&["help", "render"]).as_deref(), Some("render"));
+        assert_eq!(help_for(&["render", "--help"]).as_deref(), Some("render"));
+        // Help wins before validation: `preview --help` must not complain about a missing -o.
+        assert_eq!(help_for(&["preview", "-h"]).as_deref(), Some("preview"));
+        assert_eq!(help_for(&["start", "--gpu", "T4", "--help"]).as_deref(), Some("start"));
+        assert!(matches!(parse_args(&argv(&["--version"])), Ok(Parsed::Version)));
+        assert!(matches!(parse_args(&argv(&["version"])), Ok(Parsed::Version)));
+        // After a command `--version` is not a thing.
+        assert_eq!(parse_args(&argv(&["status", "--version"])).err().unwrap().code, EXIT_USAGE);
+        let e = parse_args(&argv(&["nope"])).err().unwrap();
+        assert!(e.msg.contains("colab-blender --help"), "{}", e.msg);
+    }
+
+    #[test]
+    fn progress_lines_fit_a_narrow_terminal_but_stay_whole_in_pipes() {
+        let line = "starting mounting_drive 40% - /content/drive/MyDrive/colab-dashboard-cache/some/long/folder";
+        // Not a terminal (agent, pipe, log file): never shortened.
+        assert_eq!(fit_line(line, None), line);
+        // Wide enough: untouched.
+        assert_eq!(fit_line(line, Some(200)), line);
+        // 40 columns: at most 39 characters, so the cursor never wraps, and the cut is marked.
+        let cut = fit_line(line, Some(40));
+        assert_eq!(cut.chars().count(), 39);
+        assert!(cut.ends_with('…') && cut.starts_with("starting mounting_drive 40% - /content"), "{cut}");
+        // Multi-byte text is cut on character boundaries.
+        let tr = "starting provisioning_vm - Round 1/∞: trying T4 (16 GB VRAM)… ğüşiöç ĞÜŞİÖÇ";
+        let cut = fit_line(tr, Some(30));
+        assert_eq!(cut.chars().count(), 29);
+        assert!(cut.ends_with('…'));
+        // An absurdly small width still shows something useful.
+        assert_eq!(fit_line(line, Some(3)).chars().count(), 20);
+        assert_eq!(fit_line("short", Some(3)), "short");
+    }
+
+    #[test]
+    fn gateway_errors_say_what_to_do_next() {
+        let msg = |status: u16, code: &str| {
+            let body = json!({"error":{"code":code,"message":"m"}});
+            http_fail(status, body.to_string().as_bytes()).msg
+        };
+        for (status, code, needle) in [
+            (503, "service_not_running", "Run `colab-blender start` first."),
+            (503, "service_starting", "`colab-blender start` waits until it is ready"),
+            (503, "service_stopping", "wait for `colab-blender status`"),
+            (503, "daemon_restarting", "retry in a few seconds"),
+            (429, "queue_full", "colab-blender cancel <id>"),
+            (502, "upstream_unreachable", "colab-blender restore latest"),
+            (404, "job_not_found", "the job is gone"),
+            (412, "drive_not_mounted", "Hugging Face and Drive Cache > Connect Drive"),
+            (504, "drive_sync_timeout", "colab-blender flush"),
+            (404, "rescue_not_found", "colab-blender status"),
+            (413, "payload_too_large", "64 MiB"),
+            (401, "unauthorized", "COLAB_BLENDER_API_KEY"),
+        ] {
+            let m = msg(status, code);
+            assert!(m.starts_with(&format!("{code} (HTTP {status}): m. ")), "{m}");
+            assert!(m.contains(needle), "{code}: {m}");
+            assert!(!m.contains(".."), "{m}");
+        }
+        // A message that already ends with a period is not given a second one.
+        let body = json!({"error":{"code":"service_not_running","message":"Blender is sleeping."}});
+        assert_eq!(
+            http_fail(503, body.to_string().as_bytes()).msg,
+            "service_not_running (HTTP 503): Blender is sleeping. Run `colab-blender start` first."
+        );
+        // Codes without a known next step are left alone.
+        assert_eq!(msg(400, "frames_invalid"), "frames_invalid (HTTP 400): m");
+    }
+
+    /// A loopback TCP port that refuses connections for as long as the returned guard lives.
+    #[cfg(unix)]
+    fn reserved_refusing_port() -> (std::os::fd::OwnedFd, u16) {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        // SAFETY: plain socket/bind/getsockname on a fresh fd that `OwnedFd` closes; the
+        // sockaddr_in is fully initialised and its size is passed along.
+        unsafe {
+            let raw = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+            assert!(raw >= 0, "socket() failed");
+            let fd = OwnedFd::from_raw_fd(raw);
+            let mut addr: libc::sockaddr_in = std::mem::zeroed();
+            addr.sin_family = libc::AF_INET as libc::sa_family_t;
+            addr.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
+            let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+            let p = &mut addr as *mut libc::sockaddr_in as *mut libc::sockaddr;
+            assert_eq!(libc::bind(fd.as_raw_fd(), p, len), 0, "bind() failed");
+            assert_eq!(libc::getsockname(fd.as_raw_fd(), p, &mut len), 0);
+            (fd, u16::from_be(addr.sin_port))
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn reserved_refusing_port() -> ((), u16) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        ((), l.local_addr().unwrap().port())
     }
 
     #[test]
     fn connect_refused_is_exit_5_and_redirect_is_not_followed() {
         let t = test_env("c5", &[(KEY_ENV, "k")], false, false);
-        let port = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
+        // A port that is bound but not listening: connects are refused, and no parallel test's
+        // mock server can be handed the same port (a freed port could be, which made this test
+        // reach a mock and exit 2 now and then).
+        let (_reserved, port) = reserved_refusing_port();
         let code = run_with_env(
             argv(&["status", "--url", &format!("http://127.0.0.1:{port}")]),
             t.env.clone(),

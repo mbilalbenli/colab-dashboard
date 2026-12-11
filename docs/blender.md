@@ -45,10 +45,14 @@ From the Blender service card in the app:
 
 - **CLI shortcut** installs `colab-blender` (a tiny launcher for `colab-dashboard blender`).
   On Linux it goes to `~/.local/bin/colab-blender`; on Windows to a `colab-blender.cmd` under
-  the user's local programs folder. Nothing is added to PATH automatically.
+  the user's local programs folder. Nothing is added to PATH automatically. The launcher records
+  the app version that wrote it: after an app update the card offers **Update CLI shortcut**,
+  and **Repair CLI shortcut** when it points at an app that moved or no longer exists.
 - **Skill** installs `skills/colab-blender/SKILL.md` for Claude Code
   (`~/.claude/skills/colab-blender/`), Codex (`~/.agents/skills/colab-blender/`),
-  Antigravity (`~/.gemini/config/skills/colab-blender/`) or a custom folder. Symlinked or
+  Antigravity (`~/.gemini/config/skills/colab-blender/`) or a custom folder. For a custom
+  folder enter the full path of an existing skills folder; the skill goes into `colab-blender/`
+  inside it, the dialog shows the file it will write and the folder is remembered. Symlinked or
   externally managed targets are never overwritten, and locally edited copies are backed up
   before an explicit overwrite.
 
@@ -96,12 +100,18 @@ Connection: the CLI uses `--url` or `COLAB_DASHBOARD_URL`; otherwise `http://127
 Add `--json` for one JSON document on stdout. The job's own stdout and stderr go to the CLI's
 stderr. Ctrl+C cancels the active job.
 
+`colab-blender --help` lists every command; `colab-blender <command> --help` (or
+`colab-blender help <command>`) explains one. `colab-blender --version` prints the app version
+the launcher runs. Progress lines (boot stages, frames) are one line each on stderr; in a
+terminal they are shortened to its width, in a pipe they are never cut. Error messages end with
+the next step to take.
+
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Job failed (bpy/script error, `frames_missing`) |
+| 1 | Job failed (bpy/script error, `frames_missing`), job cancelled from another client, `stop` failed (`stop_failed`) or was declined at the prompt |
 | 2 | Usage error (bad argument; 400, 413, 422) |
 | 3 | Auth or config error (401/403, no key, non-loopback URL) |
 | 4 | Server-side timeout (job `timed_out`) |
@@ -136,6 +146,11 @@ A non-interactive `stop` warns and stops after the rescue. A VM that is stuck in
 orphaned is stopped automatically after the idle period, with the same rescue. Use
 `restore latest` to load the newest rescue copy into a new session.
 
+Desktop notifications (when enabled) say what happened: a rescue copy was saved or could not be
+saved, an idle VM was stopped, a VM stuck in an error state was stopped (or could not be stopped
+and may still be billing). When only the Blender worker is restarted on a VM that keeps running,
+the rescue notification says so instead of announcing a stop.
+
 ## Limits and known constraints
 
 - Cycles only; no EEVEE, no `gltf` (use `glb`).
@@ -152,8 +167,8 @@ orphaned is stopped automatically after the idle period, with the same rescue. U
 | Exit 5 | Start the Colab Dashboard app. |
 | Exit 3 | Set `COLAB_BLENDER_API_KEY`, or run the app once so `blender_api_key` exists. |
 | Exit 6 right after `start` | Boot is still running (first boot downloads Blender); wait and check `status`. |
-| "Blender GPU mismatch" | A VM with another GPU is still running. `stop`, then `start --gpu X`. |
-| "Google Drive is not mounted" | Enable Drive in the app (saved rclone login) and restart the service. |
+| "Blender GPU mismatch" (exit 6) | A session with another GPU is still running and was left untouched. Keep it (`start` without `--gpu`), or switch: `stop` (takes a rescue copy of unsaved work), `start --gpu X`, `restore latest`. The CLI prints these steps. |
+| "Google Drive is not mounted" (exit 7) | In the app: Settings > Hugging Face and Drive Cache > Connect Drive (saved rclone login). Then `stop` and `start`. |
 | Exit 8 | VM was lost or replaced: `start`, then `restore latest`. |
 
 See also: [backend-config.md](backend-config.md) for configuration and error codes, and
