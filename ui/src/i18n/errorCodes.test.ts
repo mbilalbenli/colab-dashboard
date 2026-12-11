@@ -109,6 +109,15 @@ const RUST_MESSAGES: Array<[string, string, keyof typeof en.errors]> = [
   ['UPDATE_INSTALL_FAILED', 'git fetch failed: fatal: unable to access: Connection refused', 'updateInstallFailed'],
   ['UPDATE_INSTALL_FAILED', 'git pull --ff-only failed: HTTP 401 from remote', 'updateInstallFailed'],
   ['UPDATE_INSTALL_FAILED', 'Build failed during self-update: step timed out', 'updateInstallFailed'],
+  // Blender pipeline (errors.rs `*_PREFIX` constants); tails mimic tool/OS output.
+  ['BLENDER_MODEL_NOT_ALLOWED', 'Blender model not allowed: `blender/9.9` is not a supported Blender version.', 'blenderModelNotAllowed'],
+  ['BLENDER_GPU_MISMATCH', 'Blender GPU mismatch: the live Blender session `colabdash-blender` runs on L4, but T4 was requested.', 'blenderGpuMismatch'],
+  ['DRIVE_NOT_MOUNTED', 'Google Drive is not mounted on the VM (HTTP 412).', 'driveNotMounted'],
+  ['SKILL_INSTALL_FAILED', 'Skill install failed: Permission denied (os error 13)', 'skillInstallFailed'],
+  ['SKILL_TARGET_MANAGED_EXTERNALLY', 'Skill target is managed externally: the target is a symlink', 'skillManagedExternally'],
+  ['SKILL_LOCALLY_MODIFIED', 'Skill was modified locally: installed sha256 differs from the manifest', 'skillLocallyModified'],
+  ['CLI_SHIM_INSTALL_FAILED', 'CLI shortcut install failed: connection refused', 'cliShimInstallFailed'],
+  ['WORKER_TOKEN_DELIVERY_FAILED', 'Worker token delivery failed: `colab upload` timed out after 60s (HTTP 401)', 'workerTokenDeliveryFailed'],
 ];
 
 describe('Rust-originated user messages (command rejections)', () => {
@@ -126,6 +135,8 @@ describe('Rust-originated user messages (command rejections)', () => {
     const keys = [
       'bindFailed', 'oauthConfigMissing', 'oauthFailed', 'cliTokenMissing', 'modelInvalid',
       'modelNotFound', 'updateInstallFailed', 'updateSourceDirty', 'updateUpToDate',
+      'blenderModelNotAllowed', 'blenderGpuMismatch', 'driveNotMounted', 'skillInstallFailed',
+      'skillManagedExternally', 'skillLocallyModified', 'cliShimInstallFailed', 'workerTokenDeliveryFailed',
     ] as const;
     for (const t of [en, tr]) {
       for (const k of keys) {

@@ -642,6 +642,14 @@ export interface Translations {
     updateInstallFailed: string;
     updateSourceDirty: string;
     updateUpToDate: string;
+    blenderModelNotAllowed: string;
+    blenderGpuMismatch: string;
+    driveNotMounted: string;
+    skillInstallFailed: string;
+    skillManagedExternally: string;
+    skillLocallyModified: string;
+    cliShimInstallFailed: string;
+    workerTokenDeliveryFailed: string;
     generic: string;
   };
 }
@@ -1328,6 +1336,14 @@ export const translations: Record<Language, Translations> = {
       updateInstallFailed: 'Güncelleme kurulamadı. Tekrar deneyin veya GitHub Releases sayfasından elle indirin.',
       updateSourceDirty: 'Uygulamanın bu kopyasında kaydedilmemiş yerel değişiklikler var, bu yüzden güncellenmedi. Değişiklikleri commit\'leyin veya saklayın ya da sürümü elle indirin.',
       updateUpToDate: 'Zaten en son sürümü kullanıyorsunuz.',
+      blenderModelNotAllowed: 'Bu Blender sürümü desteklenmiyor. Listeden yerleşik Blender sürümlerinden birini seçin.',
+      blenderGpuMismatch: 'Çalışan Blender oturumu farklı bir GPU kullanıyor. Sahneyi korumak için oturum durdurulmadı; GPU değiştirmek için önce Blender\'ı durdurun.',
+      driveNotMounted: 'Google Drive bu VM\'e bağlı değil. Drive bağlamayı açıp Blender\'ı yeniden başlatın veya yerel bir yol kullanın.',
+      skillInstallFailed: 'Yetenek dosyası kurulamadı. Klasöre yazma izniniz olduğunu kontrol edip tekrar deneyin.',
+      skillManagedExternally: 'Bu yetenek konumu uygulama dışında yönetiliyor (ör. bir sembolik bağlantı), bu yüzden değiştirilmedi.',
+      skillLocallyModified: 'Kurulu yetenek dosyası elle değiştirilmiş. Üzerine yazmak için onaylayın; mevcut dosyanın yedeği alınır.',
+      cliShimInstallFailed: 'Komut satırı kısayolu kurulamadı. Klasöre yazma izniniz olduğunu kontrol edip tekrar deneyin.',
+      workerTokenDeliveryFailed: 'Servis erişim anahtarı Colab VM\'e iletilemedi. Servisi yeniden başlatmayı deneyin.',
       generic: 'İşlem tamamlanamadı. Ayrıntılar için Günlükler sekmesini kontrol edin.',
     },
   },
@@ -2012,6 +2028,14 @@ export const translations: Record<Language, Translations> = {
       updateInstallFailed: 'The update could not be installed. Try again, or download it manually from the GitHub Releases page.',
       updateSourceDirty: 'This copy of the app has uncommitted local changes, so it was not updated. Commit or stash them, or download the release manually.',
       updateUpToDate: 'You are already on the latest version.',
+      blenderModelNotAllowed: 'This Blender version is not supported. Choose one of the built-in Blender versions from the list.',
+      blenderGpuMismatch: 'The running Blender session uses a different GPU. It was left running to keep your scene; stop Blender first to switch GPUs.',
+      driveNotMounted: 'Google Drive is not connected to this VM. Turn on Drive mounting and restart Blender, or use a local path.',
+      skillInstallFailed: 'The skill file could not be installed. Check that the folder is writable and try again.',
+      skillManagedExternally: 'This skill location is managed outside the app (for example, a symbolic link), so it was not changed.',
+      skillLocallyModified: 'The installed skill file was edited by hand. Confirm to overwrite it; a backup of the current file is kept.',
+      cliShimInstallFailed: 'The command-line shortcut could not be installed. Check that the folder is writable and try again.',
+      workerTokenDeliveryFailed: 'The service access key could not be delivered to the Colab VM. Try restarting the service.',
       generic: 'Action could not be completed. Check Logs for details.',
     },
   },

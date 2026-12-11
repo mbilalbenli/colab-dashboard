@@ -84,6 +84,24 @@ pub enum ErrorCode {
     UpdateSourceDirty,
     /// The installed version is already the latest.
     UpdateUpToDate,
+    /// A Blender model outside the built-in allowlist was requested (custom Blender models are
+    /// not supported).
+    BlenderModelNotAllowed,
+    /// A live Blender session runs on a different GPU than requested; it was left running
+    /// instead of being stopped (its scene would be lost).
+    BlenderGpuMismatch,
+    /// A Drive path was requested but Google Drive is not mounted on the VM.
+    DriveNotMounted,
+    /// Installing the agent skill (SKILL.md) failed.
+    SkillInstallFailed,
+    /// The skill target is a symlink or otherwise managed outside the app; it was not written.
+    SkillTargetManagedExternally,
+    /// The installed skill was edited locally; overwriting needs explicit confirmation.
+    SkillLocallyModified,
+    /// Installing the command-line shortcut (CLI shim) failed.
+    CliShimInstallFailed,
+    /// The worker's access token could not be delivered to the Colab VM.
+    WorkerTokenDeliveryFailed,
     /// No specific code applies; the UI shows the (sanitized) message.
     Unknown,
 }
@@ -124,6 +142,14 @@ impl ErrorCode {
             Self::UpdateInstallFailed => "UPDATE_INSTALL_FAILED",
             Self::UpdateSourceDirty => "UPDATE_SOURCE_DIRTY",
             Self::UpdateUpToDate => "UPDATE_UP_TO_DATE",
+            Self::BlenderModelNotAllowed => "BLENDER_MODEL_NOT_ALLOWED",
+            Self::BlenderGpuMismatch => "BLENDER_GPU_MISMATCH",
+            Self::DriveNotMounted => "DRIVE_NOT_MOUNTED",
+            Self::SkillInstallFailed => "SKILL_INSTALL_FAILED",
+            Self::SkillTargetManagedExternally => "SKILL_TARGET_MANAGED_EXTERNALLY",
+            Self::SkillLocallyModified => "SKILL_LOCALLY_MODIFIED",
+            Self::CliShimInstallFailed => "CLI_SHIM_INSTALL_FAILED",
+            Self::WorkerTokenDeliveryFailed => "WORKER_TOKEN_DELIVERY_FAILED",
             Self::Unknown => "UNKNOWN",
         }
     }
@@ -162,6 +188,30 @@ impl ErrorCode {
             } else {
                 Self::BindFailed
             };
+        }
+        // Blender/skill/CLI-shim errors end in tool output, OS errors or paths too.
+        for (prefix, code) in [
+            (
+                BLENDER_MODEL_NOT_ALLOWED_PREFIX,
+                Self::BlenderModelNotAllowed,
+            ),
+            (BLENDER_GPU_MISMATCH_PREFIX, Self::BlenderGpuMismatch),
+            (DRIVE_NOT_MOUNTED_PREFIX, Self::DriveNotMounted),
+            (SKILL_INSTALL_FAILED_PREFIX, Self::SkillInstallFailed),
+            (
+                SKILL_TARGET_MANAGED_EXTERNALLY_PREFIX,
+                Self::SkillTargetManagedExternally,
+            ),
+            (SKILL_LOCALLY_MODIFIED_PREFIX, Self::SkillLocallyModified),
+            (CLI_SHIM_INSTALL_FAILED_PREFIX, Self::CliShimInstallFailed),
+            (
+                WORKER_TOKEN_DELIVERY_FAILED_PREFIX,
+                Self::WorkerTokenDeliveryFailed,
+            ),
+        ] {
+            if starts(prefix) {
+                return code;
+            }
         }
         if starts(OAUTH_CONFIG_MISSING_PREFIX) {
             return Self::OauthConfigMissing;
@@ -354,6 +404,28 @@ pub(crate) const UPDATE_INSTALL_FAILED_PREFIXES: &[&str] = &[
     "Build failed during self-update",
 ];
 
+/// Prefix of the error returned when a Blender model id/repo is not in the built-in allowlist
+/// (`colab_add_model`, the add-custom-model command, and Blender start).
+pub(crate) const BLENDER_MODEL_NOT_ALLOWED_PREFIX: &str = "Blender model not allowed";
+/// Prefix of the error returned when a live Blender session runs on a different GPU than the
+/// one requested. The session is left running (no `colab stop`).
+pub(crate) const BLENDER_GPU_MISMATCH_PREFIX: &str = "Blender GPU mismatch";
+/// Prefix of the error returned when a `drive:` path is used but Google Drive is not mounted on
+/// the VM. Deliberately distinct from the existing `drive.rs` mount-verification messages.
+pub(crate) const DRIVE_NOT_MOUNTED_PREFIX: &str = "Google Drive is not mounted";
+/// Prefix of skill (SKILL.md) installation failures.
+pub(crate) const SKILL_INSTALL_FAILED_PREFIX: &str = "Skill install failed";
+/// Prefix of the error returned when a skill target is a symlink / managed outside the app.
+pub(crate) const SKILL_TARGET_MANAGED_EXTERNALLY_PREFIX: &str =
+    "Skill target is managed externally";
+/// Prefix of the error returned when an installed skill was edited locally and overwriting was
+/// not confirmed.
+pub(crate) const SKILL_LOCALLY_MODIFIED_PREFIX: &str = "Skill was modified locally";
+/// Prefix of command-line shortcut (CLI shim) installation failures.
+pub(crate) const CLI_SHIM_INSTALL_FAILED_PREFIX: &str = "CLI shortcut install failed";
+/// Prefix of the error returned when the worker token could not be uploaded to the VM.
+pub(crate) const WORKER_TOKEN_DELIVERY_FAILED_PREFIX: &str = "Worker token delivery failed";
+
 /// Default reason stored on an MCP call the user rejected without typing one.
 pub(crate) const MCP_REJECTED_BY_USER: &str = "Rejected by user";
 /// Prefix of the error stored on an MCP call whose approval request expired.
@@ -459,6 +531,14 @@ mod tests {
             ErrorCode::UpdateInstallFailed,
             ErrorCode::UpdateSourceDirty,
             ErrorCode::UpdateUpToDate,
+            ErrorCode::BlenderModelNotAllowed,
+            ErrorCode::BlenderGpuMismatch,
+            ErrorCode::DriveNotMounted,
+            ErrorCode::SkillInstallFailed,
+            ErrorCode::SkillTargetManagedExternally,
+            ErrorCode::SkillLocallyModified,
+            ErrorCode::CliShimInstallFailed,
+            ErrorCode::WorkerTokenDeliveryFailed,
             ErrorCode::Unknown,
         ];
         for c in all {
@@ -589,6 +669,90 @@ mod tests {
             code(&format!("Failed to bind API server on http://127.0.0.1:18400: {PORT_IN_USE_MARKER} (os error 98)")),
             ErrorCode::PortInUse
         );
+    }
+
+    /// Blender pipeline prefixes (WP-0a). Each message is built from the prefix constant the
+    /// error origin uses, with tails that would otherwise hit the generic substring rules.
+    #[test]
+    fn classifies_blender_skill_and_shim_prefixes() {
+        use ErrorCode::*;
+        let cases: &[(&str, ErrorCode)] = &[
+            (BLENDER_MODEL_NOT_ALLOWED_PREFIX, BlenderModelNotAllowed),
+            (BLENDER_GPU_MISMATCH_PREFIX, BlenderGpuMismatch),
+            (DRIVE_NOT_MOUNTED_PREFIX, DriveNotMounted),
+            (SKILL_INSTALL_FAILED_PREFIX, SkillInstallFailed),
+            (
+                SKILL_TARGET_MANAGED_EXTERNALLY_PREFIX,
+                SkillTargetManagedExternally,
+            ),
+            (SKILL_LOCALLY_MODIFIED_PREFIX, SkillLocallyModified),
+            (CLI_SHIM_INSTALL_FAILED_PREFIX, CliShimInstallFailed),
+            (
+                WORKER_TOKEN_DELIVERY_FAILED_PREFIX,
+                WorkerTokenDeliveryFailed,
+            ),
+        ];
+        for (prefix, want) in cases {
+            for tail in [
+                "",
+                ": details",
+                ": HTTP 401 Unauthorized",
+                ": `colab upload` timed out after 60s",
+                ": connection refused",
+                ": worker returned error 500",
+                ": Custom model `x` not found",
+                " while services are active",
+            ] {
+                let msg = format!("{prefix}{tail}");
+                assert_eq!(code(&msg), *want, "{msg}");
+                // Leading whitespace and case do not matter (like the other prefixes).
+                assert_eq!(code(&format!("  {}", msg.to_uppercase())), *want, "{msg}");
+            }
+        }
+        // No new prefix is a prefix of another code's prefix (each must stay unambiguous).
+        let prefixes: Vec<&str> = cases.iter().map(|(p, _)| *p).collect();
+        for (i, a) in prefixes.iter().enumerate() {
+            for (j, b) in prefixes.iter().enumerate() {
+                if i != j {
+                    assert!(
+                        !b.to_lowercase().starts_with(&a.to_lowercase()),
+                        "{a:?} is a prefix of {b:?}"
+                    );
+                }
+            }
+        }
+        // The UI's English fallback (`formatUserError`) mirrors each prefix.
+        let ui_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ui/src/i18n/errorMessages.ts");
+        let ui_src = std::fs::read_to_string(&ui_path).expect("read ui errorMessages.ts");
+        for prefix in &prefixes {
+            let quoted = format!("'{}'", prefix.to_lowercase());
+            assert!(
+                ui_src.contains(&quoted),
+                "errorMessages.ts PREFIX_MESSAGES is missing {quoted}"
+            );
+        }
+        // Realistic messages as the producing packages are expected to format them.
+        assert_eq!(
+            code(&format!("{BLENDER_GPU_MISMATCH_PREFIX}: the live Blender session `colabdash-blender` runs on L4, but T4 was requested. It was left running; stop Blender first to switch GPUs.")),
+            BlenderGpuMismatch
+        );
+        assert_eq!(
+            code(&format!("{BLENDER_MODEL_NOT_ALLOWED_PREFIX}: `blender/9.9` is not a supported Blender version.")),
+            BlenderModelNotAllowed
+        );
+        // The existing drive.rs mount-verification messages keep their previous (generic) code.
+        assert_eq!(
+            code("`colab drivemount` exited with an error and /content/drive is not mounted."),
+            Unknown
+        );
+        assert_eq!(
+            code("Google Drive verification failed: /content/drive/MyDrive is not mounted."),
+            Unknown
+        );
+        // Similar but unrelated wording does not match.
+        assert_eq!(code("Blender model `x` loaded"), Unknown);
+        assert_eq!(code("Skill installed"), Unknown);
     }
 
     #[test]

@@ -37,7 +37,27 @@ const CODE_MESSAGES: Record<Exclude<BackendErrorCode, 'UNKNOWN'>, ErrorKey> = {
   UPDATE_INSTALL_FAILED: 'updateInstallFailed',
   UPDATE_SOURCE_DIRTY: 'updateSourceDirty',
   UPDATE_UP_TO_DATE: 'updateUpToDate',
+  BLENDER_MODEL_NOT_ALLOWED: 'blenderModelNotAllowed',
+  BLENDER_GPU_MISMATCH: 'blenderGpuMismatch',
+  DRIVE_NOT_MOUNTED: 'driveNotMounted',
+  SKILL_INSTALL_FAILED: 'skillInstallFailed',
+  SKILL_TARGET_MANAGED_EXTERNALLY: 'skillManagedExternally',
+  SKILL_LOCALLY_MODIFIED: 'skillLocallyModified',
+  CLI_SHIM_INSTALL_FAILED: 'cliShimInstallFailed',
+  WORKER_TOKEN_DELIVERY_FAILED: 'workerTokenDeliveryFailed',
 };
+
+/** Message prefixes of the Blender/skill/CLI-shim errors (`*_PREFIX` in errors.rs), lower-cased. */
+const PREFIX_MESSAGES: ReadonlyArray<readonly [string, ErrorKey]> = [
+  ['blender model not allowed', 'blenderModelNotAllowed'],
+  ['blender gpu mismatch', 'blenderGpuMismatch'],
+  ['google drive is not mounted', 'driveNotMounted'],
+  ['skill install failed', 'skillInstallFailed'],
+  ['skill target is managed externally', 'skillManagedExternally'],
+  ['skill was modified locally', 'skillLocallyModified'],
+  ['cli shortcut install failed', 'cliShimInstallFailed'],
+  ['worker token delivery failed', 'workerTokenDeliveryFailed'],
+];
 
 /** Localized message for a backend error code, or `null` for `UNKNOWN` / unrecognised codes. */
 export function messageForErrorCode(code: string | null | undefined, t: Translations): string | null {
@@ -93,6 +113,9 @@ export function formatUserError(err: unknown, t: Translations): string {
     ].some((p) => lower.startsWith(p))
   ) {
     return t.errors.oauthFailed;
+  }
+  for (const [prefix, key] of PREFIX_MESSAGES) {
+    if (lower.startsWith(prefix)) return t.errors[key];
   }
   if (lower.startsWith('failed to bind ')) {
     return lower.includes('port is already in use') ? t.errors.portInUse : t.errors.bindFailed;
