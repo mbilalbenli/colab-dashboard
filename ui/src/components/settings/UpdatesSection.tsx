@@ -82,7 +82,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
   };
 
   return (
-    <div className="panel-card" data-testid="settings-updates-card">
+    <div className="card" data-testid="settings-updates-card">
       <div
         style={{
           display: 'flex',
@@ -93,8 +93,8 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
         }}
       >
         <div>
-          <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Download size={16} />
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15 }}>
+            <Download size={16} color="#818cf8" />
             {t.updates.title}
           </h3>
           <p style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 2 }}>
@@ -113,7 +113,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
         </div>
       </div>
 
-      <div className="toggle-row" style={{ marginTop: 10 }}>
+      <div className="toggle-row">
         <div>
           <div className="toggle-label">{t.updates.autoCheckLabel}</div>
           <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
@@ -135,7 +135,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
         />
       </div>
 
-      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <button
           type="button"
           className="btn"
@@ -183,7 +183,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
       </div>
 
       {installingUpdate && updateProgress && (
-        <div style={{ marginTop: 12 }}>
+        <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
             <span>{updateStageLabel(updateProgress, t)}</span>
             {updateProgress.percent != null && <span>{updateProgress.percent}%</span>}
@@ -209,7 +209,7 @@ export const UpdatesSection: React.FC<UpdatesSectionProps> = ({
       )}
 
       {updateError && (
-        <div className="service-error-box" style={{ marginTop: 10 }}>
+        <div className="service-error-box">
           {updateError}
         </div>
       )}

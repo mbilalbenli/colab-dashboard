@@ -246,6 +246,10 @@ describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
       expect(child).toHaveClass('settings-grid-item');
       expect(child.firstElementChild).toHaveClass('card');
     }
+    // The sections below the grid are cards too, App Updates included.
+    for (const id of ['accounts-settings-card', 'settings-updates-card']) {
+      expect(screen.getByTestId(id)).toHaveClass('card');
+    }
   });
 
   it('renders all 5 DriveStatus states, connectDrive, auth_required URL, confirmDriveAuth, and drive_error', async () => {

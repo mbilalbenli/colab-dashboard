@@ -1242,6 +1242,10 @@ body,
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   overflow: hidden;
+  /* `overflow: hidden` makes the automatic minimum height zero, so as a child of the scrolling
+     flex column this card was squeezed down to its border once the page got taller than the
+     window. */
+  flex-shrink: 0;
 }
 
 .console-header {
@@ -2712,18 +2716,53 @@ body,
   font-weight: 500;
   color: var(--text-secondary);
   user-select: none;
+  /* Own chevron instead of the native triangle, so it matches the other disclosures. */
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 4px;
 }
+
+.drive-client > summary::-webkit-details-marker {
+  display: none;
+}
+
+.drive-client > summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  margin-left: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+
+.drive-client[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.drive-client > summary:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
+}
+
 
 .drive-client > summary:hover,
 .drive-client[open] > summary {
   color: var(--text-primary);
 }
 
+/* Margins, not a flex gap: the content of an open <details> sits in its own box in Chromium,
+   where a gap on the element itself does nothing. */
 .drive-client[open] {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
   padding-bottom: 12px;
+}
+
+.drive-client > :not(summary) {
+  margin-top: 10px;
 }
 
 .onboarding-card {
@@ -3376,7 +3415,8 @@ body,
 }
 
 .topbar-vm-bar > svg,
-.topbar-vm-count {
+.topbar-vm-count,
+.topbar-vm-unit {
   flex-shrink: 0;
 }
 
@@ -3403,9 +3443,24 @@ body,
   color: var(--text-secondary);
 }
 
-.topbar-vm-empty {
+.topbar-vm-unit {
   font-size: 12px;
   color: var(--text-muted);
+  margin-left: -3px;
+}
+
+/* The account pill repeats the balance already shown at the left of the bar; on a narrow window
+   it goes first so the VM count keeps its unit. */
+@media (max-width: 1180px) {
+  .account-pill-cu {
+    display: none;
+  }
+
+  /* Too little room for a readable chip: the count stays, the details are in the tooltip and
+     on the dashboard's Active VM panel. */
+  .topbar-vm-chip {
+    display: none;
+  }
 }
 
 .sr-only {
