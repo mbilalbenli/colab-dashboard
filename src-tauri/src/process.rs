@@ -654,7 +654,7 @@ mod tests {
         let changes = appimage_env_changes(env_of(&[
             ("APPDIR", "/tmp/.mount_colabX"),
             ("PYTHONHOME", "/tmp/.mount_colabX/usr/"),
-            ("PYTHONPATH", "/tmp/.mount_colabX/usr/share/pyshared/:/home/me/pylib"),
+            ("PYTHONPATH", "/tmp/.mount_colabX/usr/share/pyshared/:/opt/user-libs/pylib"),
             (
                 "LD_LIBRARY_PATH",
                 "/tmp/.mount_colabX/usr/lib/:/tmp/.mount_colabX/lib64/:",
@@ -668,7 +668,7 @@ mod tests {
         ]));
         let get = |name: &str| changes.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone());
         assert_eq!(get("PYTHONHOME"), Some(None));
-        assert_eq!(get("PYTHONPATH"), Some(Some("/home/me/pylib".to_string())));
+        assert_eq!(get("PYTHONPATH"), Some(Some("/opt/user-libs/pylib".to_string())));
         assert_eq!(get("LD_LIBRARY_PATH"), Some(None));
         assert_eq!(get("GTK_PATH"), Some(None));
         assert_eq!(get("GIO_MODULE_DIR"), None, "a system path must stay untouched");
