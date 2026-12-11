@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import type { AppConfig, GpuType, ModelEntry, ServiceId } from '../../types/api';
+import type { AppConfig, GpuType, InferenceServiceId, ModelEntry } from '../../types/api';
 import type { Translations } from '../../i18n/translations';
 import { DarkSelect, type DarkSelectOption } from '../DarkSelect';
 import { GPU_OPTIONS } from './shared';
@@ -20,7 +20,7 @@ export const ModelsSection: React.FC<ModelsSectionProps> = ({
   onAddCustomModel,
   onRemoveCustomModel,
 }) => {
-  const [cmService, setCmService] = useState<ServiceId>('qwen_vl');
+  const [cmService, setCmService] = useState<InferenceServiceId>('qwen_vl');
   const [cmName, setCmName] = useState('');
   const [cmRepo, setCmRepo] = useState('');
   const [cmGpu, setCmGpu] = useState<GpuType>('T4');
@@ -73,7 +73,7 @@ export const ModelsSection: React.FC<ModelsSectionProps> = ({
           <DarkSelect
             value={cmService}
             options={serviceOptions}
-            onChange={(v) => setCmService(v as ServiceId)}
+            onChange={(v) => setCmService(v as InferenceServiceId)}
             ariaLabel={t.settings.serviceLabel}
           />
         </div>

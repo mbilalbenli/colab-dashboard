@@ -25,6 +25,7 @@ import type {
   UpdateCheckResult,
   UpdateProgressEvent,
 } from '../types/api';
+import { SERVICE_IDS } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { formatUserError } from '../i18n/errorMessages';
 import { testNotification } from '../api/tauri';
@@ -230,7 +231,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <h3 style={{ fontSize: 15 }}>{t.settings.idleSection}</h3>
             </div>
 
-            {(['qwen_vl', 'flux', 'tts_tr'] as ServiceId[]).map((sid) => (
+            {SERVICE_IDS.filter((sid) => draft.services[sid]).map((sid) => (
               <div key={sid} className="toggle-row">
                 <span className="toggle-label" style={{ fontWeight: 500 }}>
                   {t.services[sid].title}

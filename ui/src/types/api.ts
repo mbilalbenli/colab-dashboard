@@ -1,4 +1,16 @@
-export type ServiceId = 'qwen_vl' | 'flux' | 'tts_tr';
+export const SERVICE_IDS = ['qwen_vl', 'flux', 'tts_tr', 'blender'] as const;
+export type ServiceId = (typeof SERVICE_IDS)[number];
+
+/** Services that serve the OpenAI-style inference surface (chat / image / speech). */
+export const INFERENCE_SERVICE_IDS = ['qwen_vl', 'flux', 'tts_tr'] as const;
+export type InferenceServiceId = (typeof INFERENCE_SERVICE_IDS)[number];
+
+export function isInferenceService(id: ServiceId): id is InferenceServiceId {
+  return (INFERENCE_SERVICE_IDS as readonly string[]).includes(id);
+}
+
+/** Set while the Blender pipeline is not yet verified on a live VM (plan D2). */
+export const BLENDER_EXPERIMENTAL = false;
 
 export type GpuType = 'T4' | 'L4' | 'A100' | 'H100' | 'G4';
 
@@ -62,6 +74,8 @@ export interface ServiceConfig {
   idle_timeout_minutes: number;
   local_port: number;
   retry_gpus?: GpuType[];
+  /** Blender only: `null` = mount Drive when a saved rclone login exists. */
+  mount_drive?: boolean | null;
 }
 
 export interface ModelEntry {
@@ -131,6 +145,72 @@ export interface VmResources {
   cpu_cores?: number | null;
 }
 
+export type BlenderCyclesDevice = 'OPTIX' | 'CUDA' | 'CPU';
+export type BlenderDriveSyncState = 'synced' | 'pending' | 'unverified';
+
+export interface BlenderRescueInfo {
+  at: string;
+  reason: string;
+  path?: string | null;
+  deps_path?: string | null;
+  size_bytes?: number | null;
+  sha256?: string | null;
+  error?: string | null;
+}
+
+/** UI-only copy of the Blender worker's `/health` details (never present on the public API). */
+export interface BlenderRuntimeMeta {
+  blender_version?: string | null;
+  cycles_device?: BlenderCyclesDevice | string | null;
+  drive_mounted?: boolean | null;
+  drive_sync_pending?: boolean | null;
+  drive_sync_state?: BlenderDriveSyncState | string | null;
+  dirty_scene?: boolean | null;
+  busy?: boolean;
+  daemon_state?: 'starting' | 'ready' | 'restarting' | 'degraded' | string | null;
+  instance_id?: string | null;
+  warmup_secs?: number | null;
+  restored_from?: string | null;
+  last_rescue?: BlenderRescueInfo | null;
+  last_known_dirty?: boolean | null;
+}
+
+export type SkillTargetId = 'claude' | 'codex' | 'antigravity' | 'custom';
+
+export type SkillTargetState =
+  | 'not_installed'
+  | 'up_to_date'
+  | 'update_available'
+  | 'locally_modified'
+  | 'managed_externally'
+  | 'tool_not_installed'
+  | 'newer_installed';
+
+export interface SkillTargetStatus {
+  id: SkillTargetId;
+  path: string;
+  state: SkillTargetState;
+  installed_version?: string | null;
+  bundled_version?: string | null;
+  /** Codex only: an older copy under `~/.codex/skills` exists. */
+  legacy_duplicate?: boolean;
+}
+
+export interface SkillInstallResult {
+  path: string;
+  version: string;
+  backup_path?: string | null;
+}
+
+export interface CliShimStatus {
+  path: string;
+  installed: boolean;
+  on_path: boolean;
+  command: string;
+  target_exists?: boolean;
+  target_version?: string | null;
+}
+
 export interface ServiceRuntimeState {
   service: ServiceId;
   status: ServiceStatus;
@@ -143,6 +223,8 @@ export interface ServiceRuntimeState {
   error_message: string | null;
   /** Stable code for `error_message` (see `api/backendError.ts`); absent on older backends. */
   error_code?: string | null;
+  /** Blender only; filled in UI copies of the state. */
+  blender_meta?: BlenderRuntimeMeta | null;
   tunnel_connected: boolean;
   progress?: ServiceBootProgress;
   resources?: VmResources | null;

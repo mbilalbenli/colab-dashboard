@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { SettingsPage } from './SettingsPage';
@@ -50,6 +50,13 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
         high_mem: false,
         idle_timeout_minutes: 15,
         local_port: 18003,
+      },
+      blender: {
+        selected_model_id: 'blender-5.2-lts',
+        gpu: 'L4',
+        high_mem: false,
+        idle_timeout_minutes: 15,
+        local_port: 18004,
       },
     },
     custom_models: [],
@@ -105,6 +112,36 @@ function makeAccounts(): ColabAccountSummary[] {
 }
 
 describe('SettingsPage (R3 Drive & R4 Multi-Account)', () => {
+  it('hides Blender from the custom-model service list but keeps its idle timeout', async () => {
+    const user = userEvent.setup();
+    render(
+      <SettingsPage
+        config={makeConfig()}
+        driveState={{
+          drive_status: 'disabled',
+          drive_auth_url: null,
+          drive_error: null,
+          drive_cache_path: '/content/drive/MyDrive/colab-dashboard-cache',
+        }}
+        accounts={makeAccounts()}
+        activeAccountId="acc-1"
+        t={t}
+        onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+        onAddCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onRemoveCustomModel={vi.fn().mockResolvedValue(undefined)}
+        onResetAllTours={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+    await user.click(screen.getByRole('button', { name: t.settings.serviceLabel }));
+    const options = within(screen.getByRole('listbox')).getAllByRole('option');
+    const labels = options.map((o) => o.textContent ?? '');
+    expect(labels.some((l) => l.includes(t.services.qwen_vl.title))).toBe(true);
+    expect(labels.some((l) => l.includes(t.services.blender.title))).toBe(false);
+    expect(
+      screen.getByLabelText(`${t.services.blender.title} — ${t.settings.idleSection}`)
+    ).toBeInTheDocument();
+  });
+
   const t = translations.en;
 
   it('preserves E2E selector invariants and toggles/saves Drive cache config', async () => {

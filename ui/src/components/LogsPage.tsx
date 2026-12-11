@@ -53,6 +53,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
     { value: 'qwen_vl', label: 'Qwen 2.5' },
     { value: 'flux', label: 'FLUX' },
     { value: 'tts_tr', label: 'TTS TR' },
+    { value: 'blender', label: 'Blender' },
     { value: 'system', label: t.logsPage.systemService },
   ];
 
@@ -105,9 +106,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
   }, [visibleLogs, autoScroll]);
 
   const exportServiceParam: ServiceId | null =
-    serviceFilter === 'qwen_vl' || serviceFilter === 'flux' || serviceFilter === 'tts_tr'
-      ? serviceFilter
-      : null;
+    serviceFilter !== 'all' && serviceFilter !== 'system' ? serviceFilter : null;
 
   const handleCopyExport = async () => {
     setExporting(true);

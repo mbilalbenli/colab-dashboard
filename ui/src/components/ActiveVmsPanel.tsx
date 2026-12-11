@@ -1,5 +1,6 @@
 import React from 'react';
 import { Cpu, HardDrive, Loader2, MemoryStick, Monitor, Square } from 'lucide-react';
+import { SERVICE_IDS } from '../types/api';
 import type { ModelEntry, ServiceId, ServiceRuntimeState, VmResources } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { formatNumber } from '../lib/format';
@@ -36,7 +37,7 @@ export const ActiveVmsPanel: React.FC<ActiveVmsPanelProps> = ({
   t,
   onStopService,
 }) => {
-  const activeIds = (['qwen_vl', 'flux', 'tts_tr'] as ServiceId[]).filter((sid) => {
+  const activeIds = SERVICE_IDS.filter((sid) => {
     const st = services[sid]?.status;
     return st === 'running' || st === 'starting' || st === 'stopping';
   });

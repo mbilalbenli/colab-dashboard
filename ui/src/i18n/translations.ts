@@ -187,6 +187,7 @@ export interface Translations {
     qwen_vl: { title: string };
     flux: { title: string };
     tts_tr: { title: string };
+    blender: { title: string };
     model: string;
     gpu: string;
     highRam: string;
@@ -607,6 +608,64 @@ export interface Translations {
     syncFailedHint: string;
     dismiss: string;
   };
+  blender: {
+    experimentalBadge: string;
+    experimentalHint: string;
+    deviceLabel: string;
+    versionLabel: string;
+    drive: {
+      mounted: string;
+      notMounted: string;
+      syncPending: string;
+      unverified: string;
+    };
+    dirty: { dirty: string; clean: string; unknown: string };
+    daemon: { starting: string; ready: string; restarting: string; degraded: string };
+    busy: string;
+    restoredFrom: string;
+    rescueAvailable: string;
+    copyCommand: string;
+    copyCommandDone: string;
+    copyCommandFailed: string;
+    skillButton: string;
+    shimButton: string;
+    shimReinstall: string;
+    shimInstalling: string;
+    shimInstalled: string;
+    shimInstalledNotOnPath: string;
+    shimFailed: string;
+    openHint: string;
+    skill: {
+      title: string;
+      intro: string;
+      loading: string;
+      loadFailed: string;
+      close: string;
+      refresh: string;
+      install: string;
+      update: string;
+      reinstall: string;
+      overwrite: string;
+      overwriteConfirm: string;
+      cancel: string;
+      installing: string;
+      installedOk: string;
+      backupAt: string;
+      installedVersion: string;
+      bundledVersion: string;
+      legacyDuplicate: string;
+      targets: { claude: string; codex: string; antigravity: string; custom: string };
+      states: {
+        not_installed: string;
+        up_to_date: string;
+        update_available: string;
+        locally_modified: string;
+        managed_externally: string;
+        tool_not_installed: string;
+        newer_installed: string;
+      };
+    };
+  };
   errors: {
     authExpired: string;
     activeVmsBlock: string;
@@ -849,6 +908,7 @@ export const translations: Record<Language, Translations> = {
       qwen_vl: { title: 'Sohbet & Görüş' },
       flux: { title: 'Görsel Üretimi' },
       tts_tr: { title: 'Türkçe TTS' },
+      blender: { title: 'Blender 3D' },
       model: 'Model',
       gpu: 'GPU',
       highRam: 'Yüksek RAM',
@@ -1301,6 +1361,78 @@ export const translations: Record<Language, Translations> = {
       syncFailedHint: 'Birkaç saniye içinde otomatik olarak yeniden denenecek.',
       dismiss: 'Bildirimi kapat',
     },
+    blender: {
+      experimentalBadge: 'Deneysel',
+      experimentalHint: 'Canlı VM\'de henüz doğrulanmadı.',
+      deviceLabel: 'Cihaz',
+      versionLabel: 'Blender',
+      drive: {
+        mounted: 'Drive bağlı',
+        notMounted: 'Drive bağlı değil',
+        syncPending: 'Drive senkronu bekliyor',
+        unverified: 'Drive doğrulanmadı',
+      },
+      dirty: {
+        dirty: 'Kaydedilmemiş değişiklik',
+        clean: 'Sahne kayıtlı',
+        unknown: 'Sahne durumu bilinmiyor',
+      },
+      daemon: {
+        starting: 'Blender başlıyor',
+        ready: 'Blender hazır',
+        restarting: 'Blender yeniden başlıyor',
+        degraded: 'Blender sorunlu',
+      },
+      busy: 'Meşgul',
+      restoredFrom: 'Otomatik kayıttan açıldı',
+      rescueAvailable: 'Kurtarma dosyası kaydedildi',
+      copyCommand: 'CLI komutunu kopyala',
+      copyCommandDone: 'Kopyalandı',
+      copyCommandFailed: 'Kopyalanamadı',
+      skillButton: 'Skill Kur / Güncelle',
+      shimButton: 'CLI kısayolu kur',
+      shimReinstall: 'CLI kısayolunu yeniden kur',
+      shimInstalling: 'Kuruluyor...',
+      shimInstalled: 'CLI kısayolu kuruldu: {command}',
+      shimInstalledNotOnPath: 'CLI kısayolu kuruldu ({path}) ama PATH üzerinde değil. Klasörü PATH\'inize ekleyin.',
+      shimFailed: 'CLI kısayolu kurulamadı.',
+      openHint: 'Blender, sohbet/görsel/ses ekranı olmayan bir servistir. CLI veya skill ile kullanın.',
+      skill: {
+        title: 'Blender skill\'i',
+        intro: 'Skill, AI aracınıza colab-blender komutunu nasıl kullanacağını öğretir. Kurmak istediğiniz araçları seçin.',
+        loading: 'Hedefler okunuyor...',
+        loadFailed: 'Skill hedefleri okunamadı.',
+        close: 'Kapat',
+        refresh: 'Yenile',
+        install: 'Kur',
+        update: 'Güncelle',
+        reinstall: 'Yeniden kur',
+        overwrite: 'Üzerine yaz',
+        overwriteConfirm: 'Bu skill yerelde değiştirilmiş. Üzerine yazılırsa eski dosyanın yedeği alınır. Devam edilsin mi?',
+        cancel: 'Vazgeç',
+        installing: 'Kuruluyor...',
+        installedOk: 'Skill kuruldu: {path}',
+        backupAt: 'Yedek: {path}',
+        installedVersion: 'Kurulu sürüm',
+        bundledVersion: 'Uygulamadaki sürüm',
+        legacyDuplicate: 'Eski konumda (~/.codex/skills) bir kopya var; elle kaldırabilirsiniz.',
+        targets: {
+          claude: 'Claude Code',
+          codex: 'Codex',
+          antigravity: 'Antigravity',
+          custom: 'Özel klasör',
+        },
+        states: {
+          not_installed: 'Kurulu değil',
+          up_to_date: 'Güncel',
+          update_available: 'Güncelleme var',
+          locally_modified: 'Yerelde değiştirilmiş',
+          managed_externally: 'Dışarıdan yönetiliyor',
+          tool_not_installed: 'Araç bulunamadı',
+          newer_installed: 'Kurulu sürüm daha yeni',
+        },
+      },
+    },
     errors: {
       authExpired: 'Oturum süresi doldu. Ayarlardan Google hesabınızı yeniden bağlayın.',
       activeVmsBlock: 'Aktif VM çalışırken hesap değiştirilemez veya kaldırılamaz. Önce servisleri durdurun.',
@@ -1541,6 +1673,7 @@ export const translations: Record<Language, Translations> = {
       qwen_vl: { title: 'Chat & Vision' },
       flux: { title: 'Image Studio' },
       tts_tr: { title: 'Turkish TTS' },
+      blender: { title: 'Blender 3D' },
       model: 'Model',
       gpu: 'GPU',
       highRam: 'High-RAM',
@@ -1992,6 +2125,78 @@ export const translations: Record<Language, Translations> = {
       syncFailed: 'Could not refresh app state.',
       syncFailedHint: 'It retries automatically in a few seconds.',
       dismiss: 'Dismiss notification',
+    },
+    blender: {
+      experimentalBadge: 'Experimental',
+      experimentalHint: 'Not yet verified on a live VM.',
+      deviceLabel: 'Device',
+      versionLabel: 'Blender',
+      drive: {
+        mounted: 'Drive mounted',
+        notMounted: 'Drive not mounted',
+        syncPending: 'Drive sync pending',
+        unverified: 'Drive unverified',
+      },
+      dirty: {
+        dirty: 'Unsaved changes',
+        clean: 'Scene saved',
+        unknown: 'Scene state unknown',
+      },
+      daemon: {
+        starting: 'Blender starting',
+        ready: 'Blender ready',
+        restarting: 'Blender restarting',
+        degraded: 'Blender degraded',
+      },
+      busy: 'Busy',
+      restoredFrom: 'Restored from autosave',
+      rescueAvailable: 'Rescue file saved',
+      copyCommand: 'Copy CLI command',
+      copyCommandDone: 'Copied',
+      copyCommandFailed: 'Copy failed',
+      skillButton: 'Install / update skill',
+      shimButton: 'Install CLI shortcut',
+      shimReinstall: 'Reinstall CLI shortcut',
+      shimInstalling: 'Installing...',
+      shimInstalled: 'CLI shortcut installed: {command}',
+      shimInstalledNotOnPath: 'CLI shortcut installed ({path}) but it is not on your PATH. Add its folder to PATH.',
+      shimFailed: 'The CLI shortcut could not be installed.',
+      openHint: 'Blender has no chat, image or speech screen. Use it through the CLI or the skill.',
+      skill: {
+        title: 'Blender skill',
+        intro: 'The skill teaches your AI tool how to use the colab-blender command. Pick the tools to install it for.',
+        loading: 'Reading targets...',
+        loadFailed: 'Could not read the skill targets.',
+        close: 'Close',
+        refresh: 'Refresh',
+        install: 'Install',
+        update: 'Update',
+        reinstall: 'Reinstall',
+        overwrite: 'Overwrite',
+        overwriteConfirm: 'This skill was modified locally. Overwriting backs up the old file first. Continue?',
+        cancel: 'Cancel',
+        installing: 'Installing...',
+        installedOk: 'Skill installed: {path}',
+        backupAt: 'Backup: {path}',
+        installedVersion: 'Installed version',
+        bundledVersion: 'Bundled version',
+        legacyDuplicate: 'A copy also exists at the old location (~/.codex/skills); you can remove it by hand.',
+        targets: {
+          claude: 'Claude Code',
+          codex: 'Codex',
+          antigravity: 'Antigravity',
+          custom: 'Custom folder',
+        },
+        states: {
+          not_installed: 'Not installed',
+          up_to_date: 'Up to date',
+          update_available: 'Update available',
+          locally_modified: 'Modified locally',
+          managed_externally: 'Managed externally',
+          tool_not_installed: 'Tool not found',
+          newer_installed: 'Newer version installed',
+        },
+      },
     },
     errors: {
       authExpired: 'Authentication expired. Reconnect your Google account in Settings.',

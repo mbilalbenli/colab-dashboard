@@ -26,6 +26,7 @@ export function useServiceActions(
     qwen_vl: false,
     flux: false,
     tts_tr: false,
+    blender: false,
   });
 
   const handleServiceConfigPatch = async (

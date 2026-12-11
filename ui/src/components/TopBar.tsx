@@ -25,6 +25,7 @@ import type {
   UpdateCheckResult,
   UsageSnapshot,
 } from '../types/api';
+import { SERVICE_IDS } from '../types/api';
 import type { Translations } from '../i18n/translations';
 import { TOUR_SECTION_ORDER } from '../tour/tourSteps';
 import { formatClockTime } from '../lib/datetime';
@@ -33,7 +34,7 @@ import { useCopyFeedback } from '../lib/useCopyFeedback';
 import { CopyIcon } from './CopyIcon';
 import { formatNumber } from '../lib/format';
 
-const SERVICE_ORDER: ServiceId[] = ['qwen_vl', 'flux', 'tts_tr'];
+const SERVICE_ORDER: readonly ServiceId[] = SERVICE_IDS;
 
 interface TopBarProps {
   usage: UsageSnapshot;

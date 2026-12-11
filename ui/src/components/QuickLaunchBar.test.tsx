@@ -39,6 +39,17 @@ function makeServices(): Record<ServiceId, ServiceRuntimeState> {
       error_message: null,
       tunnel_connected: false,
     },
+    blender: {
+      service: 'blender',
+      status: 'sleeping',
+      session_name: 'colabdash-blender',
+      active_model_id: null,
+      local_port: 18004,
+      started_at: null,
+      last_activity_at: null,
+      error_message: null,
+      tunnel_connected: false,
+    },
   };
 }
 
@@ -51,6 +62,23 @@ const baseDrive: DriveConnectionState = {
 };
 
 describe('QuickLaunchBar', () => {
+  it('offers no Blender tab (it has no prompt box)', () => {
+    render(
+      <QuickLaunchBar
+        t={translations.en}
+        fastMode={false}
+        useDriveCache={false}
+        driveState={baseDrive}
+        services={makeServices()}
+        onToggleFastMode={vi.fn()}
+        onSetupDrive={vi.fn()}
+        onSubmit={vi.fn()}
+      />
+    );
+    expect(screen.queryByTestId('quick-launch-tab-blender')).not.toBeInTheDocument();
+    expect(screen.getByTestId('quick-launch-tab-flux')).toBeInTheDocument();
+  });
+
   it('switches modes and dispatches 1-click prompt submit', () => {
     const onSubmit = vi.fn();
     render(

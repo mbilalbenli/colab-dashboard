@@ -125,6 +125,13 @@ function buildDashboard(overrides: Partial<DashboardState> = {}): DashboardState
           idle_timeout_minutes: 15,
           local_port: 18003,
         },
+        blender: {
+          selected_model_id: 'blender-5.2-lts',
+          gpu: 'L4',
+          high_mem: false,
+          idle_timeout_minutes: 15,
+          local_port: 18004,
+        },
       },
       custom_models: [],
     },
@@ -157,6 +164,17 @@ function buildDashboard(overrides: Partial<DashboardState> = {}): DashboardState
         session_name: 'colabdash-tts_tr',
         active_model_id: null,
         local_port: 18003,
+        started_at: null,
+        last_activity_at: null,
+        error_message: null,
+        tunnel_connected: false,
+      },
+      blender: {
+        service: 'blender',
+        status: 'sleeping',
+        session_name: 'colabdash-blender',
+        active_model_id: null,
+        local_port: 18004,
         started_at: null,
         last_activity_at: null,
         error_message: null,
@@ -1639,6 +1657,32 @@ describe('App Tauri IPC & Live Events Integration', () => {
     render(<App />);
     await screen.findByTestId('service-card-qwen_vl');
     expect(document.documentElement.lang).toBe('en');
+  });
+
+  it('shows the Blender card from a pushed state with its badges and keeps the dashboard on a card click', async () => {
+    const user = userEvent.setup();
+    currentDashboard.services.blender = {
+      ...currentDashboard.services.blender,
+      status: 'running',
+      tunnel_connected: true,
+      blender_meta: {
+        blender_version: '5.2.5',
+        cycles_device: 'OPTIX',
+        drive_mounted: true,
+        drive_sync_state: 'synced',
+        dirty_scene: false,
+        daemon_state: 'ready',
+      },
+    };
+    render(<App />);
+    const card = await screen.findByTestId('service-card-blender');
+    expect(within(card).getByTestId('blender-badge-device')).toHaveTextContent('OPTIX');
+    expect(within(card).getByTestId('blender-badge-version')).toHaveTextContent('5.2.5');
+    // Neither the card nor its actions may navigate to a playground (it used to land on TTS).
+    await user.click(card);
+    await user.click(within(card).getByTestId('blender-copy-command'));
+    expect(screen.getByTestId('service-card-blender')).toBeInTheDocument();
+    expect(screen.getByTestId('service-card-qwen_vl')).toBeInTheDocument();
   });
 
   it('exposes each service status in the sidebar as text, not colour alone', async () => {

@@ -9,6 +9,7 @@ import type {
   ServiceId,
   ServiceRuntimeState,
 } from '../types/api';
+import { SERVICE_IDS } from '../types/api';
 import { invoke, isTauriEnv } from './client';
 import { applyConfigPatch, type ConfigPatch } from './configPatch';
 import {
@@ -218,6 +219,19 @@ export async function startService(service: ServiceId): Promise<DashboardState> 
         last_activity_at: now,
         tunnel_connected: true,
         resources: buildMockResources(cfg.gpu, cfg.high_mem),
+        blender_meta:
+          service === 'blender'
+            ? {
+                blender_version: cfg.selected_model_id.includes('4.5') ? '4.5.17' : '5.2.5',
+                cycles_device: cfg.gpu === 'T4' ? 'CUDA' : 'OPTIX',
+                drive_mounted: true,
+                drive_sync_pending: false,
+                drive_sync_state: 'synced',
+                dirty_scene: false,
+                busy: false,
+                daemon_state: 'ready',
+              }
+            : null,
         progress: {
           stage: 'ready',
           stage_index: 8,
@@ -308,6 +322,7 @@ export async function stopServices(services: ServiceId[]): Promise<DashboardStat
         error_message: null,
         tunnel_connected: false,
         resources: null,
+        blender_meta: null,
         progress: defaultProgress(),
       };
       pushMockLog(service, 'warn', `Stopped Colab session colabdash-${service}`);
@@ -328,7 +343,7 @@ export async function stopServices(services: ServiceId[]): Promise<DashboardStat
 
 export async function killAllVms(): Promise<DashboardState> {
   if (!isTauriEnv()) {
-    (['qwen_vl', 'flux', 'tts_tr'] as ServiceId[]).forEach((id) => {
+    SERVICE_IDS.forEach((id) => {
       mockState.services[id].status = 'sleeping';
       mockState.services[id].active_model_id = null;
       mockState.services[id].started_at = null;
@@ -336,6 +351,7 @@ export async function killAllVms(): Promise<DashboardState> {
       mockState.services[id].tunnel_connected = false;
       mockState.services[id].error_message = null;
       mockState.services[id].resources = null;
+      mockState.services[id].blender_meta = null;
       mockState.services[id].progress = defaultProgress();
     });
     mockState.drive = {

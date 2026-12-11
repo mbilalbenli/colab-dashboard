@@ -113,7 +113,7 @@ describe('time-of-day formatting follows the app language, not the OS locale', (
         usage={usage}
         usageLoading={false}
         activeVms={0}
-        services={{ qwen_vl: svc('qwen_vl', 1), flux: svc('flux', 2), tts_tr: svc('tts_tr', 3) }}
+        services={{ qwen_vl: svc('qwen_vl', 1), flux: svc('flux', 2), tts_tr: svc('tts_tr', 3), blender: svc('blender', 4) }}
         apiBaseUrl="http://127.0.0.1:8765/v1"
         completedTourSections={[]}
         t={translations[lang]}

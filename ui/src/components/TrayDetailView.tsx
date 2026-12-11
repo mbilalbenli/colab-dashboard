@@ -22,6 +22,7 @@ import type {
   ServiceRuntimeState,
   VmResources,
 } from '../types/api';
+import { SERVICE_IDS } from '../types/api';
 import {
   getDashboardState,
   listMachines,
@@ -36,7 +37,7 @@ import { formatUserError } from '../i18n/errorMessages';
 import { formatNumber } from '../lib/format';
 
 const REFRESH_INTERVAL_MS = 15_000;
-const SERVICE_ORDER: ServiceId[] = ['qwen_vl', 'flux', 'tts_tr'];
+const SERVICE_ORDER: readonly ServiceId[] = SERVICE_IDS;
 
 interface MergedMachineRow {
   key: string;

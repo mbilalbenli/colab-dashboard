@@ -9,7 +9,12 @@ import {
   Volume2,
   Zap,
 } from 'lucide-react';
-import type { DriveConnectionState, ServiceId, ServiceRuntimeState } from '../types/api';
+import {
+  type DriveConnectionState,
+  type InferenceServiceId,
+  type ServiceId,
+  type ServiceRuntimeState,
+} from '../types/api';
 import type { Translations } from '../i18n/translations';
 
 export interface QuickLaunchBarProps {
@@ -20,10 +25,11 @@ export interface QuickLaunchBarProps {
   services: Record<ServiceId, ServiceRuntimeState>;
   onToggleFastMode: (enabled: boolean) => void;
   onSetupDrive: () => Promise<void> | void;
-  onSubmit: (service: ServiceId, prompt: string) => void;
+  onSubmit: (service: InferenceServiceId, prompt: string) => void;
 }
 
-const MODES: ServiceId[] = ['flux', 'qwen_vl', 'tts_tr'];
+// Blender has no prompt box: it is driven by the CLI, so it never appears here.
+const MODES: readonly InferenceServiceId[] = ['flux', 'qwen_vl', 'tts_tr'];
 
 export const QuickLaunchBar: React.FC<QuickLaunchBarProps> = ({
   t,
@@ -35,7 +41,7 @@ export const QuickLaunchBar: React.FC<QuickLaunchBarProps> = ({
   onSetupDrive,
   onSubmit,
 }) => {
-  const [mode, setMode] = useState<ServiceId>('flux');
+  const [mode, setMode] = useState<InferenceServiceId>('flux');
   const [prompt, setPrompt] = useState('');
   const [driveBusy, setDriveBusy] = useState(false);
 

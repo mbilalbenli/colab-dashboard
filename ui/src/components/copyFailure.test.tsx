@@ -35,6 +35,7 @@ function sleepingServices() {
     qwen_vl: base('qwen_vl', 18001),
     flux: base('flux', 18002),
     tts_tr: base('tts_tr', 18003),
+    blender: base('blender', 18004),
   } as unknown as Record<ServiceId, ServiceRuntimeState>;
 }
 

@@ -20,6 +20,7 @@ function baseConfig(): AppConfig {
       qwen_vl: { selected_model_id: 'q', gpu: 'A100', high_mem: false, idle_timeout_minutes: 15, local_port: 7861, retry_gpus: [] },
       flux: { selected_model_id: 'f', gpu: 'A100', high_mem: false, idle_timeout_minutes: 15, local_port: 7862, retry_gpus: [] },
       tts_tr: { selected_model_id: 't', gpu: 'T4', high_mem: false, idle_timeout_minutes: 15, local_port: 7863, retry_gpus: [] },
+      blender: { selected_model_id: 'b', gpu: 'L4', high_mem: false, idle_timeout_minutes: 15, local_port: 7864, retry_gpus: ['T4'], mount_drive: null },
     },
     custom_models: [],
   };

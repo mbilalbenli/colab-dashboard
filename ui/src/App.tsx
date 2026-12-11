@@ -1,11 +1,13 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, RefreshCw, X } from 'lucide-react';
-import type {
-  AppConfig,
-  ModelEntry,
-  ServiceId,
-  TourSectionId,
-  UpdateCheckResult,
+import {
+  SERVICE_IDS,
+  type AppConfig,
+  type InferenceServiceId,
+  type ModelEntry,
+  type ServiceId,
+  type TourSectionId,
+  type UpdateCheckResult,
 } from './types/api';
 import { parseEligibleGpus } from './lib/gpu';
 import { formatUserError } from './i18n/errorMessages';
@@ -45,6 +47,7 @@ import {
   resolveAccountsUpdateState,
 } from './app/dashboardState';
 import { Sidebar, type ViewId } from './app/Sidebar';
+import { viewForInferenceService, viewForService } from './app/serviceViews';
 import { ViewErrorBoundary, ViewLoading } from './app/ViewStatus';
 import { useAccountActions } from './app/useAccountActions';
 import { useBackendEvents } from './app/useBackendEvents';
@@ -122,7 +125,7 @@ export const App: React.FC = () => {
   const [snippetsOpen, setSnippetsOpen] = useState(false);
   const [activeTour, setActiveTour] = useState<TourSectionId | null>(null);
   const [pendingPrompts, setPendingPrompts] = useState<
-    Partial<Record<ServiceId, { text: string; token: number } | null>>
+    Partial<Record<InferenceServiceId, { text: string; token: number } | null>>
   >({});
   const quickLaunchTokenRef = useRef(0);
   const [onboardingLocalDismissed, setOnboardingLocalDismissed] = useState(false);
@@ -273,6 +276,7 @@ export const App: React.FC = () => {
       qwen_vl: [],
       flux: [],
       tts_tr: [],
+      blender: [],
     };
     if (!state) return map;
     for (const m of state.catalog) {
@@ -333,7 +337,7 @@ export const App: React.FC = () => {
     void syncSetup();
   };
 
-  const handleQuickLaunchSubmit = (service: ServiceId, promptText: string): void => {
+  const handleQuickLaunchSubmit = (service: InferenceServiceId, promptText: string): void => {
     const token = ++quickLaunchTokenRef.current;
     setPendingPrompts((prev) => ({
       ...prev,
@@ -346,7 +350,7 @@ export const App: React.FC = () => {
     ) {
       void handleStartService(service);
     }
-    setView(service === 'qwen_vl' ? 'chat' : service === 'flux' ? 'flux' : 'tts');
+    setView(viewForInferenceService(service));
   };
 
   // Offered by the setup card once the required steps are done: the auto-start waits for the card
@@ -553,8 +557,10 @@ export const App: React.FC = () => {
               />
 
               <div className="services-grid" data-tour="services-grid">
-                {(['qwen_vl', 'flux', 'tts_tr'] as ServiceId[]).map((sid) => {
-                  const occupiedGpus = (['qwen_vl', 'flux', 'tts_tr'] as ServiceId[])
+                {SERVICE_IDS.filter(
+                  (sid) => state.services[sid] && state.config.services[sid]
+                ).map((sid) => {
+                  const occupiedGpus = SERVICE_IDS
                     .filter((other) => {
                       if (other === sid) return false;
                       const st = state.services[other]?.status;
@@ -579,9 +585,10 @@ export const App: React.FC = () => {
                     onConfigChange={(patch) => handleServiceConfigPatch(sid, patch)}
                     onStart={() => handleStartService(sid)}
                     onStop={() => handleStopService(sid)}
-                    onOpenPlayground={() =>
-                      setView(sid === 'qwen_vl' ? 'chat' : sid === 'flux' ? 'flux' : 'tts')
-                    }
+                    onOpenPlayground={() => {
+                      const target = viewForService(sid);
+                      if (target) setView(target);
+                    }}
                   />
                   );
                 })}
