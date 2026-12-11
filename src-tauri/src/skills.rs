@@ -1326,6 +1326,29 @@ mod tests {
     }
 
     #[test]
+    fn deb_package_ships_an_executable_colab_blender_launcher() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let conf: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("tauri.conf.json")).unwrap())
+                .unwrap();
+        let src = conf["bundle"]["linux"]["deb"]["files"]["/usr/bin/colab-blender"]
+            .as_str()
+            .expect("bundle.linux.deb.files maps /usr/bin/colab-blender");
+        let script = root.join(src);
+        let text = std::fs::read_to_string(&script).unwrap();
+        assert!(text.starts_with("#!/bin/sh\n"), "{text}");
+        // The deb's binary is /usr/bin/colab-dashboard (checked against the v0.2.5 package).
+        assert!(
+            text.lines()
+                .any(|l| l == "exec /usr/bin/colab-dashboard blender \"$@\""),
+            "{text}"
+        );
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+        assert_eq!(mode & 0o755, 0o755, "the launcher must be executable");
+    }
+
+    #[test]
     fn shim_windows_content_and_path() {
         let t = Tmp::new();
         let mut r = roots(&t);
