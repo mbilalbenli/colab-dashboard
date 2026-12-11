@@ -15,6 +15,19 @@ use std::time::Duration;
 const DEFAULT_WATCHDOG_TICK_SECS: u64 = 15;
 const DEFAULT_USAGE_POLL_INTERVAL_SECS: u64 = 60;
 const HEALTH_FAILURE_THRESHOLD: u8 = 2;
+/// Blender tolerates 4 failed probes (60 s at the default tick): long file transfers share the
+/// single tunnel with `/health` and may delay it (plan R10).
+const HEALTH_FAILURE_THRESHOLD_BLENDER: u8 = 4;
+/// D9 (b): a Blender VM whose boot failed is stopped (with rescue) after this many minutes.
+const BLENDER_FAILED_BOOT_STOP_MINUTES: u64 = 10;
+
+fn health_failure_threshold(service: ServiceId) -> u8 {
+    if service == ServiceId::Blender {
+        HEALTH_FAILURE_THRESHOLD_BLENDER
+    } else {
+        HEALTH_FAILURE_THRESHOLD
+    }
+}
 /// Minimum gap between repeated "CU guardrail" critical notifications.
 const CU_GUARDRAIL_ALERT_COOLDOWN: Duration = Duration::from_secs(60);
 
@@ -275,11 +288,74 @@ pub(crate) fn should_reconcile_sessions(
             || (polled_this_tick && active_assignments > 0))
 }
 
+/// A stretch of time Blender has spent in Error (D9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BlenderErrorEpisode {
+    pub since: chrono::DateTime<Utc>,
+    /// Error came straight out of a boot (`Starting` -> `Error`): the VM was allocated but no
+    /// worker ever served, so the shorter failed-boot limit applies.
+    pub after_boot: bool,
+}
+
+/// Follows Blender's status across ticks: opens an episode when it enters Error (remembering
+/// whether it came from a boot), closes it on any other status.
+pub(crate) fn track_blender_error_episode(
+    episode: &mut Option<BlenderErrorEpisode>,
+    last_status: &mut Option<ServiceStatus>,
+    status: ServiceStatus,
+    now: chrono::DateTime<Utc>,
+) {
+    if status == ServiceStatus::Error {
+        if episode.is_none() {
+            *episode = Some(BlenderErrorEpisode {
+                since: now,
+                after_boot: *last_status == Some(ServiceStatus::Starting),
+            });
+        }
+    } else {
+        *episode = None;
+    }
+    *last_status = Some(status);
+}
+
+/// D9: minutes after which an Error Blender whose VM is still live gets stopped (with rescue),
+/// or `None` if it must not be stopped (yet). Runtime errors and orphans use the service's idle
+/// timeout counted from entering Error (0 disables it, like the idle stop); a failed boot uses
+/// [`BLENDER_FAILED_BOOT_STOP_MINUTES`] (or the idle timeout if that is shorter).
+pub(crate) fn blender_error_stop_due(
+    status: ServiceStatus,
+    session_live: bool,
+    episode: Option<&BlenderErrorEpisode>,
+    idle_timeout_minutes: u64,
+    now: chrono::DateTime<Utc>,
+) -> Option<u64> {
+    if status != ServiceStatus::Error || !session_live {
+        return None;
+    }
+    let episode = episode?;
+    let limit = if episode.after_boot {
+        match idle_timeout_minutes {
+            0 => BLENDER_FAILED_BOOT_STOP_MINUTES,
+            m => m.min(BLENDER_FAILED_BOOT_STOP_MINUTES),
+        }
+    } else if idle_timeout_minutes == 0 {
+        return None;
+    } else {
+        idle_timeout_minutes
+    };
+    ((now - episode.since).num_seconds() >= (limit as i64) * 60).then_some(limit)
+}
+
 #[derive(Default)]
 struct WatchdogLoopState {
     health_fail_counts: HashMap<ServiceId, u8>,
     last_reconcile_warnings: HashMap<ServiceId, String>,
     last_external_sessions: Vec<String>,
+    blender_error_episode: Option<BlenderErrorEpisode>,
+    blender_last_status: Option<ServiceStatus>,
+    /// Whether `colabdash-blender` was live at the last session reconciliation.
+    blender_session_live: bool,
+    blender_unsaved_warned: bool,
 }
 
 async fn run_watchdog_tick_with<F, Fut>(
@@ -296,6 +372,7 @@ where
 {
     check_idle_timeouts(state).await;
     check_running_tunnels(state, &mut loop_state.health_fail_counts).await;
+    warn_unsaved_blender_scene(state, &mut loop_state.blender_unsaved_warned).await;
 
     let has_accounts = !state.list_account_summaries().await.is_empty();
     let cli_auth = state.cli_authenticated().await;
@@ -341,6 +418,10 @@ where
 
     if should_reconcile {
         let live_sessions_res = fetch_sessions().await;
+        if let Ok(live) = &live_sessions_res {
+            let blender_session = ServiceId::Blender.session_name();
+            loop_state.blender_session_live = live.iter().any(|s| s.name == blender_session);
+        }
         reconcile_sessions(
             state,
             live_sessions_res,
@@ -350,7 +431,99 @@ where
         .await;
     }
 
+    check_blender_error_vm(state, loop_state).await;
+
     (polled_this_tick, should_reconcile)
+}
+
+/// D9: stops a Blender VM that sits in Error (runtime error, orphan after an app restart, failed
+/// boot) while its Colab session is still live, through the normal stop path (reason `Idle`),
+/// so the pre-stop hook rescues the scene first. Other services are not auto-stopped in Error.
+async fn check_blender_error_vm(state: &Arc<AppState>, loop_state: &mut WatchdogLoopState) {
+    let svc = ServiceId::Blender;
+    let Some(status) = state.services.read().await.get(&svc).map(|r| r.status) else {
+        return;
+    };
+    let now = Utc::now();
+    track_blender_error_episode(
+        &mut loop_state.blender_error_episode,
+        &mut loop_state.blender_last_status,
+        status,
+        now,
+    );
+    let idle_minutes = state
+        .config
+        .read()
+        .await
+        .services
+        .get(&svc)
+        .map(|c| c.idle_timeout_minutes)
+        .unwrap_or(15);
+    let Some(minutes) = blender_error_stop_due(
+        status,
+        loop_state.blender_session_live,
+        loop_state.blender_error_episode.as_ref(),
+        idle_minutes,
+        now,
+    ) else {
+        return;
+    };
+    let start_locked = state
+        .start_locks
+        .get(&svc)
+        .map(|l| l.try_lock().is_err())
+        .unwrap_or(false);
+    if start_locked {
+        return;
+    }
+    // Fire once per episode; a failed stop lands in Error again and opens a new one.
+    loop_state.blender_error_episode = None;
+    state
+        .push_log(
+            Some(svc),
+            LogLevel::Warn,
+            format!(
+                "Blender has been in Error for {minutes} min while its Colab VM `{}` keeps running. Stopping it (after a scene rescue) to save compute units.",
+                svc.session_name()
+            ),
+        )
+        .await;
+    let st = Arc::clone(state);
+    tokio::spawn(async move {
+        if let Err(e) = colab::stop_service_with_reason(&st, svc, PreStopReason::Idle).await {
+            st.push_log(
+                Some(svc),
+                LogLevel::Error,
+                format!("Auto-stop of the Blender VM in Error failed: {e}"),
+            )
+            .await;
+        }
+    });
+}
+
+/// Warns once (per transition) when a running Blender holds unsaved changes but has no Drive
+/// mount: a stop then keeps only the local rescue copy.
+async fn warn_unsaved_blender_scene(state: &Arc<AppState>, warned: &mut bool) {
+    let running = state
+        .services
+        .read()
+        .await
+        .get(&ServiceId::Blender)
+        .is_some_and(|r| r.status == ServiceStatus::Running);
+    let unsaved = running
+        && state
+            .blender_meta_snapshot()
+            .is_some_and(|m| m.dirty_scene == Some(true) && m.drive_mounted != Some(true));
+    if unsaved && !*warned {
+        state
+            .push_log(
+                Some(ServiceId::Blender),
+                LogLevel::Warn,
+                "The Blender scene has unsaved changes and Google Drive is not mounted. Stopping the VM keeps only a local rescue copy; save to the workspace and pull the file to keep it.",
+            )
+            .await;
+    }
+    *warned = unsaved;
 }
 
 pub fn spawn_watchdog(state: Arc<AppState>) {
@@ -512,9 +685,14 @@ async fn check_running_tunnels(
         match evaluate_tunnel_probe(svc, child_exited, health_probe) {
             TunnelHealthVerdict::Healthy | TunnelHealthVerdict::StillLoading => {
                 health_fail_counts.remove(&svc);
+                let busy = probed_blender_meta.as_ref().is_some_and(|m| m.busy);
                 let meta_changed = probed_blender_meta
                     .map(|meta| state.apply_blender_health(meta))
                     .unwrap_or(false);
+                if busy {
+                    // A running job (render, batch) is activity even without HTTP traffic.
+                    state.touch_activity(svc).await;
+                }
                 let rt_changed = {
                     let mut services = state.services.write().await;
                     if let Some(rt) = services.get_mut(&svc) {
@@ -548,11 +726,12 @@ async fn check_running_tunnels(
             TunnelHealthVerdict::ProbeFailed(err) => {
                 let count = health_fail_counts.entry(svc).or_insert(0);
                 *count = count.saturating_add(1);
-                if *count >= HEALTH_FAILURE_THRESHOLD {
+                let threshold = health_failure_threshold(svc);
+                if *count >= threshold {
                     health_fail_counts.remove(&svc);
                     colab::kill_tunnel(state, svc).await;
                     let reason = format!(
-                        "Tunnel or worker `{svc}` failed {HEALTH_FAILURE_THRESHOLD} consecutive /health checks on 127.0.0.1:{local_port}: {err}"
+                        "Tunnel or worker `{svc}` failed {threshold} consecutive /health checks on 127.0.0.1:{local_port}: {err}"
                     );
                     mark_running_service_error(state, svc, reason).await;
                 }
@@ -701,6 +880,9 @@ async fn reconcile_sessions(
                         false
                     }
                 };
+                if transitioned && service == ServiceId::Blender {
+                    state.mark_blender_unreachable();
+                }
                 if transitioned {
                     state
                         .set_boot_stage(
@@ -906,6 +1088,10 @@ pub(crate) async fn idle_services_to_stop(
         }
         let activity = state.request_activity(svc);
         if activity.in_flight > 0 {
+            continue;
+        }
+        // A Blender job running on the worker (render, batch) keeps the VM busy.
+        if svc == ServiceId::Blender && state.blender_meta_snapshot().is_some_and(|m| m.busy) {
             continue;
         }
         let reference = [rt.last_activity_at, activity.last_finished_at, rt.started_at]
@@ -2148,5 +2334,322 @@ sys.exit(0)
                 && l.message.contains("injected watchdog tick fault")),
             "the panic must be reported, not silently swallowed"
         );
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Blender lifecycle (WP-L): busy keeps the VM, health threshold, D9 auto-stop in Error.
+    // ---------------------------------------------------------------------------------------
+
+    #[test]
+    fn blender_error_episode_tracks_entry_and_boot_origin() {
+        let t0 = Utc::now();
+        let mut episode = None;
+        let mut last = None;
+        track_blender_error_episode(&mut episode, &mut last, ServiceStatus::Starting, t0);
+        assert_eq!(episode, None);
+        let t1 = t0 + chrono::Duration::seconds(15);
+        track_blender_error_episode(&mut episode, &mut last, ServiceStatus::Error, t1);
+        assert_eq!(
+            episode,
+            Some(BlenderErrorEpisode {
+                since: t1,
+                after_boot: true
+            })
+        );
+        // Staying in Error keeps the original entry time.
+        track_blender_error_episode(
+            &mut episode,
+            &mut last,
+            ServiceStatus::Error,
+            t1 + chrono::Duration::minutes(3),
+        );
+        assert_eq!(episode.unwrap().since, t1);
+        // Leaving Error closes it; Running -> Error is a runtime error, not a failed boot.
+        track_blender_error_episode(&mut episode, &mut last, ServiceStatus::Running, t1);
+        assert_eq!(episode, None);
+        track_blender_error_episode(&mut episode, &mut last, ServiceStatus::Error, t1);
+        assert!(!episode.unwrap().after_boot);
+    }
+
+    #[test]
+    fn blender_error_stop_due_follows_d9() {
+        let now = Utc::now();
+        let runtime = BlenderErrorEpisode {
+            since: now - chrono::Duration::minutes(16),
+            after_boot: false,
+        };
+        let boot = BlenderErrorEpisode {
+            since: now - chrono::Duration::minutes(11),
+            after_boot: true,
+        };
+        let fresh_boot = BlenderErrorEpisode {
+            since: now - chrono::Duration::minutes(9),
+            after_boot: true,
+        };
+        let err = ServiceStatus::Error;
+        // (a) runtime error / orphan: idle timeout counted from entering Error.
+        assert_eq!(
+            blender_error_stop_due(err, true, Some(&runtime), 15, now),
+            Some(15)
+        );
+        assert_eq!(
+            blender_error_stop_due(err, true, Some(&runtime), 20, now),
+            None
+        );
+        assert_eq!(
+            blender_error_stop_due(err, true, Some(&runtime), 0, now),
+            None,
+            "0 disables"
+        );
+        // (b) failed boot: 10 min (or the shorter idle timeout), even with idle stop disabled.
+        assert_eq!(
+            blender_error_stop_due(err, true, Some(&boot), 15, now),
+            Some(10)
+        );
+        assert_eq!(
+            blender_error_stop_due(err, true, Some(&boot), 0, now),
+            Some(10)
+        );
+        assert_eq!(
+            blender_error_stop_due(err, true, Some(&fresh_boot), 5, now),
+            Some(5)
+        );
+        assert_eq!(
+            blender_error_stop_due(err, true, Some(&fresh_boot), 15, now),
+            None
+        );
+        // Nothing to stop without a live session, outside Error, or without an episode.
+        assert_eq!(
+            blender_error_stop_due(err, false, Some(&runtime), 15, now),
+            None
+        );
+        assert_eq!(
+            blender_error_stop_due(ServiceStatus::Running, true, Some(&runtime), 15, now),
+            None
+        );
+        assert_eq!(blender_error_stop_due(err, true, None, 15, now), None);
+    }
+
+    #[tokio::test]
+    async fn idle_stop_skips_a_busy_blender_but_not_an_idle_one() {
+        let mut cfg = AppConfig::default();
+        cfg.services
+            .get_mut(&ServiceId::Blender)
+            .unwrap()
+            .idle_timeout_minutes = 5;
+        let state = AppState::new(cfg);
+        let t0 = Utc::now() - chrono::Duration::minutes(30);
+        {
+            let mut services = state.services.write().await;
+            let rt = services.get_mut(&ServiceId::Blender).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.started_at = Some(t0);
+            rt.last_activity_at = Some(t0);
+        }
+        state.update_blender_meta(|m| m.busy = true);
+        assert!(
+            idle_services_to_stop(&state, Utc::now()).await.is_empty(),
+            "a render in progress must keep the VM"
+        );
+        state.update_blender_meta(|m| m.busy = false);
+        assert_eq!(
+            idle_services_to_stop(&state, Utc::now()).await,
+            vec![(ServiceId::Blender, 5)]
+        );
+    }
+
+    #[tokio::test]
+    async fn busy_blender_health_counts_as_activity_and_blender_tolerates_four_failed_probes() {
+        use axum::{routing::get, Json, Router};
+        let app = Router::new().route(
+            "/health",
+            get(|| async {
+                Json(serde_json::json!({
+                    "status": "ok", "loaded": true, "busy": true, "dirty_scene": true,
+                    "drive_mounted": false, "blender_version": "5.2.5"
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let state = AppState::new(AppConfig::default());
+        let old = Utc::now() - chrono::Duration::minutes(40);
+        {
+            let mut svcs = state.services.write().await;
+            let rt = svcs.get_mut(&ServiceId::Blender).unwrap();
+            rt.status = ServiceStatus::Running;
+            rt.local_port = port;
+            rt.last_activity_at = Some(old);
+        }
+        let mut fail_counts = HashMap::new();
+        check_running_tunnels(&state, &mut fail_counts).await;
+        let last = state.services.read().await[&ServiceId::Blender].last_activity_at;
+        assert!(last.unwrap() > old, "busy worker must refresh activity");
+        assert!(state.blender_meta_snapshot().unwrap().busy);
+
+        let mut warned = false;
+        warn_unsaved_blender_scene(&state, &mut warned).await;
+        warn_unsaved_blender_scene(&state, &mut warned).await;
+        let warns = state
+            .logs
+            .read()
+            .await
+            .iter()
+            .filter(|l| {
+                l.message
+                    .contains("unsaved changes and Google Drive is not mounted")
+            })
+            .count();
+        assert_eq!(warns, 1, "warn once per transition");
+        assert!(warned);
+
+        // The worker goes away (nothing listens on the port any more): Blender survives three
+        // failed probes, the fourth marks Error.
+        server.abort();
+        state
+            .services
+            .write()
+            .await
+            .get_mut(&ServiceId::Blender)
+            .unwrap()
+            .local_port = crate::test_support::unique_free_port();
+        for i in 1..=3 {
+            check_running_tunnels(&state, &mut fail_counts).await;
+            assert_eq!(
+                state.services.read().await[&ServiceId::Blender].status,
+                ServiceStatus::Running,
+                "probe {i}"
+            );
+        }
+        check_running_tunnels(&state, &mut fail_counts).await;
+        let rt = state.services.read().await[&ServiceId::Blender].clone();
+        assert_eq!(rt.status, ServiceStatus::Error);
+        assert!(rt.error_message.unwrap().contains("failed 4 consecutive"));
+        let meta = state.blender_meta_snapshot().unwrap();
+        assert!(!meta.busy, "nothing runs on an unreachable worker");
+        assert_eq!(meta.last_known_dirty, Some(true));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn watchdog_stops_a_blender_vm_left_in_error_through_the_rescue_path() {
+        use crate::test_support::{MockColabPathGuard, COLAB_PATH_LOCK};
+        let _lock = COLAB_PATH_LOCK.lock().await;
+        let mock = MockColabPathGuard::new(
+            r#"#!/usr/bin/env python3
+import os, sys
+base = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+cmd = args[0] if args else ""
+if cmd == "exec":
+    sys.stdin.read()
+with open(os.path.join(base, "commands.log"), "a") as f:
+    f.write(" ".join(args) + "\n")
+if cmd == "exec":
+    sys.exit(1)
+sys.exit(0)
+"#,
+        );
+        let cfg = AppConfig {
+            notifications_enabled: false,
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+        {
+            let mut svcs = state.services.write().await;
+            let rt = svcs.get_mut(&ServiceId::Blender).unwrap();
+            rt.status = ServiceStatus::Error;
+            rt.error_message = Some("Orphaned Colab VM `colabdash-blender` (L4) ...".into());
+            rt.local_port = crate::test_support::unique_free_port();
+        }
+        let live = vec![LiveSessionInfo {
+            name: "colabdash-blender".into(),
+            endpoint: Some("gpu-l4-s-abc".into()),
+            hardware: Some("L4".into()),
+            shape: None,
+            variant: None,
+        }];
+        let mut loop_state = WatchdogLoopState {
+            blender_error_episode: Some(BlenderErrorEpisode {
+                since: Utc::now() - chrono::Duration::minutes(20),
+                after_boot: false,
+            }),
+            blender_last_status: Some(ServiceStatus::Error),
+            ..Default::default()
+        };
+        let cadence = compute_watchdog_cadence_config(15, 60);
+        let live_for_tick = live.clone();
+        run_watchdog_tick_with(&state, 1, cadence, true, &mut loop_state, || async move {
+            Ok(live_for_tick)
+        })
+        .await;
+        assert!(loop_state.blender_session_live);
+        assert_eq!(
+            loop_state.blender_error_episode, None,
+            "fires once per episode"
+        );
+
+        timeout_until_sleeping(&state).await;
+        assert_eq!(
+            state
+                .pre_stop_calls
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(state.blender_last_rescue().unwrap().reason, "idle");
+        let cmds = std::fs::read_to_string(mock.dir.join("commands.log")).unwrap();
+        assert!(
+            cmds.lines()
+                .any(|l| l.starts_with("stop -s colabdash-blender")),
+            "{cmds}"
+        );
+
+        // A fresh Error episode with a live session is not stopped before its time.
+        let state = AppState::new(AppConfig {
+            notifications_enabled: false,
+            ..Default::default()
+        });
+        state
+            .services
+            .write()
+            .await
+            .get_mut(&ServiceId::Blender)
+            .unwrap()
+            .status = ServiceStatus::Error;
+        let mut loop_state = WatchdogLoopState::default();
+        run_watchdog_tick_with(&state, 1, cadence, true, &mut loop_state, || async move {
+            Ok(live)
+        })
+        .await;
+        assert!(loop_state.blender_error_episode.is_some());
+        assert_eq!(
+            state.services.read().await[&ServiceId::Blender].status,
+            ServiceStatus::Error
+        );
+        assert_eq!(
+            state
+                .pre_stop_calls
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+    }
+
+    async fn timeout_until_sleeping(state: &Arc<AppState>) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if state.services.read().await[&ServiceId::Blender].status
+                    == ServiceStatus::Sleeping
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the D9 stop must finish");
     }
 }
