@@ -295,6 +295,26 @@ def test_t2_blender_07_gpu_mismatch_is_refused_and_leaves_the_vm_running(start_b
     assert [s["name"] for s in sessions] == ["colabdash-blender"]
 
 
+def test_t2_blender_07b_start_with_another_gpu_while_running_is_refused(booted, shim_bus):
+    # Live WP-F step 12: `start --gpu X` against a Running Blender on another GPU used to print
+    # "running on ..." and exit 0, silently ignoring --gpu.
+    live = [s for s in shim_bus.read_state()["sessions"] if s["name"] == "colabdash-blender"]
+    assert live and live[0]["hardware"] == "L4", live
+    shim_bus.clear_logs()
+    r = run_cli(booted, "start", "--gpu", "T4")
+    assert r.returncode == 6, (r.returncode, r.stdout, r.stderr)
+    assert "GPU mismatch" in r.stderr and "BLENDER_GPU_MISMATCH" in r.stderr, r.stderr
+    calls = shim_bus.read_logs()
+    assert not [c for c in calls if c.get("subcmd") in ("stop", "new")], "a mismatch must not touch the live VM"
+    # The running service is untouched and still answers.
+    assert _status(booted)["status"] == "running"
+    job = run_cli(booted, "exec", "RESULT = 1")
+    assert job.returncode == 0, job.stderr
+    # The matching GPU is still a plain "already running".
+    same = run_cli(booted, "start", "--gpu", "L4")
+    assert same.returncode == 0, same.stderr
+
+
 def test_t2_blender_08_restore_latest_loads_the_rescue_copy_into_a_new_vm(start_blender_app, blender_vm, shim_bus):
     blender_vm.start_worker()
     dp = start_blender_app(extra_env=FAST_WATCHDOG)

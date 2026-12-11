@@ -1293,6 +1293,21 @@ fn print_ready(ctx: &Ctx, v: &Value) {
     }
 }
 
+/// A non-2xx `POST /start`. A start refused before it began (409 `start_failed`, e.g. a GPU
+/// mismatch) reads like one that failed during boot: `start failed: <message> [<CODE>]`, exit 6.
+fn start_refusal(status: u16, body: &[u8]) -> Fail {
+    let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let err = v.get("error");
+    if status == 409 && err.and_then(|e| s(e, "code")) == Some("start_failed") {
+        let mut flat = json!({"error_code": v.get("error_code").cloned().unwrap_or(Value::Null)});
+        if let Some(m) = err.and_then(|e| s(e, "message")) {
+            flat["error_message"] = json!(m);
+        }
+        return start_failure(&flat);
+    }
+    http_fail(status, body)
+}
+
 fn start_failure(v: &Value) -> Fail {
     let msg = s(v, "error_message").unwrap_or("the service stopped");
     let code = s(v, "error_code")
@@ -1310,8 +1325,11 @@ async fn cmd_start(ctx: &Ctx, run: &Run) -> Res<i32> {
         body.insert("gpu".into(), json!(parse_gpu(g)?));
     }
     let r = ctx
-        .ok(ctx.post("/start", &Value::Object(body), Duration::from_secs(30)))
+        .send(ctx.post("/start", &Value::Object(body), Duration::from_secs(30)))
         .await?;
+    if !(200..300).contains(&r.status) {
+        return Err(start_refusal(r.status, &r.body));
+    }
     let first = r.json()?;
     check_api_version(&first)?;
     let status = s(&first, "status").unwrap_or("");
@@ -2715,6 +2733,21 @@ mod tests {
             )],
         );
         assert_eq!(run_cli(&t, &m, &["start"]), EXIT_NOT_READY);
+    }
+
+    #[test]
+    fn a_refused_start_prints_the_reason_and_error_code() {
+        let body = json!({"error":{"code":"start_failed","message":"Blender GPU mismatch: the live session runs on T4 but L4 was requested.","retryable":false},
+                          "error_code":"BLENDER_GPU_MISMATCH"});
+        let f = start_refusal(409, body.to_string().as_bytes());
+        assert_eq!(f.code, EXIT_NOT_READY);
+        assert_eq!(
+            f.msg,
+            "start failed: Blender GPU mismatch: the live session runs on T4 but L4 was requested. [BLENDER_GPU_MISMATCH]"
+        );
+        // Other refusals keep the generic mapping.
+        let f = start_refusal(401, br#"{"error":{"code":"unauthorized","message":"no"}}"#);
+        assert_eq!(f.code, EXIT_AUTH);
     }
 
     #[test]

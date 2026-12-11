@@ -608,7 +608,7 @@ pub(super) fn blender_gpu_mismatch_message(
 
 /// A start that asks a Running Blender for another GPU is refused without touching the running
 /// service (the error path of a start would otherwise drop its tunnel and mark it Error).
-async fn refuse_gpu_change_of_running_blender(
+pub(crate) async fn refuse_gpu_change_of_running_blender(
     state: &Arc<AppState>,
     service: ServiceId,
     gpu_override: Option<GpuType>,

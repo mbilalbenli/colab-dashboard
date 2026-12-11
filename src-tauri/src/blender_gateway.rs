@@ -1229,6 +1229,19 @@ async fn start_handler(State(state): State<Arc<AppState>>, body: Bytes) -> Respo
     };
     match blender_status(&state).await {
         ServiceStatus::Running => {
+            // An explicit GPU that differs from the running VM's is refused (exit 6 in the CLI)
+            // instead of being silently ignored; the VM and its scene are left untouched.
+            if gpu.is_some() {
+                if let Err(e) = crate::colab::refuse_gpu_change_of_running_blender(
+                    &state,
+                    ServiceId::Blender,
+                    gpu,
+                )
+                .await
+                {
+                    return start_failed(&e);
+                }
+            }
             let mut payload = status_payload(&state).await;
             payload["started"] = json!(false);
             (StatusCode::OK, Json(payload)).into_response()

@@ -25,6 +25,7 @@ pub(crate) use progress::{
     WorkerHealthResponse,
 };
 pub use provisioning::{start_service, start_service_with_options};
+pub(crate) use provisioning::refuse_gpu_change_of_running_blender;
 pub(crate) use tunnel::kill_tunnel;
 pub use tunnel::{
     ensure_tunnel_healthy, kill_all_vms, kill_all_vms_with_reason, stop_service,
