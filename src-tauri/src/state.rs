@@ -1416,7 +1416,18 @@ impl AppState {
             .try_read()
             .map(|store| store.accounts.iter().map(|a| a.email.clone()).collect())
             .unwrap_or_default();
-        crate::diagnostics::redact_sensitive_with_emails(raw, cfg_ref, &emails).0
+        let mut out = crate::diagnostics::redact_sensitive_with_emails(raw, cfg_ref, &emails).0;
+        // The generated Blender key is `sk-colab-…` (already caught above), but the key file can be
+        // hand-edited to any value, and the worker token must never reach a log either.
+        if self.blender_api_key.len() >= 8 && out.contains(&self.blender_api_key) {
+            out = out.replace(&self.blender_api_key, "<REDACTED_BLENDER_API_KEY>");
+        }
+        if let Some(token) = self.blender_worker_token() {
+            if token.expose().len() >= 8 && out.contains(token.expose()) {
+                out = out.replace(token.expose(), "<REDACTED_WORKER_TOKEN>");
+            }
+        }
+        out
     }
 
     /// Marks a request against `service` as in flight until the returned guard is dropped.
@@ -2258,6 +2269,23 @@ mod tests {
             ..Default::default()
         };
         assert!(!clean.assume_dirty());
+    }
+
+    #[test]
+    fn structured_log_redacts_blender_key_and_worker_token_by_exact_match() {
+        let state = AppState::new_with_blender_key(
+            AppConfig::default(),
+            "custom-blender-key-0123456789".to_string(),
+        );
+        let token = WorkerToken::generate().unwrap();
+        state.set_blender_worker_token(Some(token.clone()));
+        let out = state.redact_for_structured_log(&format!(
+            "auth custom-blender-key-0123456789 upstream {}",
+            token.expose()
+        ));
+        assert!(!out.contains("custom-blender-key-0123456789"), "{out}");
+        assert!(!out.contains(&token.expose()[4..]), "{out}");
+        assert!(out.contains("<REDACTED_BLENDER_API_KEY>") && out.contains("<REDACTED_WORKER_TOKEN>"));
     }
 
     #[tokio::test]

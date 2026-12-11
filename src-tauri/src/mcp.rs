@@ -1483,7 +1483,14 @@ mod tests {
             );
         }
         let add_enum = tool("colab_add_model")["inputSchema"]["properties"]["service"]["enum"].clone();
-        assert_eq!(add_enum, json!(["qwen_vl", "flux", "tts_tr"]));
+        let custom: Vec<Value> = ServiceId::all()
+            .iter()
+            .filter(|s| s.accepts_custom_models())
+            .map(|s| json!(s.as_str()))
+            .collect();
+        assert_eq!(add_enum, Value::Array(custom));
+        assert!(!add_enum.as_array().unwrap().contains(&json!("blender")));
+        assert_eq!(add_enum.as_array().unwrap().len(), ServiceId::all().len() - 1);
         assert!(tool("colab_start_service")["description"]
             .as_str()
             .unwrap()

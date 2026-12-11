@@ -999,7 +999,9 @@ mod tests {
     #[tokio::test]
     async fn update_config_accepts_blender_mount_drive_patch() {
         let (dir, path) = temp_config_path("cfg-patch-mount-drive");
-        let state = AppState::new(AppConfig::default());
+        let key = crate::config::ensure_blender_api_key(&dir).unwrap();
+        let key_file = dir.join(crate::config::BLENDER_API_KEY_FILE);
+        let state = AppState::new_with_blender_key(AppConfig::default(), key.clone());
         let saved = update_config_to_path(
             &state,
             &patch(serde_json::json!({ "services": { "blender": { "mount_drive": true } } })),
@@ -1021,6 +1023,10 @@ mod tests {
             AppConfig::load_from_path(&path).services[&ServiceId::Blender].mount_drive,
             None
         );
+        // The Blender key lives in its own file: config writes neither carry nor touch it.
+        assert!(!serde_json::to_string(&saved).unwrap().contains(&key));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(&key));
+        assert_eq!(std::fs::read_to_string(&key_file).unwrap(), key);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
