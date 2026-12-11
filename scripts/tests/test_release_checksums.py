@@ -85,3 +85,22 @@ def test_keygen_and_signature_verify_with_openssl(tmp_path: Path) -> None:
         capture_output=True,
     )
     assert bad.returncode != 0
+
+
+def test_skips_bundler_tools_directory(tmp_path: Path) -> None:
+    # `tauri build` downloads linuxdeploy AppImages into bundle/appimage/tools/. They are build
+    # tools, not release assets: a sidecar for them would be uploaded to the GitHub Release.
+    bundle = tmp_path / "bundle" / "appimage"
+    tools = bundle / "tools"
+    tools.mkdir(parents=True)
+    asset = bundle / "Colab Dashboard_0.3.0_amd64.AppImage"
+    asset.write_bytes(b"payload")
+    tool = tools / "linuxdeploy-x86_64.AppImage"
+    tool.write_bytes(b"tool")
+
+    res = run(str(tmp_path / "bundle"), cwd=tmp_path)
+    assert res.returncode == 0, res.stderr
+
+    assert Path(f"{asset}.sha256").is_file()
+    assert not Path(f"{tool}.sha256").exists()
+    assert "linuxdeploy" not in res.stdout

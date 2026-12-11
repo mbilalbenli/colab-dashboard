@@ -17,6 +17,8 @@
 #
 # Directories are searched up to 3 levels deep for *.AppImage,
 # *.deb, *.exe, *.msi and *.dmg files.
+# A `tools/` directory is skipped: `tauri build` keeps the linuxdeploy
+# AppImages it downloads there, and they are not release assets.
 #
 # Signing: COLAB_DASHBOARD_UPDATE_SIGNING_KEY=<path to Ed25519 PEM private key>.
 # The app verifies signatures only when built with
@@ -74,7 +76,8 @@ assets=()
 for arg in "$@"; do
   if [[ -d "$arg" ]]; then
     while IFS= read -r -d '' f; do assets+=("$f"); done < <(
-      find "$arg" -maxdepth 3 -type f \( -name '*.AppImage' -o -name '*.deb' \
+      find "$arg" -maxdepth 3 -type d -name tools -prune -o \
+        -type f \( -name '*.AppImage' -o -name '*.deb' \
         -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -print0 | sort -z)
   elif [[ -f "$arg" ]]; then
     assets+=("$arg")
