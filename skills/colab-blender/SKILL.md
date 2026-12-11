@@ -2,7 +2,7 @@
 name: colab-blender
 description: Run headless Blender (bpy) on a Colab GPU through the Colab Dashboard CLI. Use when the user wants to model, script, preview, render (Cycles), batch-render to Google Drive, or export 3D scenes (glb, obj, fbx, stl, blend) and a local Blender or GPU is not available. Covers the start/stop lifecycle, the iterative modeling loop, Blender 5.2 and 4.5 safe Python patterns, Drive batch recipes and exit codes.
 metadata:
-  version: "1.0.1"
+  version: "1.0.2"
 ---
 
 # colab-blender
@@ -38,6 +38,7 @@ CLI used below: `{{COLAB_BLENDER_CMD}}`
 Read `status` (`sleeping`, `starting`, `running`, `stopping`, `error`), `gpu`, `blender_meta` (Blender
 version, `cycles_device` OPTIX/CUDA/CPU, `drive_mounted`, `drive_sync_state`, `dirty_scene`)
 and `boot_stage`. Boot stages are free text: print them, never match on a fixed list.
+`blender_meta` can be `null` for a few seconds right after `start` returns; ask again.
 
 ```bash
 {{COLAB_BLENDER_CMD}} start                # default GPU (L4, falls back to T4)
@@ -46,7 +47,8 @@ and `boot_stage`. Boot stages are free text: print them, never match on a fixed 
 ```
 
 - First boot downloads Blender and runs a Cycles warm-up (about 2 to 8 minutes; A100 and H100 may
-  take longer because kernels are JIT-compiled). Wait; do not re-run start in a loop.
+  take longer because kernels are JIT-compiled). Wait; do not re-run start in a loop. `start`
+  waits up to 20 minutes (`--wait SECS` changes that), then exits 75 while the boot goes on.
 - `start` prints the real GPU and, after a recovery, `restored_from`.
 - If a live session already has a different GPU, `start --gpu X` fails with a "Blender GPU
   mismatch" error (exit 6, `[BLENDER_GPU_MISMATCH]`) and leaves the session untouched. Either
@@ -110,7 +112,8 @@ RESULT = {"verts": len(bpy.context.object.data.vertices)}   # must be JSON-seria
 ```
 
 `import bpy` explicitly in every script. Keep one script under 4 MiB and `--args` under 1 MiB.
-Do not call `bpy.ops.wm.quit_blender`; it is blocked.
+Do not call `bpy.ops.wm.quit_blender()` or `sys.exit()`: neither ends the session, and
+`sys.exit()` is reported as a script error (exit 1). Use `stop` to end the session.
 
 Output files:
 
@@ -282,16 +285,20 @@ exits 7 with "Google Drive is not mounted"; tell the user to enable Drive in the
 retrying.
 
 ```bash
-{{COLAB_BLENDER_CMD}} ls drive:projects/car --root drive
-{{COLAB_BLENDER_CMD}} push scene.blend drive:projects/car/scene.blend   # only files up to 64 MiB
 {{COLAB_BLENDER_CMD}} save drive:projects/car/scene.blend
 {{COLAB_BLENDER_CMD}} open drive:projects/car/scene.blend
-{{COLAB_BLENDER_CMD}} pull drive:projects/car/out/preview.png ./preview.png
+{{COLAB_BLENDER_CMD}} ls projects/car --root drive                      # no `drive:` prefix here
+{{COLAB_BLENDER_CMD}} pull projects/car/out/preview.png ./preview.png --root drive
 {{COLAB_BLENDER_CMD}} flush            # force Drive upload and verify it
 ```
 
-- `push` over 64 MiB exits 2. Put big files on Drive from your own machine and use the
-  `drive:` path.
+- Only `save`, `open` and `batch` take `drive:` paths. `ls` and `pull` name a Drive file with
+  `--root drive` and a path relative to MyDrive; a `drive:` prefix there exits 2 and prints the
+  right form. Other roots: `workspace` (default) and `outputs`.
+- `push LOCAL [REMOTE]` uploads into the VM workspace only (never to Drive) and is limited to
+  64 MiB (larger exits 2). To put a local `.blend` on Drive: `push scene.blend`, `open scene.blend`,
+  then `save drive:projects/car/scene.blend`. Put big or lasting assets on Drive from the
+  user's own machine and open them with a `drive:` path.
 - `save drive:` is not durable until the upload is verified. Run `flush` before you rely on
   it or stop the VM. `status --json` shows `drive_sync_state`: `synced`, `pending` or
   `unverified`. With the Drive client used for notebooks, sync is always `unverified`, so the
@@ -324,7 +331,7 @@ Long jobs, general pattern:
 while [ "$rc" -eq 75 ]; do {{COLAB_BLENDER_CMD}} job "$JOB_ID" --wait 300; rc=$?; done
 ```
 
-(`JOB_ID` is the id printed to stderr/stdout by the first call.) Ctrl+C sends a cancel for the
+(`JOB_ID` is the id the first call prints on stderr as `job <id>`.) Ctrl+C sends a cancel for the
 active job and exits 130.
 
 ## 5. Exit codes: what to do
@@ -333,14 +340,14 @@ active job and exits 130.
 | --- | --- | --- |
 | 0 | Success | Continue. |
 | 1 | Job failed (bpy/script error, `frames_missing`), job cancelled by someone else, or `stop` failed or was declined | Read stderr: fix the script and rerun, or follow the printed message. |
-| 2 | Usage error (bad argument, 400/413/422; for example `--frames 1-`, file over 64 MiB, EEVEE) | Fix the command. Do not retry unchanged. |
-| 3 | Auth or config error (401/403, no key, non-loopback URL) | Ask the user to set `COLAB_BLENDER_API_KEY` (or install the key file by launching the app once). Do not guess keys. |
-| 4 | Server-side timeout (`timed_out`) | Raise the timeout or split the work into smaller jobs. |
+| 2 | Usage error (bad argument, 400/404/413/422; for example `--frames 1-`, file over 64 MiB, EEVEE, a remote file that does not exist) | Fix the command. Do not retry unchanged. |
+| 3 | Auth or config error (401/403, no key, key file with a non-loopback URL) | Ask the user to set `COLAB_BLENDER_API_KEY` (or install the key file by launching the app once). Do not guess keys. |
+| 4 | Server-side timeout (`timed_out`) | Raise `--timeout SECS` or split the work into smaller jobs. |
 | 5 | Gateway unreachable (app not running) | Ask the user to start Colab Dashboard. |
-| 6 | Service not ready (not running, starting, model loading; retryable) | `status --json`; if sleeping run `start`; if starting wait and retry. |
+| 6 | Service not ready (not running, starting, loading, queue full; retryable), or a refused start (`start failed: ...`, "Blender GPU mismatch"; not retryable as is) | `status --json`; if sleeping run `start`; if starting wait and retry. For a refused start follow the printed lines (section 1). |
 | 7 | Drive missing or Drive I/O error (412, `drive_io_error`, `drive_sync_timeout`) | Report to the user (Drive needs "Connect Drive" in the app's settings, then a restart of the service). Save locally with `export` + `pull` instead. |
 | 8 | VM or job lost (`instance_id` changed, job 404, `lost`) | Run `start` (it re-attaches to a live VM when possible), then `status --json` for `restored_from`, then `scene`. If the scene is empty or wrong, `restore latest`, then re-verify with `preview`. Rerun the lost job. |
-| 75 | Job or `stop` still running (`--wait` exceeded, stop over 260 s) | `job <id> --wait N` to reconnect, or `status` after a stop. Not a failure. |
+| 75 | Job, `start` or `stop` still running (`--wait` exceeded, stop over 260 s) | `job <id> --wait N` to reconnect, or `status` after a start or stop. Not a failure. |
 | 130 | Cancelled with Ctrl+C | The job was cancelled; decide whether to resume. |
 
 `restore [latest|<name>]` re-uploads the newest local rescue copy and opens it. It warns about
