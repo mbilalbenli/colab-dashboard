@@ -83,10 +83,49 @@ Model weights can be cached in Google Drive via `HF_HOME` and `TTS_HOME`, and cu
 - **Redacted diagnostics export:** The `Logs & Diagnostics` page filters live worker and CLI output by service, level, or search query, and exports `.log`, `.json`, or GitHub Issue Markdown reports. Before export, `hf_token`, `api_key`, Bearer tokens, `hf_*` tokens, OAuth codes, and OS home paths are automatically redacted.
 
 ### Blender GPU Pipeline (`blender`)
-- **CLI:** `colab-dashboard blender <command>` (or the optional `colab-blender` shortcut installed from the Blender card) with `status`, `start`, `stop`, `restore`, `exec`, `preview`, `render`, `export`, `scene`, `reset`, `save`, `open`, `push`, `pull`, `ls`, `batch`, `job`, `cancel` and `flush`. Documented exit codes (0-8, 75, 130) let scripts and agents react to every failure mode.
-- **Agent skill:** one click installs `colab-blender` for Claude Code, Codex, Antigravity or a custom folder; it covers the modeling loop, Blender 5.2/4.5 safe Python and Drive batch recipes.
+- **CLI:** `colab-dashboard blender <command>` (or the `colab-blender` shortcut) with `status`, `start`, `stop`, `restore`, `exec`, `preview`, `render`, `export`, `scene`, `reset`, `save`, `open`, `push`, `pull`, `ls`, `batch`, `job`, `cancel` and `flush`. `colab-blender --help` lists them; `colab-blender <command> --help` explains one.
+- **Agent skill:** the Blender card's **Install / Update Skill** button installs `colab-blender` for Claude Code, Codex, Antigravity or a custom skills folder; it covers the modeling loop, Blender 5.2/4.5 safe Python and Drive batch recipes.
 - **Safety:** a dedicated Blender API key (`COLAB_BLENDER_API_KEY` or a 0600 key file; never a command-line flag), CORS-free loopback-only gateway routes, a per-launch worker token, and a stop-time rescue copy of unsaved scenes. `exec` runs as root on the VM with your whole Drive mounted, so only run code you trust.
-- Details, exit codes and limits: [docs/blender.md](docs/blender.md).
+- **Validation:** run end to end on a real Colab **T4** with Cycles on OptiX (Blender 5.2.5). The default GPU, **L4, has not been validated on a live VM yet** because none was available during the run; the app fell back to T4 as designed.
+- Details, every option and limit: [docs/blender.md](docs/blender.md). Changes per release: [CHANGELOG.md](CHANGELOG.md).
+
+#### CLI quick start
+
+The desktop app must be running and signed in to a Colab account. The CLI talks to it on `127.0.0.1` and finds the Blender key on its own.
+
+```bash
+colab-blender start                      # boot the VM (L4, falls back to T4); first boot takes a few minutes
+colab-blender status --json
+colab-blender reset --empty
+colab-blender exec --file model.py       # Python in a persistent bpy session
+colab-blender preview -o preview.png --res 768x768 --samples 32
+colab-blender render -o final.png --res 1920x1080 --samples 128
+colab-blender export -o model.glb        # glb, obj.zip, fbx, stl or blend
+colab-blender stop                       # the VM bills compute units until you stop it
+```
+
+With Drive connected, `save drive:project/scene.blend` keeps the scene and `batch --blend drive:project/scene.blend --out drive:project/frames --frames 1-60,70` renders frames straight to Drive.
+
+`colab-blender` is the same program as `colab-dashboard blender`. The `.deb` package installs it as `/usr/bin/colab-blender`; for the AppImage, Windows and source builds click **Install CLI Shortcut** on the Blender card (Linux: `~/.local/bin/colab-blender`, which must be on your `PATH`).
+
+#### Agent skill
+
+On the Blender card click **Install / Update Skill** and pick the tools: Claude Code (`~/.claude/skills/colab-blender/`), Codex (`~/.agents/skills/colab-blender/`), Antigravity (`~/.gemini/config/skills/colab-blender/`) or the full path of another skills folder. Symlinked or externally managed copies are never overwritten, and a locally edited copy is backed up before an explicit overwrite.
+
+#### Exit codes
+
+| Code | Meaning | Code | Meaning |
+| --- | --- | --- | --- |
+| 0 | Success | 6 | Service not ready, or a start was refused |
+| 1 | Job failed | 7 | Drive missing or Drive I/O error |
+| 2 | Usage error | 8 | VM or job lost |
+| 3 | Auth or config error | 75 | Still running; reconnect with `job <id>` |
+| 4 | Server-side timeout | 130 | Cancelled with Ctrl+C |
+| 5 | App not reachable | | |
+
+#### Google Drive and your own OAuth client
+
+`drive:` paths need the permanent Drive login (**Settings > Hugging Face and Drive Cache**). That login uses rclone's shared Google OAuth client by default. To use your own, enter a client ID and client secret under "Your own Google OAuth client (optional)" in the same section (config keys `drive_client_id` and `drive_client_secret`, both `null` by default), save, then connect Drive again. Steps for creating the client: [docs/blender.md](docs/blender.md#using-your-own-google-oauth-client).
 
 ### Machines & Credits
 - Lists **every** Colab runtime assigned to the active account via `colab sessions`, including ones opened outside the app (browser notebooks, plain `colab new`, other devices). Each machine is tagged `Dashboard`, `CLI`, or `External`.
@@ -138,6 +177,8 @@ flowchart LR
 | `tts_tr` | `f5-tts-turkish` | `marduk-ra/F5-TTS-Turkish` | T4 | 4 GB | Turkish fine-tuned F5-TTS + voice clone |
 | `tts_tr` | `mms-tts-tur` | `facebook/mms-tts-tur` | T4 | 1 GB | Meta VITS Turkish TTS |
 | `tts_tr` | `piper-tr-dfki` | `rhasspy/piper-voices` | T4 | 1 GB | ONNX `tr_TR-dfki-medium` voice |
+| `blender` | `blender-5.2-lts` *(Default)* | `blender/5.2.5` (a Blender build from download.blender.org, not a Hugging Face repo) | L4 | 8 GB | Blender 5.2.5 LTS, Cycles on OptiX/CUDA |
+| `blender` | `blender-4.5-lts` | `blender/4.5.17` (same) | T4 | 6 GB | Blender 4.5.17 LTS backup build |
 
 ### Model Selection Rationale
 
@@ -204,9 +245,10 @@ cd src-tauri && cargo tauri dev
 Checks before committing:
 
 ```bash
-cd src-tauri && cargo test && cargo clippy --all-targets
+cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
 cd ../ui && bun run test -- --run && bun run lint && bun run build   # lint = ESLint (flat config)
 cd ../e2e && uv run --frozen pytest                                  # needs a release build with --features custom-protocol
+cd .. && e2e/.venv/bin/python -B -m pytest -p no:cacheprovider colab-workers/tests -q   # worker tests, after the e2e venv exists
 ```
 
 `src-tauri/target` grows quickly during active work because cargo keeps every past build of this project's own crates. `scripts/prune-target.sh [--dry-run]` removes the stale copies (older than `PRUNE_DAYS`, default 3, always keeping the `PRUNE_KEEP` newest, default 20) and leaves dependency builds alone.
@@ -337,13 +379,16 @@ To avoid re-running every Rust, frontend, worker, and E2E suite on small edits, 
 - `--files <paths...>`: Override git discovery with explicit repository-relative paths.
 - `--json`: Output structured JSON containing `mode`, `reason`, `changed_files`, `impacted_e2e_files`, and planned `commands`.
 - `--skip-e2e`: Skip executing E2E `pytest` commands while keeping unit/integration checks active.
+- `--no-full-suite`: Keep the selection targeted even for shared build/test infrastructure edits.
+- Receipts: a command that passed is recorded with the SHA-256 of its inputs in `.tia-receipts/<scope>.json` and skipped while those inputs are unchanged (`RECEIPT HIT -> SKIP` in `--dry-run`). `--no-receipt` reruns everything selected, `--show-receipts` lists them, `--clean-receipts` deletes them, and `--scope local|remote|auto` picks the receipt file and diff base.
 
 Mapping rules:
 - **Rust (`src-tauri/src/*.rs`)**: Runs targeted `cargo test --manifest-path src-tauri/Cargo.toml -- <filters...>` (mapping `anthropic.rs` to `api::tests` and expanding transitive dependents; falls back to full `cargo test` when 5+ modules or `lib.rs`/`main.rs` change).
 - **Frontend (`ui/src/**`)**: Runs `bunx tsc --noEmit`, `bunx vitest related <paths...> --run`, and `bun run tour:sha --check` when `ui/src/tour/` or `ui/scripts/compute-tour-sha.mjs` changes.
+- **Blender pipeline**: `blender_gateway.rs`, `blender_cli.rs` and `skills.rs` run their own Rust test modules (plus the `blender_cli_bin` integration test for the CLI); `colab-workers/blender_server.py` runs `test_blender_server.py` and `test_blender_real_cpu.py`.
 - **Colab workers (`colab-workers/**`)**: Runs targeted `pytest` with `-B -p no:cacheprovider` (and maps `models_catalog.json` to `test_qwen_vl_server.py`, Rust `config::tests`, and catalog/hygiene E2E specs).
 - **E2E (`e2e/tests/**`)**: Selects impacted Tier 1/Tier 2 feature suites for changed backend/UI/worker modules (rebuild `ui/dist` and `src-tauri` release binary before running E2E against Rust/UI changes).
-- **Fallbacks**: Edits to shared build/test infrastructure (`Cargo.toml`, `ui/package.json`, `e2e/conftest.py`, `e2e/harness/**`, `e2e/shims/**`, `scripts/tia.py`) or running without `.git` (and without `--files`) fall back to the full suite; docs-only changes (`*.md` outside `e2e/`) exit `0` with no code tests.
+- **Fallbacks**: Edits to shared build/test infrastructure (`Cargo.toml`, `ui/package.json`, `e2e/conftest.py`, `e2e/harness/**`, `e2e/shims/**`, `scripts/tia.py`) or running without `.git` (and without `--files`) fall back to the full suite; docs-only changes (`*.md` outside `e2e/`) exit `0` with no code tests. `skills/colab-blender/SKILL.md` is not a doc in this sense: it is embedded in the binary, so it runs the `skills::tests` Rust tests.
 
 ---
 
