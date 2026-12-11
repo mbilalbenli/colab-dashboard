@@ -339,6 +339,21 @@ fn is_worker_unreachable(status: u16, body: &[u8]) -> bool {
     }
 }
 
+/// The gateway's own 503 for a service that is no longer running (not a worker 503 such as
+/// `queue_full` or `daemon_restarting` that it relayed: then the worker is still there).
+fn is_service_down(status: u16, body: &[u8]) -> bool {
+    if status != 503 {
+        return false;
+    }
+    let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    matches!(
+        v.get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(Value::as_str),
+        Some("service_not_running" | "service_stopping")
+    )
+}
+
 /// Turns a non-2xx gateway answer into a [`Fail`] (exit code per the table).
 fn http_fail(status: u16, body: &[u8]) -> Fail {
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -1894,7 +1909,7 @@ async fn cmd_submit_job(ctx: &Ctx, run: &Run) -> Res<i32> {
             tokio::time::sleep(Duration::from_millis(500)).await;
             continue;
         }
-        if gateway_error || (saw_gateway_error && r.status == 503) {
+        if gateway_error || (saw_gateway_error && is_service_down(r.status, &r.body)) {
             ctx.set_pending_submit(None);
             let f = http_fail(r.status, &r.body);
             return fail(
@@ -2553,6 +2568,24 @@ mod tests {
             .collect();
         assert_eq!(posts.len(), 2);
         assert_eq!(posts[0]["client_request_id"], posts[1]["client_request_id"]);
+    }
+
+    #[test]
+    fn a_relayed_worker_503_after_a_502_is_not_a_lost_vm() {
+        // The worker answered (busy), so it is still there: not ready (6), not lost (8).
+        let m = Mock::start();
+        m.script(
+            "POST /blender/v1/jobs",
+            vec![
+                Reply::Json(502, upstream_unreachable()),
+                Reply::Json(
+                    503,
+                    json!({"error":{"code":"queue_full","message":"x","retryable":true}}),
+                ),
+            ],
+        );
+        let t = test_env("post502busy", &[(KEY_ENV, "k")], false, false);
+        assert_eq!(run_cli(&t, &m, &["exec", "x"]), EXIT_NOT_READY);
     }
 
     #[test]
