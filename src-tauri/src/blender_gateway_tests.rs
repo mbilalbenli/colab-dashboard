@@ -1575,6 +1575,17 @@ async fn pre_stop_downloads_the_autosave_over_the_tunnel() {
         Some(hex(&Sha256::digest(b"BLENDER-scene")).as_str())
     );
     assert!(info.deps_path.is_some());
+    let notes = notifications(&state);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].title, "Blender Sahnesi Kurtarıldı");
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(notes[0].body.contains(&name), "{notes:?}");
+    assert!(
+        !notes[0]
+            .body
+            .contains(&env.rescue_dir.display().to_string()),
+        "file name only, no local path: {notes:?}"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1693,10 +1704,27 @@ async fn pre_stop_colab_fallback_failures_are_reported_not_fatal() {
     assert_eq!(out.rescue_error.as_deref(), Some("size_mismatch"));
     assert!(listing(&dir.0).is_empty(), "{:?}", listing(&dir.0));
 
-    // No autosave on the VM.
+    let notes = notifications(&state);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes
+        .iter()
+        .all(|n| n.title == "Blender Sahnesi Kurtarılamadı"
+            && n.urgency == crate::notifications::NotificationUrgency::Critical));
+    assert!(notes[0].body.contains("transport_unavailable"), "{notes:?}");
+
+    // No autosave on the VM: nothing to rescue, so no desktop alert.
     env.runner = Arc::new(FakeRunner::default());
     let out = pre_stop_with(&state, PreStopReason::User, ServiceStatus::Error, &env).await;
     assert_eq!(out.rescue_error.as_deref(), Some("no_autosave"));
+    assert_eq!(notifications(&state).len(), 2);
+}
+
+fn notifications(state: &Arc<AppState>) -> Vec<crate::notifications::NotificationPayload> {
+    state
+        .notification_log
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 #[tokio::test]

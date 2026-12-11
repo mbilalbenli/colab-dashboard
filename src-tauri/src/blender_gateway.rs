@@ -2150,6 +2150,21 @@ pub(crate) async fn pre_stop_with(
         state
             .push_log(Some(ServiceId::Blender), LogLevel::Warn, msg)
             .await;
+        // "Nothing to rescue" is not worth a desktop alert; a saved copy or a real failure is.
+        if p.rescue.is_some() || rescue_error.as_deref() != Some("no_autosave") {
+            let file_name = p
+                .rescue
+                .as_ref()
+                .and_then(|r| r.path.file_name().map(|n| n.to_string_lossy().into_owned()));
+            crate::notifications::send_system_notification(
+                state,
+                crate::notifications::NotificationEvent::BlenderSceneRescued {
+                    file_name,
+                    error: rescue_error.clone(),
+                },
+            )
+            .await;
+        }
     }
     PreStopOutcome {
         flushed: p.flushed,

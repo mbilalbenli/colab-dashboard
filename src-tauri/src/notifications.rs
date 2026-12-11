@@ -34,6 +34,13 @@ pub enum NotificationEvent {
     KillAllFailed {
         reason: String,
     },
+    /// The Blender pre-stop hook saved (or failed to save) a local rescue copy of the scene.
+    BlenderSceneRescued {
+        /// Rescue file name (not the full path) when the copy was saved.
+        file_name: Option<String>,
+        /// Rescue error code (`budget_exceeded`, `transport_unavailable`, ...) otherwise.
+        error: Option<String>,
+    },
     TestNotification,
 }
 
@@ -265,6 +272,50 @@ pub fn format_notification(event: &NotificationEvent, language: &str) -> Notific
             },
             body: failure_body(reason, is_tr),
             urgency: NotificationUrgency::Critical,
+        },
+        NotificationEvent::BlenderSceneRescued { file_name, error } => match file_name {
+            Some(name) => NotificationPayload {
+                title: if is_tr {
+                    "Blender Sahnesi Kurtarıldı".to_string()
+                } else {
+                    "Blender Scene Rescued".to_string()
+                },
+                body: sanitize_notification_text(
+                    &if is_tr {
+                        format!(
+                            "VM durdurulmadan önce kaydedilmemiş sahne {name} olarak saklandı; `colab-blender restore` ile geri yükleyin."
+                        )
+                    } else {
+                        format!(
+                            "The unsaved scene was saved as {name} before the VM stopped; load it back with `colab-blender restore`."
+                        )
+                    },
+                    180,
+                ),
+                urgency: NotificationUrgency::Normal,
+            },
+            None => NotificationPayload {
+                title: if is_tr {
+                    "Blender Sahnesi Kurtarılamadı".to_string()
+                } else {
+                    "Blender Scene Not Rescued".to_string()
+                },
+                body: sanitize_notification_text(
+                    &if is_tr {
+                        format!(
+                            "VM durdurulmadan önce kaydedilmemiş sahne yerel olarak saklanamadı ({}).",
+                            error.as_deref().unwrap_or("unknown")
+                        )
+                    } else {
+                        format!(
+                            "The unsaved scene could not be copied locally before the VM stopped ({}).",
+                            error.as_deref().unwrap_or("unknown")
+                        )
+                    },
+                    180,
+                ),
+                urgency: NotificationUrgency::Critical,
+            },
         },
         NotificationEvent::TestNotification => NotificationPayload {
             title: if is_tr {
@@ -565,6 +616,34 @@ mod tests {
         }
         assert_eq!(service_label(ServiceId::Blender, true), "Blender 3D");
         assert_eq!(service_label(ServiceId::Blender, false), "Blender 3D");
+    }
+
+    #[test]
+    fn blender_rescue_notifications_are_localized() {
+        let saved = NotificationEvent::BlenderSceneRescued {
+            file_name: Some("20261211T101500123Z.blend".into()),
+            error: None,
+        };
+        let tr = format_notification(&saved, "tr");
+        assert_eq!(tr.title, "Blender Sahnesi Kurtarıldı");
+        assert!(tr.body.contains("20261211T101500123Z.blend"), "{tr:?}");
+        assert!(tr.body.contains("colab-blender restore"), "{tr:?}");
+        assert_eq!(tr.urgency, NotificationUrgency::Normal);
+        let en = format_notification(&saved, "en");
+        assert_eq!(en.title, "Blender Scene Rescued");
+
+        let failed = NotificationEvent::BlenderSceneRescued {
+            file_name: None,
+            error: Some("budget_exceeded".into()),
+        };
+        let tr = format_notification(&failed, "tr");
+        assert_eq!(tr.title, "Blender Sahnesi Kurtarılamadı");
+        assert!(tr.body.contains("budget_exceeded"), "{tr:?}");
+        assert_eq!(tr.urgency, NotificationUrgency::Critical);
+        assert_eq!(
+            format_notification(&failed, "en").title,
+            "Blender Scene Not Rescued"
+        );
     }
 
     #[test]
