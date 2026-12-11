@@ -834,7 +834,9 @@ body,
   gap: 14px;
 }
 
-@media (max-width: 1080px) {
+/* Two columns up to and including the default 1240px window: with three, the cards are too
+   narrow for their footer row and the fourth card sits alone on a second row. */
+@media (max-width: 1320px) {
   .services-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1200,12 +1202,19 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  /* If the two halves do not fit, the second drops to its own line; neither breaks mid-phrase. */
+  flex-wrap: wrap;
+  gap: 4px 10px;
   font-size: 12px;
   color: var(--text-secondary);
   padding: 7px 10px;
   border-radius: var(--radius-sm);
   background: rgba(11, 14, 20, 0.55);
   border: 1px solid var(--border-subtle);
+}
+
+.service-meta > span {
+  white-space: nowrap;
 }
 
 .service-error-box {
@@ -1541,12 +1550,6 @@ body,
   justify-content: center;
   z-index: 1000;
   padding: 20px;
-}
-
-/* Dialogs take focus themselves when they open (see useModalFocus); no ring on the container. */
-.modal-card:focus,
-.drawer-panel:focus {
-  outline: none;
 }
 
 .modal-card {
@@ -3472,6 +3475,19 @@ body,
   .topbar-vm-chip {
     display: none;
   }
+
+  /* With the chips gone the bar is only icon, count and unit: nothing left to cut. */
+  .topbar-vm-bar {
+    flex-shrink: 0;
+  }
+}
+
+/* Down to the 960px minimum window: the account e-mail gives way (full address in its tooltip
+   and menu) so the VM count is not pushed under the buttons on the right. */
+@media (max-width: 1020px) {
+  .account-pill-email {
+    max-width: 96px;
+  }
 }
 
 .sr-only {
@@ -3804,6 +3820,15 @@ select:focus-visible,
 [tabindex]:focus-visible {
   outline: 2px solid var(--accent-hover);
   outline-offset: 2px;
+}
+
+/* Dialogs take focus themselves when they open (see useModalFocus); no ring around the whole
+   container. Must come after the rule above: both have the same specificity. */
+.modal-card:focus,
+.modal-card:focus-visible,
+.drawer-panel:focus,
+.drawer-panel:focus-visible {
+  outline: none;
 }
 
 .machine-card { position: relative; transition: opacity 0.2s ease; }

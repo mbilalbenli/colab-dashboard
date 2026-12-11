@@ -28,4 +28,21 @@ describe('theme layout guards (jsdom has no layout, so these read the stylesheet
   it('never lets the top bar VM unit shrink away', () => {
     expect(css).toMatch(/\.topbar-vm-unit\s*\{[^}]*flex-shrink:\s*0/);
   });
+
+  it('gives the default 1240px window two service columns, and the card footer never breaks mid-phrase', () => {
+    const twoColumns = css.match(
+      /@media \(max-width: (\d+)px\) \{\s*\.services-grid \{\s*grid-template-columns: repeat\(2,/
+    );
+    expect(twoColumns).not.toBeNull();
+    expect(Number(twoColumns![1])).toBeGreaterThanOrEqual(1240);
+    expect(rule('.service-meta')).toMatch(/flex-wrap:\s*wrap/);
+    expect(rule('.service-meta > span')).toMatch(/white-space:\s*nowrap/);
+  });
+
+  it('draws no focus ring around a whole dialog: the reset comes after the global ring rule', () => {
+    const ring = css.indexOf('[tabindex]:focus-visible {');
+    const reset = css.indexOf('.modal-card:focus-visible,');
+    expect(ring).toBeGreaterThan(-1);
+    expect(reset).toBeGreaterThan(ring);
+  });
 });
