@@ -746,26 +746,7 @@ pub(super) async fn try_mount_drive_via_rclone(
         ));
     }
 
-    let mount_script = format!(
-        "import os, shutil, subprocess, time\n\
-         os.chmod('{remote_conf}', 0o600)\n\
-         if not shutil.which('rclone'):\n\
-         \tsubprocess.run(['bash', '-c', 'curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1'], check=False, timeout=90)\n\
-         if not shutil.which('rclone'):\n\
-         \traise RuntimeError('rclone installation failed on Colab VM')\n\
-         if not (shutil.which('fusermount3') or shutil.which('fusermount')):\n\
-         \tsubprocess.run(['bash', '-c', 'apt-get -qq update && apt-get -qq install -y fuse3 >/dev/null 2>&1'], check=False, timeout=90)\n\
-         os.makedirs('/content/drive/MyDrive', exist_ok=True)\n\
-         if not os.path.ismount('/content/drive/MyDrive'):\n\
-         \tproc = subprocess.run(['rclone', 'mount', 'gdrive:', '/content/drive/MyDrive', '--config', '{remote_conf}', '--daemon', '--links', '--dir-cache-time', '5m', '--vfs-cache-mode', 'writes', '--vfs-cache-max-age', '15m'], capture_output=True, text=True, timeout=30)\n\
-         \tif proc.returncode != 0:\n\
-         \t\traise RuntimeError((proc.stderr or proc.stdout or 'rclone mount failed').strip())\n\
-         \tfor _ in range(24):\n\
-         \t\tif os.path.ismount('/content/drive/MyDrive'):\n\
-         \t\t\tbreak\n\
-         \t\ttime.sleep(0.5)\n\
-         print('RCLONE_MOUNTED=' + str(os.path.ismount('/content/drive/MyDrive')))\n"
-    );
+    let mount_script = rclone_mount_script(remote_conf);
     let cancel_ctx = match (service, cancel_rx.as_ref()) {
         (Some(svc), Some(rx)) => Some((state, svc, rx.clone(), started_active)),
         _ => None,
@@ -789,6 +770,49 @@ pub(super) async fn try_mount_drive_via_rclone(
     }
     Ok(true)
 }
+
+/// Python run on the VM (via `colab exec`) that installs rclone/fuse3 when missing and mounts
+/// Drive at `/content/drive/MyDrive`. Live M0 findings (T4, 2026-12-11):
+/// - Colab images ship only fuse2's `fusermount`, but rclone needs `fusermount3`; checking for
+///   either skipped the fuse3 install and the mount failed with "fusermount3 not found".
+/// - A `--daemon` rclone keeps inherited stdout/stderr pipes open, so `capture_output` always
+///   hit `TimeoutExpired`. Output goes to a log file instead (read back on failure).
+pub(super) fn rclone_mount_script(remote_conf: &str) -> String {
+    format!(
+        "import os, shutil, subprocess, time\n\
+         os.chmod('{remote_conf}', 0o600)\n\
+         if not shutil.which('rclone'):\n\
+         \tsubprocess.run(['bash', '-c', 'curl -fsSL https://rclone.org/install.sh | bash >/dev/null 2>&1'], check=False, timeout=90)\n\
+         if not shutil.which('rclone'):\n\
+         \traise RuntimeError('rclone installation failed on Colab VM')\n\
+         if not shutil.which('fusermount3'):\n\
+         \tsubprocess.run(['bash', '-c', 'apt-get -qq update && apt-get -qq install -y fuse3 >/dev/null 2>&1'], check=False, timeout=90)\n\
+         os.makedirs('/content/drive/MyDrive', exist_ok=True)\n\
+         def _mount_log_tail():\n\
+         \ttry:\n\
+         \t\twith open('{RCLONE_MOUNT_LOG}', errors='replace') as f:\n\
+         \t\t\treturn f.read()[-800:].strip()\n\
+         \texcept OSError:\n\
+         \t\treturn ''\n\
+         if not os.path.ismount('/content/drive/MyDrive'):\n\
+         \ttry:\n\
+         \t\trc = subprocess.run(['rclone', 'mount', 'gdrive:', '/content/drive/MyDrive', '--config', '{remote_conf}', '--daemon', '--links', '--dir-cache-time', '5m', '--vfs-cache-mode', 'writes', '--vfs-cache-max-age', '15m', '--log-file', '{RCLONE_MOUNT_LOG}'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45).returncode\n\
+         \texcept subprocess.TimeoutExpired:\n\
+         \t\trc = None\n\
+         \tif rc not in (0, None):\n\
+         \t\traise RuntimeError(('rclone mount exited with ' + str(rc) + ': ' + _mount_log_tail()).strip())\n\
+         \tfor _ in range(24):\n\
+         \t\tif os.path.ismount('/content/drive/MyDrive'):\n\
+         \t\t\tbreak\n\
+         \t\ttime.sleep(0.5)\n\
+         \tif not os.path.ismount('/content/drive/MyDrive'):\n\
+         \t\tprint('RCLONE_MOUNT_LOG=' + _mount_log_tail().replace(chr(10), ' | '))\n\
+         print('RCLONE_MOUNTED=' + str(os.path.ismount('/content/drive/MyDrive')))\n"
+    )
+}
+
+/// VM-side log of the rclone mount daemon (read back when the mount fails).
+const RCLONE_MOUNT_LOG: &str = "/tmp/colabdash-rclone-mount.log";
 
 pub(super) async fn mount_and_verify_drive_with_cancel(
     state: &Arc<AppState>,

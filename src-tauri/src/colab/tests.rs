@@ -20,6 +20,54 @@ mod inner_tests {
     use tokio::time::timeout;
 
     #[test]
+    fn rclone_mount_script_needs_fuse3_and_never_pipes_the_daemon() {
+        let script = rclone_mount_script("/root/.config/rclone/colabdash.conf");
+        // M0: fuse2's `fusermount` is preinstalled but rclone needs `fusermount3`.
+        assert!(
+            script.contains("if not shutil.which('fusermount3'):\n"),
+            "{script}"
+        );
+        assert!(!script.contains("which('fusermount')"), "{script}");
+        // M0: a `--daemon` child holds captured pipes open -> TimeoutExpired every time.
+        assert!(!script.contains("capture_output"), "{script}");
+        assert!(script.contains("'--daemon'"), "{script}");
+        assert!(
+            script.contains("stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL"),
+            "{script}"
+        );
+        assert!(script.contains("except subprocess.TimeoutExpired"));
+        assert!(script
+            .contains("print('RCLONE_MOUNTED=' + str(os.path.ismount('/content/drive/MyDrive')))"));
+        // The script must at least be valid Python (compile only, nothing runs).
+        if let Ok(out) = std::process::Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                "import sys; compile(sys.stdin.read(), 'mount', 'exec')",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                child
+                    .stdin
+                    .take()
+                    .expect("stdin")
+                    .write_all(script.as_bytes())?;
+                child.wait_with_output()
+            })
+        {
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
     fn parses_colab_usage_output() {
         let sample = "\
 Current balance: 2500.00 compute units
