@@ -67,7 +67,7 @@ def test_t2_blender_01_cli_modeling_flow_start_exec_preview_export_batch_stop(ap
     st = run_cli(dp, "status", "--json")
     assert st.returncode == 0 and json_out(st)["status"] == "sleeping"
 
-    # `--no-wait` + status polling: the default wait is covered by the xfail test below.
+    # `--no-wait` + status polling: the default wait is covered by test 02.
     r = run_cli(dp, "start", "--no-wait")
     assert r.returncode == 0, r.stderr
     wait_for(lambda: _status(dp)["status"] == "running", timeout=90, what="Blender running")
@@ -129,15 +129,6 @@ def test_t2_blender_01_cli_modeling_flow_start_exec_preview_export_batch_stop(ap
     assert [c["argv"] for c in shim_bus.read_logs() if c.get("subcmd") == "stop"] == [["stop", "-s", "colabdash-blender"]]
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason=(
-        "KNOWN BUG (blender_gateway.rs start_handler + blender_cli.rs cmd_start): POST /start answers 202 "
-        "with status `sleeping` because the spawned start has not set Starting yet, and the CLI treats a "
-        "`sleeping` poll as `the service stopped` (exit 6). Fix: wait briefly for Starting in the handler, "
-        "or ignore `sleeping` for the first polls in the CLI."
-    ),
-)
 def test_t2_blender_02_cli_start_waits_until_running(app):
     r = run_cli(app, "start", "--wait", "90", timeout=120)
     assert r.returncode == 0, r.stderr
@@ -201,13 +192,6 @@ def test_t2_blender_04_ctrl_c_cancels_the_followed_job(booted, blender_vm):
     assert ok.returncode == 0 and json.loads(ok.stdout) == 7
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason=(
-        "KNOWN GAP (blender_cli.rs): Ctrl+C while the first POST /jobs long-poll is in flight (the job id is "
-        "not known yet, up to 55 s) exits 130 but never cancels the job, so the render keeps running on the VM."
-    ),
-)
 def test_t2_blender_04b_ctrl_c_during_the_first_long_poll_still_cancels_the_job(booted, blender_vm):
     dp = booted
     gw = Gateway(dp)
