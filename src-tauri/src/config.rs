@@ -615,7 +615,11 @@ impl AppConfig {
 
     pub fn save(&self) -> Result<(), String> {
         let path = Self::config_file_path();
-        self.save_to_path(&path)
+        let result = self.save_to_path(&path);
+        if let Some(parent) = path.parent() {
+            tighten_private_dir(parent);
+        }
+        result
     }
 
     pub fn save_to_path(&self, path: &Path) -> Result<(), String> {
@@ -627,16 +631,20 @@ impl AppConfig {
 
 /// Crash-safe replace: write to a unique sibling temp file, fsync it, rename over `path`.
 /// Readers see either the old or the new complete file; the temp file is removed on failure.
+///
+/// On unix the temp file is created exclusively with mode 0600 (so the final file is 0600 and a
+/// previously world-readable file is replaced by a private one), and any directories created on
+/// the way are 0700. The pre-existing parent directory is left untouched (it may be `/tmp`).
 pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
+        create_private_dir_all(parent)
             .map_err(|e| format!("Failed to create data directory: {e}"))?;
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("dat");
     let tmp = path.with_extension(format!("{ext}.tmp.{}", uuid::Uuid::new_v4()));
     let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = create_private_file(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -646,6 +654,66 @@ pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String>
         let _ = std::fs::remove_file(&tmp);
         format!("Failed to write `{}`: {e}", path.display())
     })
+}
+
+#[cfg(unix)]
+fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+/// `create_dir_all` that makes every directory it creates 0700 on unix.
+fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// Tightens an existing app data directory to 0700 (unix, owned by the current user only).
+fn tighten_private_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if let Ok(meta) = std::fs::metadata(dir) {
+            if meta.is_dir()
+                && meta.uid() == current_uid()
+                && meta.permissions().mode() & 0o077 != 0
+            {
+                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+}
+
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
 }
 
 /// Rollback safety: a config written by a newer build may hold values this build cannot parse
@@ -777,35 +845,107 @@ pub(crate) const EMBEDDED_WORKER_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Locates the `colab-workers` directory: a checkout next to the working directory or the
-/// executable (dev / `run.sh`), otherwise the embedded copy materialised in the cache dir.
+/// Environment variable that points at a developer-supplied `colab-workers` directory.
+pub(crate) const WORKERS_DIR_ENV: &str = "COLAB_DASHBOARD_WORKERS_DIR";
+
+/// Locates the `colab-workers` directory (D12/S21).
+///
+/// Release builds (`custom-protocol`) only use the copy embedded in the binary, unless the
+/// developer override `COLAB_DASHBOARD_WORKERS_DIR` is set. Dev builds additionally search a
+/// checkout next to the working directory or executable. Every on-disk candidate must be owned by
+/// the current user, not group/world writable, and hold all worker files; anything else is
+/// ignored in favour of the embedded copy (these files are uploaded to VMs that hold tokens).
 pub fn locate_workers_dir() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok();
     let exe = std::env::current_exe().ok();
-    resolve_workers_dir(cwd.as_deref(), exe.as_deref(), &embedded_workers_dest())
+    let override_dir = std::env::var_os(WORKERS_DIR_ENV)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    resolve_workers_dir_with(
+        cwd.as_deref(),
+        exe.as_deref(),
+        &embedded_workers_dest(),
+        override_dir.as_deref(),
+        cfg!(feature = "custom-protocol"),
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_workers_dir(
     cwd: Option<&Path>,
     exe: Option<&Path>,
     embedded_dest: &Path,
 ) -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(cwd) = cwd {
-        candidates.push(cwd.join("colab-workers"));
-        if let Some(parent) = cwd.parent() {
-            candidates.push(parent.join("colab-workers"));
+    resolve_workers_dir_with(cwd, exe, embedded_dest, None, false)
+}
+
+/// True when `dir` is a directory we can trust as a source of worker scripts.
+fn is_trusted_workers_dir(dir: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(dir) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.uid() != current_uid() || meta.permissions().mode() & 0o022 != 0 {
+            return false;
+        }
+        // The files themselves are what gets uploaded: refuse writable-by-others scripts too.
+        for (name, _) in EMBEDDED_WORKER_FILES {
+            let Ok(fm) = std::fs::metadata(dir.join(name)) else {
+                return false;
+            };
+            if !fm.is_file() || fm.uid() != current_uid() || fm.permissions().mode() & 0o022 != 0 {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(unix))]
+    {
+        EMBEDDED_WORKER_FILES
+            .iter()
+            .all(|(name, _)| dir.join(name).is_file())
+    }
+}
+
+pub(crate) fn resolve_workers_dir_with(
+    cwd: Option<&Path>,
+    exe: Option<&Path>,
+    embedded_dest: &Path,
+    override_dir: Option<&Path>,
+    release: bool,
+) -> Option<PathBuf> {
+    if let Some(dir) = override_dir {
+        if is_trusted_workers_dir(dir) {
+            return Some(dir.to_path_buf());
+        }
+        tracing::warn!(
+            "{WORKERS_DIR_ENV}={} is not a trusted worker directory (missing files, not owned by you, or group/world writable); using the embedded workers",
+            dir.display()
+        );
+    }
+    if !release {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(cwd) = cwd {
+            candidates.push(cwd.join("colab-workers"));
+            if let Some(parent) = cwd.parent() {
+                candidates.push(parent.join("colab-workers"));
+            }
+        }
+        if let Some(exe) = exe {
+            for ancestor in exe.ancestors().take(5) {
+                candidates.push(ancestor.join("colab-workers"));
+            }
+        }
+        if let Some(found) = candidates.into_iter().find(|p| is_trusted_workers_dir(p)) {
+            return Some(found);
         }
     }
-    if let Some(exe) = exe {
-        for ancestor in exe.ancestors().take(5) {
-            candidates.push(ancestor.join("colab-workers"));
-        }
-    }
-    candidates
-        .into_iter()
-        .find(|p| p.is_dir())
-        .or_else(|| materialize_embedded_workers(embedded_dest).ok())
+    materialize_embedded_workers(embedded_dest).ok()
 }
 
 fn embedded_workers_dest() -> PathBuf {
@@ -824,7 +964,18 @@ fn embedded_workers_dest() -> PathBuf {
 /// Writes the embedded worker files into `dest` (only those missing or different), each via
 /// temp file + rename so concurrent service starts never observe a partial script.
 pub(crate) fn materialize_embedded_workers(dest: &Path) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dest)?;
+    create_private_dir_all(dest)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = std::fs::metadata(dest)?;
+        if meta.uid() != current_uid() || meta.permissions().mode() & 0o022 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("embedded workers dir {} is not private to this user", dest.display()),
+            ));
+        }
+    }
     for (name, content) in EMBEDDED_WORKER_FILES {
         let path = dest.join(name);
         if std::fs::read(&path).ok().as_deref() == Some(content.as_bytes()) {
@@ -1107,6 +1258,149 @@ mod tests {
         assert_eq!(got, [("a", "org/a-v2"), ("b", "org/b")]);
     }
 
+    #[cfg(unix)]
+    fn mode_of(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    /// S6: config.json (api_key, hf_token) is private; a legacy 0644 file is tightened on save.
+    #[cfg(unix)]
+    #[test]
+    fn write_file_atomic_makes_private_files_and_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("cd-atomic-{}", uuid::Uuid::new_v4()));
+        let path = root.join("a").join("b").join("config.json");
+        write_file_atomic(&path, b"{}").unwrap();
+        assert_eq!(mode_of(&path), 0o600);
+        assert_eq!(mode_of(&root.join("a")), 0o700);
+        assert_eq!(mode_of(&root.join("a").join("b")), 0o700);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_file_atomic(&path, b"{\"x\":1}").unwrap();
+        assert_eq!(mode_of(&path), 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"x\":1}");
+
+        // A pre-existing parent (like /tmp) is not re-permissioned.
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_file_atomic(&root.join("c.json"), b"1").unwrap();
+        assert_eq!(mode_of(&root), 0o755);
+        // No temp leftovers.
+        let leftovers = std::fs::read_dir(root.join("a").join("b"))
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".tmp."))
+            .count();
+        assert_eq!(leftovers, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tighten_private_dir_fixes_loose_app_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("cd-tighten-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        tighten_private_dir(&root);
+        assert_eq!(mode_of(&root), 0o700);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    fn write_workers(dir: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        for (name, content) in EMBEDDED_WORKER_FILES {
+            std::fs::write(dir.join(name), format!("# checkout\n{content}")).unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// S21 / D12: unsafe or incomplete checkouts are ignored; release builds ignore checkouts.
+    #[cfg(unix)]
+    #[test]
+    fn workers_dir_rejects_untrusted_candidates_and_release_uses_embedded() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("cd-workers-s21-{}", uuid::Uuid::new_v4()));
+        let home = root.join("home");
+        let dest = root.join("cache").join("colab-workers");
+        std::fs::create_dir_all(&home).unwrap();
+        let exe = root.join("usr").join("bin").join("colab-dashboard");
+
+        // A /tmp-like ancestor holding an incomplete colab-workers dir (no blender_server.py).
+        let hostile = home.join("colab-workers");
+        std::fs::create_dir_all(&hostile).unwrap();
+        std::fs::write(hostile.join("qwen_vl_server.py"), "evil").unwrap();
+        let got = resolve_workers_dir_with(Some(&home), Some(&exe), &dest, None, false).unwrap();
+        assert_eq!(got, dest, "incomplete checkout must not be selected");
+        std::fs::remove_dir_all(&hostile).unwrap();
+
+        // World/group-writable complete dir is rejected.
+        write_workers(&hostile, 0o777);
+        let got = resolve_workers_dir_with(Some(&home), Some(&exe), &dest, None, false).unwrap();
+        assert_eq!(got, dest, "writable dir must not be selected");
+        std::fs::set_permissions(&hostile, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let got = resolve_workers_dir_with(Some(&home), Some(&exe), &dest, None, false).unwrap();
+        assert_eq!(got, dest, "group-writable dir must not be selected");
+
+        // A world-writable script inside an otherwise fine dir is rejected as well.
+        std::fs::set_permissions(&hostile, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            hostile.join("flux_server.py"),
+            std::fs::Permissions::from_mode(0o666),
+        )
+        .unwrap();
+        let got = resolve_workers_dir_with(Some(&home), Some(&exe), &dest, None, false).unwrap();
+        assert_eq!(got, dest);
+        std::fs::set_permissions(
+            hostile.join("flux_server.py"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+
+        // Trusted checkout wins in dev builds...
+        assert_eq!(
+            resolve_workers_dir_with(Some(&home), Some(&exe), &dest, None, false),
+            Some(hostile.clone())
+        );
+        // ...but never in release builds.
+        let got = resolve_workers_dir_with(Some(&home), Some(&exe), &dest, None, true).unwrap();
+        assert_eq!(got, dest);
+
+        // Developer override is honoured in both, when trusted; an untrusted one falls back.
+        let ovr = root.join("override");
+        write_workers(&ovr, 0o755);
+        for release in [false, true] {
+            assert_eq!(
+                resolve_workers_dir_with(Some(&home), Some(&exe), &dest, Some(&ovr), release),
+                Some(ovr.clone())
+            );
+        }
+        std::fs::set_permissions(&ovr, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            resolve_workers_dir_with(Some(&home), Some(&exe), &dest, Some(&ovr), true),
+            Some(dest.clone())
+        );
+        assert_eq!(mode_of(&dest), 0o700);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embedded_workers_dest_must_be_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("cd-workers-dest-{}", uuid::Uuid::new_v4()));
+        let dest = root.join("w");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(materialize_embedded_workers(&dest).is_err());
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(materialize_embedded_workers(&dest).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Installed bundles have no `colab-workers/` near the cwd or executable (e.g. launched
     /// from the desktop as /usr/bin/colab-dashboard); starting a VM must still find every
     /// worker script and the catalog instead of failing with "Could not locate".
@@ -1147,9 +1441,17 @@ mod tests {
             "stale"
         );
 
-        // A real checkout next to the cwd still wins.
+        // An empty/incomplete checkout is not trusted (S21)...
         let checkout = home.join("colab-workers");
         std::fs::create_dir_all(&checkout).unwrap();
+        assert_eq!(
+            resolve_workers_dir(Some(&home), Some(&exe), &dest),
+            Some(dest.clone())
+        );
+        // ...but a real, complete checkout next to the cwd still wins in dev builds.
+        for (name, content) in EMBEDDED_WORKER_FILES {
+            std::fs::write(checkout.join(name), content).unwrap();
+        }
         assert_eq!(
             resolve_workers_dir(Some(&home), Some(&exe), &dest),
             Some(checkout)

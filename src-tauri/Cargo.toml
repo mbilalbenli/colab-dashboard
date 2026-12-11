@@ -18,6 +18,9 @@ tauri-build = { version = "2", features = [] }
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }

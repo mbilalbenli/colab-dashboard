@@ -1097,6 +1097,42 @@ async fn dispatch_tool(
     }
 }
 
+/// True for `http://localhost`, `http://127.0.0.0/8` and `http://[::1]` URLs.
+fn is_loopback_http_url(url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if u.scheme() != "http" {
+        return false;
+    }
+    let Some(host) = u.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Chooses the bearer key for the stdio bridge (S4). The key stored in `config.json` is only ever
+/// sent to a loopback http endpoint. An explicit `--api-key` is the user's choice and may also go
+/// to an https endpoint, but never in clear text to a non-loopback host.
+fn bridge_key_for_endpoint(
+    endpoint: &str,
+    key_override: Option<&str>,
+    config_key: Option<String>,
+) -> Option<String> {
+    let loopback = is_loopback_http_url(endpoint);
+    let https = reqwest::Url::parse(endpoint).is_ok_and(|u| u.scheme() == "https");
+    match key_override {
+        Some(k) if loopback || https => Some(k.to_string()),
+        Some(_) => None,
+        None if loopback => config_key,
+        None => None,
+    }
+}
+
 /// Runs the newline-delimited JSON-RPC 2.0 stdio bridge (`colab-dashboard --mcp`),
 /// forwarding requests to the running desktop app's `POST /mcp` endpoint.
 /// Automatically tracks live `mcp_port` / `api_key` updates in `config.json` when no CLI override is set.
@@ -1114,12 +1150,16 @@ pub async fn run_stdio_bridge(
         } else {
             format!("http://127.0.0.1:{}/mcp", cfg.mcp_port)
         };
-        let api_key = api_key_override.clone().or(cfg.api_key);
+        let api_key = bridge_key_for_endpoint(&endpoint, api_key_override.as_deref(), cfg.api_key);
         (endpoint, api_key)
     };
 
+    // S4: never follow redirects (a 3xx could bounce the Authorization header to another host)
+    // and never route the loopback bridge through a system proxy.
     let client = match reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
         .build()
     {
         Ok(c) => c,
@@ -1210,6 +1250,47 @@ pub async fn run_stdio_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_key_only_goes_to_loopback_http() {
+        let cfg = || Some("cfg-key".to_string());
+        let lb = "http://127.0.0.1:8001/mcp";
+        assert_eq!(
+            bridge_key_for_endpoint(lb, None, cfg()).as_deref(),
+            Some("cfg-key")
+        );
+        assert_eq!(
+            bridge_key_for_endpoint("http://localhost:1/mcp", None, cfg()).as_deref(),
+            Some("cfg-key")
+        );
+        assert_eq!(
+            bridge_key_for_endpoint("http://[::1]:1/mcp", None, cfg()).as_deref(),
+            Some("cfg-key")
+        );
+        for bad in [
+            "http://example.invalid/mcp",
+            "http://127.0.0.1.evil.example/mcp",
+            "http://localhost.evil.example/mcp",
+            "http://10.0.0.5:8001/mcp",
+            "https://example.invalid/mcp",
+            "not a url",
+        ] {
+            assert_eq!(bridge_key_for_endpoint(bad, None, cfg()), None, "{bad}");
+        }
+        // Explicit override: loopback or https only, never clear text off-loopback.
+        assert_eq!(
+            bridge_key_for_endpoint(lb, Some("o"), cfg()).as_deref(),
+            Some("o")
+        );
+        assert_eq!(
+            bridge_key_for_endpoint("https://example.com/mcp", Some("o"), cfg()).as_deref(),
+            Some("o")
+        );
+        assert_eq!(
+            bridge_key_for_endpoint("http://example.com/mcp", Some("o"), cfg()),
+            None
+        );
+    }
 
     #[tokio::test]
     async fn mcp_initialize_and_tools_list_return_all_10_tools() {
