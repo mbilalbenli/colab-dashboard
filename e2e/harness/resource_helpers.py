@@ -263,12 +263,14 @@ SERVICE_LABEL_PATTERNS: Dict[str, re.Pattern[str]] = {
     "qwen_vl": re.compile(r"qwen|chat|vision|sohbet|görüş|gorus|colabdash-qwen_vl", re.I),
     "flux": re.compile(r"flux|image|görsel|gorsel|colabdash-flux", re.I),
     "tts_tr": re.compile(r"tts|türkçe|turkce|ses|colabdash-tts_tr", re.I),
+    "blender": re.compile(r"blender|3d|colabdash-blender", re.I),
 }
 
 RESOURCE_CARD_PATTERNS: Dict[str, re.Pattern[str]] = {
     "qwen_vl": re.compile(r"Qwen", re.I),
     "flux": re.compile(r"FLUX", re.I),
     "tts_tr": re.compile(r"TTS|Türkçe", re.I),
+    "blender": re.compile(r"Blender", re.I),
 }
 
 

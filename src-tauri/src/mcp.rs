@@ -85,6 +85,19 @@ fn is_billable_or_action_tool(name: &str) -> bool {
 }
 
 pub fn mcp_tool_definitions() -> Value {
+    // Generated from the Rust enums so a new service or GPU can never be missing from the schema.
+    let services: Vec<&str> = ServiceId::all().iter().map(ServiceId::as_str).collect();
+    let custom_model_services: Vec<&str> = ServiceId::all()
+        .iter()
+        .filter(|s| s.accepts_custom_models())
+        .map(ServiceId::as_str)
+        .collect();
+    let gpus: Vec<&str> = GpuType::all().iter().map(GpuType::as_cli_arg).collect();
+    let service_list = services
+        .iter()
+        .map(|s| format!("`{s}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
     json!([
         {
             "name": "colab_status",
@@ -102,7 +115,7 @@ pub fn mcp_tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "service": { "type": "string", "enum": ["qwen_vl", "flux", "tts_tr"] }
+                    "service": { "type": "string", "enum": services }
                 }
             }
         },
@@ -114,10 +127,10 @@ pub fn mcp_tool_definitions() -> Value {
                 "required": ["id", "service", "name", "hf_repo", "recommended_gpu"],
                 "properties": {
                     "id": { "type": "string" },
-                    "service": { "type": "string", "enum": ["qwen_vl", "flux", "tts_tr"] },
+                    "service": { "type": "string", "enum": custom_model_services },
                     "name": { "type": "string" },
                     "hf_repo": { "type": "string" },
-                    "recommended_gpu": { "type": "string", "enum": ["T4", "L4", "A100", "H100"] },
+                    "recommended_gpu": { "type": "string", "enum": gpus },
                     "vram_gb": { "type": "number" },
                     "supports_vision": { "type": "boolean" },
                     "supports_voice_clone": { "type": "boolean" },
@@ -129,14 +142,14 @@ pub fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "colab_start_service",
-            "description": "Start a Colab GPU service (`qwen_vl`, `flux`, or `tts_tr`) with optional dynamic model, GPU, and high-RAM overrides.",
+            "description": format!("Start a Colab GPU service ({service_list}) with optional dynamic model, GPU, and high-RAM overrides."),
             "inputSchema": {
                 "type": "object",
                 "required": ["service"],
                 "properties": {
-                    "service": { "type": "string", "enum": ["qwen_vl", "flux", "tts_tr"] },
+                    "service": { "type": "string", "enum": services },
                     "model_id": { "type": "string" },
-                    "gpu": { "type": "string", "enum": ["T4", "L4", "A100", "H100"] },
+                    "gpu": { "type": "string", "enum": gpus },
                     "high_mem": { "type": "boolean" }
                 }
             }
@@ -148,7 +161,7 @@ pub fn mcp_tool_definitions() -> Value {
                 "type": "object",
                 "required": ["service"],
                 "properties": {
-                    "service": { "type": "string", "enum": ["qwen_vl", "flux", "tts_tr"] }
+                    "service": { "type": "string", "enum": services }
                 }
             }
         },
@@ -165,7 +178,7 @@ pub fn mcp_tool_definitions() -> Value {
                 "required": ["messages"],
                 "properties": {
                     "model_id": { "type": "string" },
-                    "gpu": { "type": "string", "enum": ["T4", "L4", "A100", "H100"] },
+                    "gpu": { "type": "string", "enum": gpus },
                     "system_prompt": { "type": "string" },
                     "messages": {
                         "type": "array",
@@ -191,7 +204,7 @@ pub fn mcp_tool_definitions() -> Value {
                 "required": ["prompt"],
                 "properties": {
                     "model_id": { "type": "string" },
-                    "gpu": { "type": "string", "enum": ["T4", "L4", "A100", "H100"] },
+                    "gpu": { "type": "string", "enum": gpus },
                     "prompt": { "type": "string" },
                     "size": { "type": "string" },
                     "steps": { "type": "integer" },
@@ -211,7 +224,7 @@ pub fn mcp_tool_definitions() -> Value {
                 "required": ["input"],
                 "properties": {
                     "model_id": { "type": "string" },
-                    "gpu": { "type": "string", "enum": ["T4", "L4", "A100", "H100"] },
+                    "gpu": { "type": "string", "enum": gpus },
                     "input": { "type": "string" },
                     "voice": { "type": "string" },
                     "response_format": { "type": "string", "enum": ["wav", "mp3"] },
@@ -566,6 +579,9 @@ async fn mark_upstream_error(state: &Arc<AppState>, service: ServiceId, err_msg:
     err_msg
 }
 
+pub(crate) const BLENDER_MCP_START_NEEDS_API_KEY_MESSAGE: &str =
+    "Blender cannot be started over MCP while the dashboard API key is empty. Set an API key in Settings, then retry.";
+
 async fn dispatch_tool(
     state: &Arc<AppState>,
     tool_name: &str,
@@ -618,6 +634,9 @@ async fn dispatch_tool(
                 .ok_or("Missing required field `service`")?;
             let service = ServiceId::from_str_loose(svc_str)
                 .ok_or_else(|| format!("Invalid service: {svc_str}"))?;
+            if !service.accepts_custom_models() {
+                return Err(crate::config::custom_model_not_allowed_message(service));
+            }
             let name = args
                 .get("name")
                 .and_then(Value::as_str)
@@ -704,6 +723,11 @@ async fn dispatch_tool(
                 .and_then(Value::as_str)
                 .and_then(GpuType::from_str_loose);
             let high_mem = args.get("high_mem").and_then(Value::as_bool);
+            if service == ServiceId::Blender && state.config.read().await.api_key.is_none() {
+                // Blender jobs run arbitrary code as root next to a Drive login; never let an
+                // unauthenticated MCP endpoint start that VM.
+                return Err(BLENDER_MCP_START_NEEDS_API_KEY_MESSAGE.to_string());
+            }
 
             colab::start_service_with_options(state, service, model_id.clone(), gpu, high_mem)
                 .await?;
@@ -1436,6 +1460,79 @@ mod tests {
         assert_eq!(after.in_flight, 0);
         assert!(after.last_finished_at.is_some());
         server_handle.abort();
+    }
+
+    #[test]
+    fn tool_schema_enums_are_generated_from_service_and_gpu_enums() {
+        let tools = mcp_tool_definitions();
+        let tool = |name: &str| {
+            tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap_or_else(|| panic!("{name}"))
+                .clone()
+        };
+        let all_services: Vec<Value> = ServiceId::all().iter().map(|s| json!(s.as_str())).collect();
+        for name in ["colab_list_models", "colab_start_service", "colab_stop_service"] {
+            assert_eq!(
+                tool(name)["inputSchema"]["properties"]["service"]["enum"],
+                Value::Array(all_services.clone()),
+                "{name}"
+            );
+        }
+        let add_enum = tool("colab_add_model")["inputSchema"]["properties"]["service"]["enum"].clone();
+        assert_eq!(add_enum, json!(["qwen_vl", "flux", "tts_tr"]));
+        assert!(tool("colab_start_service")["description"]
+            .as_str()
+            .unwrap()
+            .contains("`blender`"));
+
+        let all_gpus: Vec<Value> = GpuType::all().iter().map(|g| json!(g.as_cli_arg())).collect();
+        assert!(all_gpus.contains(&json!("G4")));
+        let mut gpu_enums = 0;
+        for t in tools.as_array().unwrap() {
+            for (_, prop) in t["inputSchema"]["properties"].as_object().unwrap() {
+                if prop.get("enum").is_some() && prop["enum"].as_array().unwrap().contains(&json!("T4")) {
+                    assert_eq!(prop["enum"], Value::Array(all_gpus.clone()), "{}", t["name"]);
+                    gpu_enums += 1;
+                }
+            }
+        }
+        assert_eq!(gpu_enums, 5);
+    }
+
+    #[tokio::test]
+    async fn colab_add_model_rejects_blender_with_stable_error_code() {
+        let state = AppState::new(AppConfig::default());
+        for svc in ["blender", "3d"] {
+            let err = dispatch_tool(
+                &state,
+                "colab_add_model",
+                &json!({"id": "my-blender", "service": svc, "name": "x", "hf_repo": "blender/9.9.9", "recommended_gpu": "L4"}),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                crate::errors::ErrorCode::classify(&err),
+                crate::errors::ErrorCode::BlenderModelNotAllowed,
+                "{err}"
+            );
+        }
+        assert!(state.config.read().await.custom_models.is_empty());
+    }
+
+    #[tokio::test]
+    async fn colab_start_service_refuses_blender_without_api_key() {
+        let state = AppState::new(AppConfig::default());
+        assert!(state.config.read().await.api_key.is_none());
+        let err = dispatch_tool(&state, "colab_start_service", &json!({"service": "blender"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err, BLENDER_MCP_START_NEEDS_API_KEY_MESSAGE);
+        let rt = state.services.read().await[&ServiceId::Blender].clone();
+        assert_eq!(rt.status, ServiceStatus::Sleeping, "nothing was started");
     }
 
     #[test]

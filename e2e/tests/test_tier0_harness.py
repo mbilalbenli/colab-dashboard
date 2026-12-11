@@ -67,12 +67,12 @@ def test_t0_02_xvfb_launch_health_and_services_status(
     assert r_health.status_code == 200
     health = r_health.json()
     assert health["status"] == "ok"
-    assert set(health["services"].keys()) == {"qwen_vl", "flux", "tts_tr"}
+    assert set(health["services"].keys()) == {"qwen_vl", "flux", "tts_tr", "blender"}
 
     r_status = httpx.get(f"{dash.api_base}/v1/services/status", timeout=3.0)
     assert r_status.status_code == 200
     services = r_status.json()["services"]
-    for sid in ("qwen_vl", "flux", "tts_tr"):
+    for sid in ("qwen_vl", "flux", "tts_tr", "blender"):
         assert services[sid]["status"] == "sleeping"
 
 

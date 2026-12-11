@@ -181,6 +181,7 @@ def default_ui_dashboard_state(api_port: int = 8765, mcp_port: int = 8766) -> Di
     qwen_default = resolve_default_model_id("qwen_vl", "qwen25-vl-7b-abliterated")
     flux_default = resolve_default_model_id("flux", "flux-1-dev-bnb-4bit")
     tts_default = resolve_default_model_id("tts_tr", "coqui-xtts-v2-tr")
+    blender_default = resolve_default_model_id("blender", "blender-5.2-lts")
     return {
         "config": {
             "api_port": api_port,
@@ -229,6 +230,15 @@ def default_ui_dashboard_state(api_port: int = 8765, mcp_port: int = 8766) -> Di
                     "high_mem": False,
                     "idle_timeout_minutes": 15,
                     "local_port": 18003,
+                },
+                "blender": {
+                    "selected_model_id": blender_default,
+                    "gpu": "L4",
+                    "high_mem": False,
+                    "idle_timeout_minutes": 15,
+                    "local_port": 18004,
+                    "retry_gpus": ["T4"],
+                    "mount_drive": None,
                 },
             },
             "custom_models": [],
@@ -282,6 +292,27 @@ def default_ui_dashboard_state(api_port: int = 8765, mcp_port: int = 8766) -> Di
                 "session_name": "colabdash-tts_tr",
                 "active_model_id": None,
                 "local_port": 18003,
+                "started_at": None,
+                "last_activity_at": None,
+                "error_message": None,
+                "tunnel_connected": False,
+                "resources": None,
+                "progress": {
+                    "stage": "idle",
+                    "stage_index": 0,
+                    "stage_total": 8,
+                    "percent": None,
+                    "detail": None,
+                    "last_log_line": None,
+                    "updated_at": None,
+                },
+            },
+            "blender": {
+                "service": "blender",
+                "status": "sleeping",
+                "session_name": "colabdash-blender",
+                "active_model_id": None,
+                "local_port": 18004,
                 "started_at": None,
                 "last_activity_at": None,
                 "error_message": None,

@@ -23,6 +23,7 @@ WORKER_SCRIPTS: Dict[str, str] = {
     "qwen_vl": "qwen_vl_server.py",
     "flux": "flux_server.py",
     "tts_tr": "tts_turkish_server.py",
+    "blender": "blender_server.py",
 }
 
 

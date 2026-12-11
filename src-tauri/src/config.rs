@@ -9,11 +9,25 @@ pub enum ServiceId {
     QwenVl,
     Flux,
     TtsTr,
+    /// Headless Blender (bpy) on a GPU VM, driven through `/blender/v1/*` and the
+    /// `colab-blender` CLI. Not an inference service: it is never exposed on `/v1/models`.
+    Blender,
 }
 
 impl ServiceId {
-    pub fn all() -> [ServiceId; 3] {
-        [ServiceId::QwenVl, ServiceId::Flux, ServiceId::TtsTr]
+    pub fn all() -> [ServiceId; 4] {
+        [
+            ServiceId::QwenVl,
+            ServiceId::Flux,
+            ServiceId::TtsTr,
+            ServiceId::Blender,
+        ]
+    }
+
+    /// Services whose catalog may be extended with user-supplied Hugging Face models. Blender
+    /// runs only the pinned, checksum-verified builds in [`BLENDER_ALLOWED_HF_REPOS`].
+    pub fn accepts_custom_models(&self) -> bool {
+        !matches!(self, ServiceId::Blender)
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -21,6 +35,7 @@ impl ServiceId {
             ServiceId::QwenVl => "qwen_vl",
             ServiceId::Flux => "flux",
             ServiceId::TtsTr => "tts_tr",
+            ServiceId::Blender => "blender",
         }
     }
 
@@ -33,6 +48,7 @@ impl ServiceId {
             ServiceId::QwenVl => "qwen_vl_server.py",
             ServiceId::Flux => "flux_server.py",
             ServiceId::TtsTr => "tts_turkish_server.py",
+            ServiceId::Blender => "blender_server.py",
         }
     }
 
@@ -41,6 +57,7 @@ impl ServiceId {
             ServiceId::QwenVl => 18001,
             ServiceId::Flux => 18002,
             ServiceId::TtsTr => 18003,
+            ServiceId::Blender => 18004,
         }
     }
 
@@ -53,6 +70,7 @@ impl ServiceId {
             "qwen_vl" | "qwen-vl" | "qwen" | "chat" => Some(ServiceId::QwenVl),
             "flux" | "image" | "images" => Some(ServiceId::Flux),
             "tts_tr" | "tts-tr" | "tts" | "speech" => Some(ServiceId::TtsTr),
+            "blender" | "3d" | "bpy" => Some(ServiceId::Blender),
             _ => None,
         }
     }
@@ -74,6 +92,10 @@ pub enum GpuType {
 }
 
 impl GpuType {
+    pub fn all() -> [GpuType; 5] {
+        [GpuType::T4, GpuType::L4, GpuType::A100, GpuType::H100, GpuType::G4]
+    }
+
     pub fn as_cli_arg(&self) -> &'static str {
         match self {
             GpuType::T4 => "T4",
@@ -208,6 +230,13 @@ pub struct ServiceConfig {
     pub local_port: u16,
     #[serde(default)]
     pub retry_gpus: Vec<GpuType>,
+    /// Blender only: mount Google Drive on the VM even when `use_drive_cache` is off.
+    /// `None` = mount when a persistent rclone login exists, `Some(false)` = never,
+    /// `Some(true)` = always try (boot continues without Drive if no login is saved).
+    /// Serialized as `null` on purpose (no `skip_serializing_if`): `update_config` only accepts
+    /// service fields that appear in the serialized defaults.
+    #[serde(default)]
+    pub mount_drive: Option<bool>,
 }
 
 impl ServiceConfig {
@@ -220,6 +249,7 @@ impl ServiceConfig {
                 idle_timeout_minutes: default_idle_timeout(),
                 local_port: service.default_local_port(),
                 retry_gpus: Vec::new(),
+                mount_drive: None,
             },
             ServiceId::Flux => Self {
                 selected_model_id: "krea-2-turbo-uncensored".to_string(),
@@ -228,6 +258,7 @@ impl ServiceConfig {
                 idle_timeout_minutes: default_idle_timeout(),
                 local_port: service.default_local_port(),
                 retry_gpus: Vec::new(),
+                mount_drive: None,
             },
             ServiceId::TtsTr => Self {
                 selected_model_id: "coqui-xtts-v2-tr".to_string(),
@@ -236,9 +267,42 @@ impl ServiceConfig {
                 idle_timeout_minutes: default_idle_timeout(),
                 local_port: service.default_local_port(),
                 retry_gpus: Vec::new(),
+                mount_drive: None,
+            },
+            // L4 first; only T4 as capacity fallback. An empty list would walk
+            // L4 -> A100 -> H100 (costly CU, minutes of PTX JIT for Cycles).
+            ServiceId::Blender => Self {
+                selected_model_id: BLENDER_DEFAULT_MODEL_ID.to_string(),
+                gpu: GpuType::L4,
+                high_mem: false,
+                idle_timeout_minutes: default_idle_timeout(),
+                local_port: service.default_local_port(),
+                retry_gpus: vec![GpuType::T4],
+                mount_drive: None,
             },
         }
     }
+}
+
+/// Default Blender build (catalog id) for new configs.
+pub const BLENDER_DEFAULT_MODEL_ID: &str = "blender-5.2-lts";
+
+/// The only `hf_repo` values a Blender start may use (`blender/<version>`). The worker downloads
+/// exactly these builds from download.blender.org with pinned size and SHA-256.
+pub const BLENDER_ALLOWED_HF_REPOS: &[&str] = &["blender/5.2.5", "blender/4.5.17"];
+
+pub fn is_allowed_blender_repo(hf_repo: &str) -> bool {
+    BLENDER_ALLOWED_HF_REPOS.contains(&hf_repo.trim())
+}
+
+/// Error for registering a custom model on a service that only runs built-in builds
+/// (classified as `BLENDER_MODEL_NOT_ALLOWED`).
+pub fn custom_model_not_allowed_message(service: ServiceId) -> String {
+    format!(
+        "{}: custom models cannot be added for `{service}`; only the built-in Blender LTS builds ({}) can run.",
+        crate::errors::BLENDER_MODEL_NOT_ALLOWED_PREFIX,
+        BLENDER_ALLOWED_HF_REPOS.join(", ")
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -416,7 +480,7 @@ pub fn fast_tier_fallback_model_id(
                 None
             }
         }
-        ServiceId::TtsTr => None,
+        ServiceId::TtsTr | ServiceId::Blender => None,
     }
 }
 
@@ -454,7 +518,7 @@ impl AppConfig {
         self.tutorial_completed = false;
         self.tutorial_sha = Some(sha.to_string());
     }
-    /// Ensures all 3 core services exist, trims optional keys, and normalizes defaults.
+    /// Ensures every core service exists (older configs gain new services with defaults), trims optional keys, and normalizes defaults.
     pub fn normalize(&mut self) {
         for svc in ServiceId::all() {
             let entry = self
@@ -700,6 +764,10 @@ pub(crate) const EMBEDDED_WORKER_FILES: &[(&str, &str)] = &[
         include_str!("../../colab-workers/tts_turkish_server.py"),
     ),
     (
+        "blender_server.py",
+        include_str!("../../colab-workers/blender_server.py"),
+    ),
+    (
         "cache_staging.py",
         include_str!("../../colab-workers/cache_staging.py"),
     ),
@@ -892,7 +960,129 @@ fn fallback_catalog() -> Vec<ModelEntry> {
             is_custom: false,
             is_default: false,
         },
+        blender_fallback_entry(
+            BLENDER_DEFAULT_MODEL_ID,
+            "Blender 5.2 LTS",
+            "blender/5.2.5",
+            GpuType::L4,
+            8.0,
+            "Headless Blender 5.2.5 LTS with GPU Cycles (OptiX/CUDA).",
+            "GPU Cycles (OptiX/CUDA) destekli başsız Blender 5.2.5 LTS.",
+        ),
+        blender_fallback_entry(
+            "blender-4.5-lts",
+            "Blender 4.5 LTS",
+            "blender/4.5.17",
+            GpuType::T4,
+            6.0,
+            "Headless Blender 4.5.17 LTS backup build with GPU Cycles.",
+            "GPU Cycles destekli başsız Blender 4.5.17 LTS yedek sürümü.",
+        ),
     ]
+}
+
+fn blender_fallback_entry(
+    id: &str,
+    name: &str,
+    hf_repo: &str,
+    recommended_gpu: GpuType,
+    vram_gb: f64,
+    description_en: &str,
+    description_tr: &str,
+) -> ModelEntry {
+    ModelEntry {
+        id: id.to_string(),
+        service: ServiceId::Blender,
+        name: name.to_string(),
+        hf_repo: hf_repo.to_string(),
+        recommended_gpu,
+        vram_gb,
+        description_en: description_en.to_string(),
+        description_tr: description_tr.to_string(),
+        supports_vision: false,
+        supports_voice_clone: false,
+        supports_image_reference: false,
+        max_reference_images: 0,
+        default_voice: None,
+        default_lora: None,
+        requires_hf_token: false,
+        custom_allowed: false,
+        is_custom: false,
+        is_default: false,
+    }
+}
+
+/// File name of the Blender gateway key inside the app config dir. Kept out of `config.json`
+/// so the config commands, diagnostics export and downgrade salvage can never leak or drop it.
+pub const BLENDER_API_KEY_FILE: &str = "blender_api_key";
+
+fn is_plausible_api_key(key: &str) -> bool {
+    key.len() >= 16 && key.len() <= 512 && key.chars().all(|c| c.is_ascii_graphic())
+}
+
+/// Returns the Blender gateway key stored in `<dir>/blender_api_key`, creating it on first use.
+///
+/// The file is written as temp file (created exclusively, mode 0600 on unix) -> fsync -> rename,
+/// inside a 0700 directory. An existing valid key is returned unchanged (its mode is tightened
+/// to 0600 if needed); an empty, unreadable, non-ASCII or symlinked file is replaced with a new
+/// key and a warning is logged.
+pub fn ensure_blender_api_key(dir: &Path) -> Result<String, String> {
+    use std::io::Write;
+
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed to create `{}`: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("Failed to restrict `{}`: {e}", dir.display()))?;
+    }
+
+    let path = dir.join(BLENDER_API_KEY_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_file() => match std::fs::read_to_string(&path) {
+            Ok(raw) if is_plausible_api_key(raw.trim()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if meta.permissions().mode() & 0o077 != 0 {
+                        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                            .map_err(|e| {
+                                format!("Failed to restrict `{}`: {e}", path.display())
+                            })?;
+                    }
+                }
+                return Ok(raw.trim().to_string());
+            }
+            Ok(_) => tracing::warn!("blender_api_key.invalid_content_regenerating"),
+            Err(e) => tracing::warn!(error = %e, "blender_api_key.unreadable_regenerating"),
+        },
+        Ok(_) => tracing::warn!("blender_api_key.not_a_regular_file_regenerating"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Failed to inspect `{}`: {e}", path.display())),
+    }
+
+    let key = AppConfig::generate_local_api_key();
+    let tmp = dir.join(format!(".{BLENDER_API_KEY_FILE}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let result = (|| -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(key.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, &path)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Failed to write `{}`: {e}", path.display()));
+    }
+    Ok(key)
 }
 
 #[cfg(test)]
@@ -988,7 +1178,7 @@ mod tests {
         assert_eq!(loaded.mcp_port, 9002);
         assert_eq!(loaded.daily_cu_limit, Some(25.0));
         assert_eq!(loaded.language, "en");
-        assert_eq!(loaded.services.len(), 3);
+        assert_eq!(loaded.services.len(), 4);
 
         let _ = std::fs::remove_file(&tmp);
     }
@@ -1273,6 +1463,185 @@ mod tests {
             "atomic save must not leave .tmp files behind"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cd-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn blender_service_id_strings_aliases_and_defaults() {
+        assert_eq!(ServiceId::all().len(), 4);
+        assert_eq!(ServiceId::Blender.as_str(), "blender");
+        assert_eq!(ServiceId::Blender.session_name(), "colabdash-blender");
+        assert_eq!(ServiceId::Blender.worker_script(), "blender_server.py");
+        assert_eq!(ServiceId::Blender.default_local_port(), 18004);
+        for alias in ["blender", "3d", "BPY", " 3D "] {
+            assert_eq!(ServiceId::from_str_loose(alias), Some(ServiceId::Blender), "{alias}");
+        }
+        assert_eq!(serde_json::to_value(ServiceId::Blender).unwrap(), "blender");
+        assert!(!ServiceId::Blender.accepts_custom_models());
+        assert!(ServiceId::all()
+            .iter()
+            .filter(|s| **s != ServiceId::Blender)
+            .all(ServiceId::accepts_custom_models));
+
+        let cfg = ServiceConfig::default_for(ServiceId::Blender);
+        assert_eq!(cfg.selected_model_id, "blender-5.2-lts");
+        assert_eq!(cfg.gpu, GpuType::L4);
+        assert_eq!(cfg.retry_gpus, vec![GpuType::T4], "no automatic A100/H100 fallback");
+        assert!(!cfg.high_mem);
+        assert_eq!(cfg.idle_timeout_minutes, 15);
+        assert_eq!(cfg.local_port, 18004);
+        assert_eq!(cfg.mount_drive, None);
+        assert_eq!(
+            fast_tier_fallback_model_id(ServiceId::Blender, "blender-5.2-lts", &fallback_catalog()),
+            None
+        );
+        assert!(is_allowed_blender_repo("blender/5.2.5"));
+        assert!(is_allowed_blender_repo("blender/4.5.17"));
+        assert!(!is_allowed_blender_repo("blender/4.5.9"));
+        assert!(!is_allowed_blender_repo("someone/blender"));
+    }
+
+    #[test]
+    fn mount_drive_serializes_as_null_so_config_patches_can_reach_it() {
+        let v = serde_json::to_value(ServiceConfig::default_for(ServiceId::QwenVl)).unwrap();
+        assert_eq!(v.get("mount_drive"), Some(&serde_json::Value::Null));
+        let legacy: ServiceConfig = serde_json::from_value(serde_json::json!({
+            "selected_model_id": "x", "gpu": "L4", "local_port": 18001
+        }))
+        .unwrap();
+        assert_eq!(legacy.mount_drive, None);
+    }
+
+    #[test]
+    fn legacy_three_service_config_gains_blender_on_load() {
+        let dir = temp_dir("legacy-3svc");
+        let path = dir.join("config.json");
+        std::fs::write(
+            &path,
+            r#"{"api_port":8765,"api_key":"sk-colab-legacy","services":{
+                "qwen_vl":{"selected_model_id":"q","gpu":"A100","high_mem":false,"idle_timeout_minutes":5,"local_port":18001},
+                "flux":{"selected_model_id":"f","gpu":"L4","high_mem":false,"idle_timeout_minutes":6,"local_port":18002},
+                "tts_tr":{"selected_model_id":"t","gpu":"T4","high_mem":false,"idle_timeout_minutes":7,"local_port":18003}
+            }}"#,
+        )
+        .unwrap();
+        let loaded = AppConfig::load_from_path(&path);
+        assert_eq!(loaded.services.len(), 4);
+        assert_eq!(loaded.services[&ServiceId::TtsTr].idle_timeout_minutes, 7);
+        let blender = &loaded.services[&ServiceId::Blender];
+        let expected = ServiceConfig::default_for(ServiceId::Blender);
+        assert_eq!(
+            serde_json::to_value(blender).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+        assert_eq!(loaded.api_key.as_deref(), Some("sk-colab-legacy"));
+        // Not quarantined or salvaged: no sibling files were written.
+        let siblings: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(siblings.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shipped_catalog_parses_with_blender_entries_and_is_used_instead_of_fallback() {
+        let shipped = parse_catalog_json(include_str!("../../colab-workers/models_catalog.json"))
+            .expect("models_catalog.json must parse; a missing `name` drops the whole file");
+        assert_eq!(shipped.len(), 23);
+        let blender: Vec<&ModelEntry> =
+            shipped.iter().filter(|m| m.service == ServiceId::Blender).collect();
+        assert_eq!(blender.len(), 2);
+        for m in &blender {
+            assert!(is_allowed_blender_repo(&m.hf_repo), "{}", m.hf_repo);
+            assert!(!m.custom_allowed && !m.is_default && !m.requires_hf_token, "{}", m.id);
+        }
+        assert!(blender.iter().any(|m| m.id == BLENDER_DEFAULT_MODEL_ID));
+
+        // `load_base_catalog` silently returns the small fallback when the file fails to parse.
+        let base = load_base_catalog();
+        assert_eq!(base.len(), shipped.len(), "fell back to the built-in catalog");
+
+        let fallback = fallback_catalog();
+        let fb_blender: Vec<&ModelEntry> =
+            fallback.iter().filter(|m| m.service == ServiceId::Blender).collect();
+        assert_eq!(fb_blender.len(), 2);
+        assert!(fb_blender.iter().all(|m| is_allowed_blender_repo(&m.hf_repo)));
+        assert!(fb_blender.iter().any(|m| m.id == BLENDER_DEFAULT_MODEL_ID));
+    }
+
+    #[test]
+    fn blender_worker_script_is_embedded() {
+        assert!(EMBEDDED_WORKER_FILES
+            .iter()
+            .any(|(n, c)| *n == "blender_server.py" && !c.is_empty()));
+    }
+
+    #[test]
+    fn ensure_blender_api_key_creates_private_file_and_is_stable() {
+        let dir = temp_dir("blender-key");
+        let cfg_dir = dir.join("colab-dashboard");
+        let key = ensure_blender_api_key(&cfg_dir).unwrap();
+        assert!(key.starts_with("sk-colab-"), "{key}");
+        let path = cfg_dir.join(BLENDER_API_KEY_FILE);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), key);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "key file mode {mode:o}");
+            let dmode = std::fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dmode, 0o700, "dir mode {dmode:o}");
+        }
+        assert_eq!(ensure_blender_api_key(&cfg_dir).unwrap(), key, "second call must reuse");
+        // Trailing newline from a hand edit is tolerated.
+        std::fs::write(&path, format!("{key}\n")).unwrap();
+        assert_eq!(ensure_blender_api_key(&cfg_dir).unwrap(), key);
+        // No temp files left behind.
+        let names: Vec<String> = std::fs::read_dir(&cfg_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![BLENDER_API_KEY_FILE.to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_blender_api_key_replaces_empty_or_garbage_and_tightens_mode() {
+        let dir = temp_dir("blender-key-bad");
+        let path = dir.join(BLENDER_API_KEY_FILE);
+        for bad in ["", "   \n", "short", "has space inside the key value"] {
+            std::fs::write(&path, bad).unwrap();
+            let key = ensure_blender_api_key(&dir).unwrap();
+            assert!(key.starts_with("sk-colab-"), "{bad:?} -> {key}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), key);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&path, "sk-colab-0123456789abcdef").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(ensure_blender_api_key(&dir).unwrap(), "sk-colab-0123456789abcdef");
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+
+            // A symlink is never followed: it is replaced by a fresh private file.
+            let target = dir.join("elsewhere");
+            std::fs::write(&target, "sk-colab-planted-by-someone-else").unwrap();
+            std::fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            let key = ensure_blender_api_key(&dir).unwrap();
+            assert_ne!(key, "sk-colab-planted-by-someone-else");
+            assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_file());
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                "sk-colab-planted-by-someone-else",
+                "symlink target must not be written"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

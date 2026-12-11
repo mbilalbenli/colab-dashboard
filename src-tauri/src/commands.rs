@@ -376,14 +376,23 @@ pub async fn clear_logs(
     Ok(())
 }
 
+/// Rejects custom models the backend could never run.
+pub(crate) fn validate_custom_model(model: &ModelEntry) -> Result<(), String> {
+    if model.id.trim().is_empty() || model.hf_repo.trim().is_empty() {
+        return Err(crate::errors::MODEL_INVALID_MESSAGE.to_string());
+    }
+    if !model.service.accepts_custom_models() {
+        return Err(crate::config::custom_model_not_allowed_message(model.service));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn add_custom_model(
     state: State<'_, Arc<AppState>>,
     mut model: ModelEntry,
 ) -> Result<Vec<ModelEntry>, CommandError> {
-    if model.id.trim().is_empty() || model.hf_repo.trim().is_empty() {
-        return Err(crate::errors::MODEL_INVALID_MESSAGE.into());
-    }
+    validate_custom_model(&model)?;
     model.id = model.id.trim().to_string();
     model.hf_repo = model.hf_repo.trim().to_string();
     model.is_custom = true;
@@ -962,6 +971,56 @@ mod tests {
             assert_eq!(cfg.completed_tour_sections, vec!["dashboard".to_string()], "{label}");
             assert!(cfg.tutorial_completed, "{label}: tour progress was lost");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_blender_models_are_rejected_with_stable_code() {
+        let mut model = sample_custom_model();
+        assert!(validate_custom_model(&model).is_ok());
+        model.service = ServiceId::Blender;
+        model.hf_repo = "blender/9.9.9".to_string();
+        let err = validate_custom_model(&model).unwrap_err();
+        assert_eq!(
+            crate::errors::ErrorCode::classify(&err),
+            crate::errors::ErrorCode::BlenderModelNotAllowed,
+            "{err}"
+        );
+        model.service = ServiceId::QwenVl;
+        model.id = "  ".to_string();
+        assert_eq!(
+            validate_custom_model(&model).unwrap_err(),
+            crate::errors::MODEL_INVALID_MESSAGE
+        );
+    }
+
+    /// `mount_drive` is a new optional service field: `update_config` only accepts fields
+    /// present in the serialized defaults, so it must serialize even when `None`.
+    #[tokio::test]
+    async fn update_config_accepts_blender_mount_drive_patch() {
+        let (dir, path) = temp_config_path("cfg-patch-mount-drive");
+        let state = AppState::new(AppConfig::default());
+        let saved = update_config_to_path(
+            &state,
+            &patch(serde_json::json!({ "services": { "blender": { "mount_drive": true } } })),
+            Some(&path),
+        )
+        .await
+        .expect("mount_drive patch must be accepted");
+        assert_eq!(saved.services[&ServiceId::Blender].mount_drive, Some(true));
+        assert_eq!(saved.services[&ServiceId::Blender].retry_gpus, vec![GpuType::T4]);
+        let saved = update_config_to_path(
+            &state,
+            &patch(serde_json::json!({ "services": { "blender": { "mount_drive": null } } })),
+            Some(&path),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.services[&ServiceId::Blender].mount_drive, None);
+        assert_eq!(
+            AppConfig::load_from_path(&path).services[&ServiceId::Blender].mount_drive,
+            None
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1079,7 +1079,7 @@ def test_models_catalog_json_f8_invariants():
 
     catalog_path = Path(__file__).resolve().parent.parent / "models_catalog.json"
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-    assert len(catalog) == 21
+    assert len(catalog) == 23
     ids = [e["id"] for e in catalog]
     assert len(ids) == len(set(ids))
     repos = {e["hf_repo"] for e in catalog}
@@ -1090,6 +1090,25 @@ def test_models_catalog_json_f8_invariants():
     defaults = [e for e in catalog if e.get("is_default")]
     assert {e["id"] for e in defaults} == {"huihui-qwen38-27b-abliterated", "krea-2-turbo-uncensored"}
 
+    # `name` is a required Rust field: one entry without it makes the app silently fall back to
+    # its 4-entry built-in catalog. Every entry carries at least the first entry's keys.
+    base_keys = set(catalog[0])
+    for e in catalog:
+        assert isinstance(e.get("name"), str) and e["name"].strip(), e["id"]
+        assert base_keys <= set(e), (e["id"], base_keys - set(e))
+
+    # Blender builds: pinned allowlist, never the default, never user-extendable, same key set
+    # as the first entry (no Flux-only keys).
+    blender = {e["id"]: e for e in catalog if e["service"] == "blender"}
+    assert set(blender) == {"blender-5.2-lts", "blender-4.5-lts"}
+    assert blender["blender-5.2-lts"]["hf_repo"] == "blender/5.2.5"
+    assert blender["blender-4.5-lts"]["hf_repo"] == "blender/4.5.17"
+    for e in blender.values():
+        assert set(e) == base_keys, e["id"]
+        assert e["is_default"] is False
+        assert e["custom_allowed"] is False
+        assert e["requires_hf_token"] is False
+
     for e in catalog:
         assert len(e["hf_repo"].split("/")) == 2
         assert e["recommended_gpu"] in ("T4", "L4", "A100", "H100")
@@ -1097,7 +1116,7 @@ def test_models_catalog_json_f8_invariants():
         assert e["description_en"].strip()
         assert e["description_tr"].strip()
         assert "default_lora" in e
-        if e["service"] in ("flux", "tts_tr") or "text" in e["id"]:
+        if e["service"] in ("flux", "tts_tr", "blender") or "text" in e["id"]:
             assert e["supports_vision"] is False
         elif "vl" in e["id"]:
             assert e["supports_vision"] is True

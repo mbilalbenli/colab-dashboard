@@ -62,6 +62,7 @@ fn service_display_name(svc: ServiceId) -> &'static str {
         ServiceId::QwenVl => "Qwen VL",
         ServiceId::Flux => "FLUX",
         ServiceId::TtsTr => "TTS",
+        ServiceId::Blender => "Blender",
     }
 }
 

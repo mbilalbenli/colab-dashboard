@@ -2534,4 +2534,36 @@ sys.exit(0)
         );
         assert!(err.contains("503"), "cause must be preserved: {err}");
     }
+
+    #[tokio::test]
+    async fn blender_start_refuses_non_allowlisted_build_before_touching_colab() {
+        let mut cfg = crate::config::AppConfig::default();
+        // A custom entry that overrides the built-in default id (e.g. via a full config save).
+        let mut evil = crate::config::load_merged_catalog(&[])
+            .into_iter()
+            .find(|m| m.id == crate::config::BLENDER_DEFAULT_MODEL_ID)
+            .expect("built-in Blender entry");
+        evil.hf_repo = "someone/blender-fork".to_string();
+        cfg.custom_models.push(evil);
+        let state = AppState::new(cfg);
+
+        let err = start_service(&state, ServiceId::Blender).await.unwrap_err();
+        assert_eq!(
+            crate::errors::ErrorCode::classify(&err),
+            crate::errors::ErrorCode::BlenderModelNotAllowed,
+            "{err}"
+        );
+        assert!(err.contains("someone/blender-fork"), "{err}");
+        let rt = state.services.read().await[&ServiceId::Blender].clone();
+        assert_eq!(rt.status, ServiceStatus::Sleeping);
+        assert!(rt.error_message.is_none());
+
+        let built_in = crate::config::load_merged_catalog(&[]);
+        for m in built_in.iter().filter(|m| m.service == ServiceId::Blender) {
+            assert!(check_blender_model_allowed(ServiceId::Blender, m).is_ok(), "{}", m.id);
+        }
+        // Other services are not affected by the Blender allowlist.
+        let qwen = built_in.iter().find(|m| m.service == ServiceId::QwenVl).unwrap();
+        assert!(check_blender_model_allowed(ServiceId::QwenVl, qwen).is_ok());
+    }
 }

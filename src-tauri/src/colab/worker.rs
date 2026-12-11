@@ -322,6 +322,7 @@ const REQ_TTS_CHATTERBOX: &str =
     include_str!("../../../colab-workers/requirements/tts_chatterbox.txt");
 const REQ_TTS_F5: &str = include_str!("../../../colab-workers/requirements/tts_f5.txt");
 const REQ_TTS_PIPER: &str = include_str!("../../../colab-workers/requirements/tts_piper.txt");
+const REQ_BLENDER: &str = include_str!("../../../colab-workers/requirements/blender.txt");
 
 /// Converts a requirements file into shell-ready `pip install` arguments. Comments and blank
 /// lines are skipped; specifiers containing shell metacharacters (`>`, `<`, `=`, ...) are
@@ -371,6 +372,9 @@ pub fn pip_packages_for_service(service: ServiceId, model_id: &str, hf_repo: &st
             }
             out
         }
+        // Blender is a pinned download.blender.org build fetched by the worker itself; pip only
+        // brings the HTTP layer.
+        ServiceId::Blender => requirements_to_pip_args(REQ_BLENDER),
     }
 }
 

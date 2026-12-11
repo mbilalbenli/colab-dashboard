@@ -365,5 +365,39 @@
     "is_default": false,
     "requires_hf_token": false,
     "custom_allowed": true
+  },
+  {
+    "id": "blender-5.2-lts",
+    "service": "blender",
+    "name": "Blender 5.2 LTS",
+    "hf_repo": "blender/5.2.5",
+    "recommended_gpu": "L4",
+    "vram_gb": 8,
+    "description_en": "Headless Blender 5.2.5 LTS (supported until July 2028) with GPU Cycles (OptiX/CUDA). Run bpy scripts, renders, exports and Drive batch renders from the colab-blender CLI or agent skill.",
+    "description_tr": "Başsız Blender 5.2.5 LTS (Temmuz 2028'e kadar destekli), GPU Cycles (OptiX/CUDA) ile. colab-blender CLI'ı veya ajan skill'i ile bpy betikleri, render, export ve Drive üzerinden toplu render çalıştırır.",
+    "supports_vision": false,
+    "supports_voice_clone": false,
+    "default_voice": null,
+    "default_lora": null,
+    "is_default": false,
+    "requires_hf_token": false,
+    "custom_allowed": false
+  },
+  {
+    "id": "blender-4.5-lts",
+    "service": "blender",
+    "name": "Blender 4.5 LTS",
+    "hf_repo": "blender/4.5.17",
+    "recommended_gpu": "T4",
+    "vram_gb": 6,
+    "description_en": "Headless Blender 4.5.17 LTS backup build with GPU Cycles, for scenes or add-ons that are not yet compatible with 5.x.",
+    "description_tr": "5.x ile henüz uyumlu olmayan sahne veya eklentiler için GPU Cycles destekli başsız Blender 4.5.17 LTS yedek sürümü.",
+    "supports_vision": false,
+    "supports_voice_clone": false,
+    "default_voice": null,
+    "default_lora": null,
+    "is_default": false,
+    "requires_hf_token": false,
+    "custom_allowed": false
   }
 ]

@@ -81,9 +81,11 @@ def ephemeral_ports() -> Dict[str, int]:
         "qwen_local_port",
         "flux_local_port",
         "tts_local_port",
+        "blender_local_port",
         "qwen_worker_port",
         "flux_worker_port",
         "tts_worker_port",
+        "blender_worker_port",
     ]
     out: Dict[str, int] = {}
     for name in names:
@@ -120,6 +122,12 @@ def shim_bus(tmp_path: Path, ephemeral_ports: Dict[str, int]) -> ShimStateBus:
                     "mode": "forward",
                     "target_host": "127.0.0.1",
                     "target_port": ephemeral_ports["tts_worker_port"],
+                    "drop_after_ms": 0,
+                },
+                str(ephemeral_ports["blender_local_port"]): {
+                    "mode": "forward",
+                    "target_host": "127.0.0.1",
+                    "target_port": ephemeral_ports["blender_worker_port"],
                     "drop_after_ms": 0,
                 },
             }
@@ -179,6 +187,15 @@ def make_config(ephemeral_ports: Dict[str, int]) -> Callable[..., Dict[str, Any]
                     "idle_timeout_minutes": 15,
                     "local_port": ephemeral_ports["tts_local_port"],
                 },
+                "blender": {
+                    "selected_model_id": resolve_default_model_id("blender", "blender-5.2-lts"),
+                    "gpu": "L4",
+                    "high_mem": False,
+                    "idle_timeout_minutes": 15,
+                    "local_port": ephemeral_ports["blender_local_port"],
+                    "retry_gpus": ["T4"],
+                    "mount_drive": None,
+                },
             },
             "custom_models": [],
         }
@@ -200,6 +217,7 @@ def start_worker(tmp_path: Path, ephemeral_ports: Dict[str, int]) -> Iterator[Ca
         "qwen_vl": ephemeral_ports["qwen_worker_port"],
         "flux": ephemeral_ports["flux_worker_port"],
         "tts_tr": ephemeral_ports["tts_worker_port"],
+        "blender": ephemeral_ports["blender_worker_port"],
     }
 
     def _start(

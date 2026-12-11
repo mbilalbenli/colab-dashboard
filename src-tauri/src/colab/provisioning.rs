@@ -256,6 +256,25 @@ pub(super) fn build_colab_new_args(session_name: &str, gpu: &str, high_mem: bool
     args
 }
 
+/// Blender may only boot the pinned builds in [`crate::config::BLENDER_ALLOWED_HF_REPOS`]. The
+/// check runs on the resolved catalog entry (after custom models are merged in), so a custom
+/// entry that overrides a built-in id or arrives through a full config save is still refused.
+pub(super) fn check_blender_model_allowed(
+    service: ServiceId,
+    model: &crate::config::ModelEntry,
+) -> Result<(), String> {
+    if service != ServiceId::Blender || crate::config::is_allowed_blender_repo(&model.hf_repo) {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: `{}` ({}) is not a supported Blender build; allowed: {}.",
+        crate::errors::BLENDER_MODEL_NOT_ALLOWED_PREFIX,
+        model.id,
+        model.hf_repo,
+        crate::config::BLENDER_ALLOWED_HF_REPOS.join(", ")
+    ))
+}
+
 pub async fn start_service(state: &Arc<AppState>, service: ServiceId) -> Result<(), String> {
     start_service_with_options(state, service, None, None, None).await
 }
@@ -340,6 +359,7 @@ pub async fn start_service_with_options(
         .or_else(|| catalog.iter().find(|m| m.service == service))
         .cloned()
         .ok_or_else(|| format!("No model found in catalog for service {service}"))?;
+    check_blender_model_allowed(service, &model)?;
 
     let session_name = service.session_name();
     let local_port = svc_cfg.local_port;

@@ -52,6 +52,7 @@ fn service_label(service: ServiceId, is_tr: bool) -> &'static str {
         (ServiceId::Flux, false) => "Image Studio",
         (ServiceId::TtsTr, true) => "Türkçe TTS",
         (ServiceId::TtsTr, false) => "Turkish TTS",
+        (ServiceId::Blender, _) => "Blender 3D",
     }
 }
 

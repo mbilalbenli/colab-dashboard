@@ -1,0 +1,5 @@
+# Blender worker (colab-workers/blender_server.py): HTTP layer only. Blender itself is a pinned
+# download.blender.org build, not a pip package.
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+pydantic>=2,<3
