@@ -17,7 +17,7 @@ use super::worker::{
     append_default_lora_env, launch_remote_worker, pip_packages_for_service, shell_escape_single,
     RemoteWorkerLaunchParams,
 };
-use super::MAX_TUNNEL_SPAWN_ATTEMPTS;
+use super::{tunnel_respawn_allowed, MAX_TUNNEL_SPAWN_ATTEMPTS};
 use crate::blender_gateway::PreStopReason;
 use crate::config::{locate_workers_dir, GpuType, ServiceId};
 use crate::state::{
@@ -2014,7 +2014,10 @@ async fn start_service_inner(
         };
         if let Some(exit_status) = exited_status {
             let tail = ssh_stderr_tail.lock().await.join(" | ");
-            if !seen_health_endpoint && tunnel_attempts < MAX_TUNNEL_SPAWN_ATTEMPTS {
+            // The Colab proxy websocket can drop at any time, also after /health already
+            // answered (a long model load keeps this loop running for minutes). The worker is
+            // unaffected, so reconnect instead of failing a start that is going fine.
+            if tunnel_respawn_allowed(tunnel_attempts) {
                 tunnel_attempts += 1;
                 state
                     .push_log(
@@ -2042,7 +2045,7 @@ async fn start_service_inner(
                 .await?;
                 continue;
             }
-            if !seen_health_endpoint && !using_http_proxy {
+            if !using_http_proxy {
                 match spawn_http_proxy_tunnel_fallback(
                     state,
                     service,
@@ -2096,6 +2099,9 @@ async fn start_service_inner(
         {
             Ok(resp) if resp.status().is_success() => {
                 seen_health_endpoint = true;
+                // A tunnel that carried a health response earns a fresh reconnect budget; the
+                // budget only limits consecutive failures. `overall_deadline` bounds the rest.
+                tunnel_attempts = 1;
                 let body_text = resp.text().await.unwrap_or_default();
                 if let Ok(health) = serde_json::from_str::<WorkerHealthResponse>(&body_text) {
                     match evaluate_worker_health(&health) {

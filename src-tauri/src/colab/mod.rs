@@ -44,6 +44,13 @@ pub(super) const SSH_NULL_HOSTS: &str = "/dev/null";
 pub(super) const MAX_SSH_LAUNCH_ATTEMPTS: usize = 2;
 pub(super) const MAX_TUNNEL_SPAWN_ATTEMPTS: usize = 2;
 
+/// Whether a dead SSH tunnel may be spawned again. `attempts` counts the spawns since the last
+/// healthy `/health` response (the first spawn included), so the cap applies to consecutive
+/// failures and not to the whole start.
+pub(super) fn tunnel_respawn_allowed(attempts: usize) -> bool {
+    attempts < MAX_TUNNEL_SPAWN_ATTEMPTS
+}
+
 use tokio::process::Command;
 
 pub const DEFAULT_SSH_LAUNCH_TIMEOUT_SECS: u64 = 120;

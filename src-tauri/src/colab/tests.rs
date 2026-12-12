@@ -1703,6 +1703,15 @@ sys.exit(0)
             .expect("detached ssh streaming should succeed with sanitized env");
     }
 
+    #[test]
+    fn tunnel_respawn_budget_counts_consecutive_spawns() {
+        // 1 = only the first spawn so far (also the value after every healthy response).
+        assert!(tunnel_respawn_allowed(1));
+        assert!(tunnel_respawn_allowed(MAX_TUNNEL_SPAWN_ATTEMPTS - 1));
+        assert!(!tunnel_respawn_allowed(MAX_TUNNEL_SPAWN_ATTEMPTS));
+        assert!(!tunnel_respawn_allowed(MAX_TUNNEL_SPAWN_ATTEMPTS + 1));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn run_colab_streaming_masks_hf_token_in_log_and_error_but_not_in_argv() {
