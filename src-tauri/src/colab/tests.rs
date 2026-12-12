@@ -1704,6 +1704,88 @@ sys.exit(0)
     }
 
     #[test]
+    fn colab_args_with_identity_only_touches_ssh_with_a_managed_key() {
+        let ssh = ["ssh", "-s", "sess", "--", "true"];
+        assert_eq!(
+            colab_args_with_identity(&ssh, Some("/k/id_ed25519")),
+            ["ssh", "--identity", "/k/id_ed25519", "-s", "sess", "--", "true"]
+        );
+        // The user's own key: the CLI finds it itself, argv stays as it was.
+        assert_eq!(colab_args_with_identity(&ssh, None), ssh);
+        let exec = ["exec", "-s", "sess"];
+        assert_eq!(colab_args_with_identity(&exec, Some("/k")), exec);
+        let explicit = vec!["ssh".to_string(), "--identity".to_string(), "/x".to_string()];
+        assert_eq!(colab_args_with_identity(&explicit, Some("/k")), explicit);
+        assert!(colab_args_with_identity::<&str>(&[], Some("/k")).is_empty());
+    }
+
+    #[test]
+    fn proxy_command_for_tunnel_passes_the_managed_key() {
+        let invoker = ColabInvoker::Native(PathBuf::from("/usr/bin/colab"));
+        assert_eq!(
+            invoker.proxy_command_for_tunnel("s1", None, None),
+            invoker.proxy_command_for_session("s1")
+        );
+        assert_eq!(
+            invoker.proxy_command_for_tunnel(
+                "s1",
+                None,
+                Some(std::path::Path::new("/cfg/colab-dashboard/ssh/id_ed25519"))
+            ),
+            "/usr/bin/colab ssh --identity /cfg/colab-dashboard/ssh/id_ed25519 --proxy-mode -s s1"
+        );
+        assert_eq!(
+            invoker.proxy_command_for_tunnel("s1", None, Some(std::path::Path::new("/my cfg/k"))),
+            "/usr/bin/colab ssh --identity \"/my cfg/k\" --proxy-mode -s s1"
+        );
+    }
+
+    #[test]
+    fn managed_ssh_identity_is_generated_once_and_reused() {
+        if std::process::Command::new("ssh-keygen").arg("-?").output().is_err() {
+            return; // OpenSSH is not installed on this machine.
+        }
+        let root = std::env::temp_dir().join(format!("colab-appkey-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("ssh");
+        let key = ensure_managed_ssh_identity_in(&dir, "ssh-keygen").unwrap();
+        assert_eq!(key, dir.join("id_ed25519"));
+        assert!(dir.join("id_ed25519.pub").is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir), 0o700);
+            assert_eq!(mode(&key), 0o600);
+        }
+        let first = std::fs::read(&key).unwrap();
+        let again = ensure_managed_ssh_identity_in(&dir, "ssh-keygen").unwrap();
+        assert_eq!(std::fs::read(again).unwrap(), first, "an existing key must be reused");
+
+        // A leftover half pair is replaced by a complete one, and no staging dir stays behind.
+        std::fs::remove_file(dir.join("id_ed25519.pub")).unwrap();
+        let regenerated = ensure_managed_ssh_identity_in(&dir, "ssh-keygen").unwrap();
+        assert!(dir.join("id_ed25519.pub").is_file());
+        assert_ne!(std::fs::read(regenerated).unwrap(), first);
+        let entries: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [std::ffi::OsString::from("ssh")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn managed_ssh_identity_reports_a_missing_keygen() {
+        let root = std::env::temp_dir().join(format!("colab-appkey-{}", uuid::Uuid::new_v4()));
+        let err = ensure_managed_ssh_identity_in(&root.join("ssh"), "/definitely/missing/ssh-keygen")
+            .unwrap_err();
+        assert!(err.contains("ssh-keygen -t ed25519"), "{err}");
+        assert!(!root.join("ssh").exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "staging dir must be removed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn tunnel_respawn_budget_counts_consecutive_spawns() {
         // 1 = only the first spawn so far (also the value after every healthy response).
         assert!(tunnel_respawn_allowed(1));

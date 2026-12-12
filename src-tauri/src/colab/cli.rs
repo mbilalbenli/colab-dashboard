@@ -113,6 +113,22 @@ impl ColabInvoker {
         session_name: &str,
         auth: Option<&ColabAccountContext>,
     ) -> String {
+        self.proxy_command_for_tunnel(session_name, auth, None)
+    }
+
+    /// The tunnel's ProxyCommand. `identity` is passed as `--identity` so the public key the
+    /// colab CLI announces is the one `ssh -i` then authenticates with; `None` leaves the CLI
+    /// on its default (`~/.ssh/id_ed25519.pub`, `id_ecdsa.pub`).
+    pub fn proxy_command_for_tunnel(
+        &self,
+        session_name: &str,
+        auth: Option<&ColabAccountContext>,
+        identity: Option<&std::path::Path>,
+    ) -> String {
+        let identity_arg = match identity {
+            Some(key) => format!("--identity {} ", quote_cli_arg(&self.format_local_path(key))),
+            None => String::new(),
+        };
         let auth_prefix = match auth {
             Some(ctx) => {
                 let sessions = quote_cli_arg(&self.format_local_path(&ctx.sessions_path));
@@ -124,10 +140,12 @@ impl ColabInvoker {
             ColabInvoker::Native(bin) => {
                 let raw = bin.display().to_string();
                 let quoted = quote_cli_arg(&raw);
-                format!("{quoted} {auth_prefix}ssh --proxy-mode -s {session_name}")
+                format!("{quoted} {auth_prefix}ssh {identity_arg}--proxy-mode -s {session_name}")
             }
             #[cfg(target_os = "windows")]
-            ColabInvoker::Wsl => format!("wsl colab {auth_prefix}ssh --proxy-mode -s {session_name}"),
+            ColabInvoker::Wsl => {
+                format!("wsl colab {auth_prefix}ssh {identity_arg}--proxy-mode -s {session_name}")
+            }
         }
     }
 
@@ -154,6 +172,165 @@ pub(crate) fn resolve_ssh_identity_in(ssh_dir: &std::path::Path) -> Option<PathB
         }
     }
     None
+}
+
+/// The private key used for `colab ssh` and the SSH tunnel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SshIdentity {
+    /// The user's own `~/.ssh/id_ed25519` / `id_ecdsa`, which the colab CLI finds by itself.
+    Own(PathBuf),
+    /// A key the app generated because `~/.ssh` has none; must be passed with `--identity`.
+    Managed(PathBuf),
+}
+
+impl SshIdentity {
+    pub(crate) fn path(&self) -> &std::path::Path {
+        match self {
+            SshIdentity::Own(p) | SshIdentity::Managed(p) => p,
+        }
+    }
+
+    pub(crate) fn managed_path(&self) -> Option<&std::path::Path> {
+        match self {
+            SshIdentity::Own(_) => None,
+            SshIdentity::Managed(p) => Some(p),
+        }
+    }
+}
+
+/// Where the app keeps its own SSH key pair. The user's `~/.ssh` is never written to.
+fn managed_ssh_dir() -> PathBuf {
+    // Unit tests must not create keys in the user's real config directory.
+    #[cfg(test)]
+    let base = std::env::temp_dir()
+        .join(format!("colab-dashboard-test-{}", std::process::id()))
+        .join("colab-dashboard");
+    #[cfg(not(test))]
+    let base = crate::config::AppConfig::app_config_dir();
+    base.join("ssh")
+}
+
+/// The user's own key when `~/.ssh` has one, otherwise the app-managed key (generated on first
+/// use). google-colab-cli refuses `colab ssh` without a public key, so a machine without one
+/// could neither use the ssh launch fallback nor open the SSH tunnel.
+pub(crate) fn ssh_identity() -> Result<SshIdentity, String> {
+    if let Some(own) = resolve_ssh_identity() {
+        return Ok(SshIdentity::Own(own));
+    }
+    ensure_managed_ssh_identity_in(&managed_ssh_dir(), "ssh-keygen").map(SshIdentity::Managed)
+}
+
+/// Returns `<dir>/id_ed25519`, generating the pair with `keygen` when it is missing.
+///
+/// The pair is generated in a private sibling directory and renamed into place in one step, so
+/// a crash or a second process (another service start, the MCP bridge) never leaves or sees a
+/// half-written pair: whoever renames first wins and everyone uses that key.
+pub(crate) fn ensure_managed_ssh_identity_in(
+    dir: &std::path::Path,
+    keygen: &str,
+) -> Result<PathBuf, String> {
+    const KEY: &str = "id_ed25519";
+    const PUB: &str = "id_ed25519.pub";
+    let complete = |d: &std::path::Path| d.join(KEY).is_file() && d.join(PUB).is_file();
+    if complete(dir) {
+        return Ok(dir.join(KEY));
+    }
+    let parent = dir
+        .parent()
+        .ok_or_else(|| format!("invalid SSH key directory `{}`", dir.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("cannot create `{}`: {e}", parent.display()))?;
+    let staging = parent.join(format!(".ssh-new-{}", uuid::Uuid::new_v4().simple()));
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&staging)
+            .map_err(|e| format!("cannot create `{}`: {e}", staging.display()))?;
+    }
+    let discard = |staging: &std::path::Path| {
+        let _ = std::fs::remove_dir_all(staging);
+    };
+
+    let generated = std::process::Command::new(keygen)
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "colab-dashboard", "-f"])
+        .arg(staging.join(KEY))
+        .stdin(Stdio::null())
+        .output();
+    let out = match generated {
+        Ok(out) => out,
+        Err(e) => {
+            discard(&staging);
+            return Err(format!(
+                "No SSH key (id_ed25519 / id_ecdsa) in ~/.ssh and `{keygen}` could not be run \
+                 to create one ({e}). Install OpenSSH, or run `ssh-keygen -t ed25519` once."
+            ));
+        }
+    };
+    if !out.status.success() || !complete(&staging) {
+        discard(&staging);
+        return Err(format!(
+            "`{keygen}` could not create an SSH key for the app: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+
+    // An incomplete directory can only be a leftover of manual edits; it blocks the rename.
+    if dir.exists() && !complete(dir) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    match std::fs::rename(&staging, dir) {
+        Ok(()) => Ok(dir.join(KEY)),
+        Err(_) if complete(dir) => {
+            // Another start created the key meanwhile: use that one.
+            discard(&staging);
+            Ok(dir.join(KEY))
+        }
+        Err(e) => {
+            discard(&staging);
+            Err(format!("cannot store the app's SSH key in `{}`: {e}", dir.display()))
+        }
+    }
+}
+
+/// `args` for the colab CLI, with `--identity <key>` placed right after a leading `ssh` when the
+/// key is app-managed. With the user's own key, or for any other subcommand, `args` is returned
+/// unchanged.
+pub(crate) fn colab_args_with_identity<S: AsRef<str>>(
+    args: &[S],
+    managed_key: Option<&str>,
+) -> Vec<String> {
+    let mut out: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
+    if let Some(key) = managed_key {
+        let is_ssh = out.first().map(String::as_str) == Some("ssh");
+        let already = out.iter().any(|a| a == "--identity" || a == "-i");
+        if is_ssh && !already {
+            out.splice(1..1, ["--identity".to_string(), key.to_string()]);
+        }
+    }
+    out
+}
+
+impl ColabInvoker {
+    /// The app-managed key path as the colab CLI must see it, when `args` is a `colab ssh` call
+    /// and `~/.ssh` has no key. A failure to create the key is logged; the CLI then reports its
+    /// own "no SSH public key" error.
+    fn managed_identity_for<S: AsRef<str>>(&self, args: &[S]) -> Option<String> {
+        if args.first().map(AsRef::as_ref) != Some("ssh") {
+            return None;
+        }
+        match ssh_identity() {
+            Ok(identity) => identity.managed_path().map(|p| self.format_local_path(p)),
+            Err(e) => {
+                tracing::warn!("{e}");
+                None
+            }
+        }
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -322,7 +499,8 @@ pub(super) async fn run_colab_capture_inner_with_auth_and_pgids(
     configure_detached_session(&mut cmd);
     apply_non_interactive_ssh_env(&mut cmd, args.first().copied() == Some("ssh"));
     invoker.apply_auth_to_command(&mut cmd, auth);
-    cmd.args(args)
+    let managed_key = invoker.managed_identity_for(args);
+    cmd.args(colab_args_with_identity(args, managed_key.as_deref()))
         .stdin(if stdin_data.is_some() {
             Stdio::piped()
         } else {
@@ -575,8 +753,9 @@ pub(super) async fn run_colab_streaming_inner(
         cmd.env("COLAB_CLI_ASSIGN_RETRIES", "2");
         cmd.env("COLAB_CLI_RETRY_BACKOFF", "8");
     }
+    let managed_key = invoker.managed_identity_for(args);
     let mut child = cmd
-        .args(args)
+        .args(colab_args_with_identity(args, managed_key.as_deref()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

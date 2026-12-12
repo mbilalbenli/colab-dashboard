@@ -8,7 +8,8 @@ use super::progress::{
     WorkerHealthResponse,
 };
 use super::provisioning::start_service_with_options;
-use super::{apply_non_interactive_ssh_env, resolve_ssh_identity, SSH_NULL_HOSTS};
+use super::cli::ssh_identity;
+use super::{apply_non_interactive_ssh_env, SSH_NULL_HOSTS};
 use crate::accounts::ColabAccountContext;
 use crate::blender_gateway::PreStopReason;
 use crate::config::ServiceId;
@@ -283,7 +284,20 @@ pub(super) async fn spawn_tunnel(
 ) -> Result<Arc<Mutex<Vec<String>>>, String> {
     kill_tunnel(state, service).await;
     let auth = state.active_account_context().await;
-    let proxy_cmd = invoker.proxy_command_for_session_with_auth(session_name, auth.as_ref());
+    // The user's own key, or the app's key when ~/.ssh has none. The same key goes to the
+    // ProxyCommand (public half, announced to Colab) and to `ssh -i` (private half).
+    let identity = match ssh_identity() {
+        Ok(identity) => Some(identity),
+        Err(e) => {
+            state.push_log(Some(service), LogLevel::Warn, e).await;
+            None
+        }
+    };
+    let proxy_cmd = invoker.proxy_command_for_tunnel(
+        session_name,
+        auth.as_ref(),
+        identity.as_ref().and_then(|i| i.managed_path()),
+    );
 
     state
         .push_log(
@@ -322,10 +336,10 @@ pub(super) async fn spawn_tunnel(
         .arg("-o")
         .arg(format!("ProxyCommand={proxy_cmd}"));
 
-    if let Some(identity) = resolve_ssh_identity() {
+    if let Some(identity) = &identity {
         ssh_cmd
             .arg("-i")
-            .arg(identity)
+            .arg(identity.path())
             .arg("-o")
             .arg("IdentitiesOnly=yes");
     }
