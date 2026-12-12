@@ -19,6 +19,30 @@ Turkish (Türkçe). Older releases are described on the
 - **Uncensored / Official tag.** Every chat and image model carries an `uncensored` flag, shown on
   the service card. The automatic L4 capacity fallback keeps it, and never moves a BİLGE request
   to another model family.
+- **Local API: web pages on other sites are refused.** The OpenAI / Anthropic / MCP routes used
+  to send permissive CORS headers, so any page open in your browser could call
+  `http://127.0.0.1:8765`; with the API key cleared that was enough to start a paid VM through
+  `/mcp`. Requests whose `Host` is not `127.0.0.1`, `localhost` or `[::1]` (DNS rebinding) or
+  whose `Origin` is not a loopback page or the app itself now get `403`, and CORS headers go only
+  to those local origins. CLI and SDK clients (Claude Code, Codex, OpenAI SDKs, curl) are
+  unaffected. Anything else that sends a non-local `Origin` is refused even with a valid key: a
+  web UI served from another host, a browser extension, or a desktop app whose pages run under
+  `file://` or `app://`.
+- **Hugging Face token no longer shown in the log.** When the worker was launched through the
+  `colab ssh` fallback, the logged command line and the error message of a failed launch
+  contained `HF_TOKEN='hf_…'` in plain text. Both now show `<REDACTED_HF_TOKEN>`.
+- **Works without an SSH key in `~/.ssh`.** google-colab-cli refuses `colab ssh` when there is
+  no `id_ed25519` / `id_ecdsa`. The app now creates its own key once
+  (`<config>/colab-dashboard/ssh/`, never `~/.ssh`) and uses it for the ssh launch fallback and
+  the tunnel. An existing key of yours is used as before.
+- **Tunnel reconnects during a long model load.** A tunnel that dropped after `/health` had
+  already answered failed the whole start ("SSH tunnel exited prematurely") although the worker
+  was fine. It is now reopened, and falls back to the HTTPS runtime proxy if that fails too.
+- **Cut-off reasoning is not returned as the answer.** With Qwen3-style templates the model
+  starts inside `<think>`; when `max_tokens` ran out before `</think>`, the unfinished
+  reasoning came back as `content`. It is now `reasoning_content`, and streamed responses send
+  reasoning as `reasoning_content` deltas for these models.
+- Thanks to @YigitEfe-DEV for reporting and proposing these five fixes (#2, #3, #5, #6, #7).
 
 ### Türkçe
 
@@ -34,6 +58,32 @@ Turkish (Türkçe). Older releases are described on the
 - **Sansürsüz / Resmî etiketi.** Her sohbet ve görsel modelinde `uncensored` bayrağı var; servis
   kartında gösterilir. Otomatik L4 kapasite yedeği bu bayrağı korur ve bir BİLGE isteğini başka
   model ailesine taşımaz.
+- **Yerel API: başka sitelerdeki web sayfaları reddediliyor.** OpenAI / Anthropic / MCP rotaları
+  serbest CORS başlıkları gönderiyordu; tarayıcınızda açık olan herhangi bir sayfa
+  `http://127.0.0.1:8765` adresini çağırabiliyordu. API anahtarı silinmişse bu, `/mcp` üzerinden
+  ücretli bir VM başlatmaya yetiyordu. Artık `Host` değeri `127.0.0.1`, `localhost` veya `[::1]`
+  olmayan (DNS rebinding) ya da `Origin` değeri yerel bir sayfa veya uygulamanın kendisi olmayan
+  istekler `403` alıyor; CORS başlıkları yalnızca bu yerel kaynaklara gidiyor. CLI ve SDK
+  istemcileri (Claude Code, Codex, OpenAI SDK'ları, curl) etkilenmez. Yerel olmayan bir `Origin`
+  gönderen diğer her şey, anahtar doğru olsa bile reddedilir: başka bir sunucudan yayınlanan web
+  arayüzü, tarayıcı eklentisi ya da sayfaları `file://` veya `app://` altında çalışan masaüstü
+  uygulaması.
+- **Hugging Face token'ı artık logda görünmüyor.** Worker `colab ssh` yedek yoluyla
+  başlatıldığında loglanan komut satırı ve başarısız başlatmanın hata mesajı `HF_TOKEN='hf_…'`
+  değerini düz metin içeriyordu. İkisi de artık `<REDACTED_HF_TOKEN>` gösteriyor.
+- **`~/.ssh` içinde SSH anahtarı olmadan çalışıyor.** google-colab-cli, `id_ed25519` /
+  `id_ecdsa` yoksa `colab ssh` komutunu reddediyor. Uygulama artık kendi anahtarını bir kez
+  üretiyor (`<config>/colab-dashboard/ssh/`, `~/.ssh` değil) ve ssh başlatma yedeği ile tünelde
+  onu kullanıyor. Kendi anahtarınız varsa eskisi gibi o kullanılır.
+- **Uzun model yüklemesinde tünel yeniden bağlanıyor.** `/health` bir kez cevap verdikten sonra
+  kopan tünel, worker sorunsuz olduğu hâlde başlatmanın tamamını hataya düşürüyordu ("SSH tunnel
+  exited prematurely"). Tünel artık yeniden açılıyor; o da olmazsa HTTPS runtime proxy'sine
+  geçiliyor.
+- **Yarım kalan muhakeme cevap olarak dönmüyor.** Qwen3 tarzı şablonlarda model `<think>` içinde
+  başlar; `max_tokens`, `</think>` gelmeden dolduğunda bitmemiş muhakeme `content` olarak
+  dönüyordu. Artık `reasoning_content` olarak dönüyor; akışlı cevaplarda da bu modellerin
+  muhakemesi `reasoning_content` parçalarıyla gönderiliyor.
+- Bu beş düzeltmeyi bildirip öneren @YigitEfe-DEV'e teşekkürler (#2, #3, #5, #6, #7).
 
 ## v0.3.0 (2026-12-11)
 
