@@ -692,10 +692,36 @@ _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
 
 
-def _split_thinking_blocks(raw_text: str) -> Tuple[Optional[str], str]:
-    """Separate <think>...</think> (including prompt-opened ...</think>) from final answer."""
+def _prompt_opens_thinking(tokenizer: Any, input_ids: Any) -> bool:
+    """True when the chat template ended the prompt with an open <think> tag.
+
+    Qwen3-style templates do this, so the first generated tokens are already reasoning and
+    the output carries no opening tag of its own.
+    """
+    try:
+        tail = tokenizer.decode(input_ids[0][-16:], skip_special_tokens=False)
+    except Exception:
+        return False
+    return isinstance(tail, str) and tail.rstrip().endswith(_THINK_OPEN)
+
+
+def _split_thinking_blocks(
+    raw_text: str, prompt_opened_thinking: bool = False
+) -> Tuple[Optional[str], str]:
+    """Separate <think>...</think> (including prompt-opened ...</think>) from final answer.
+
+    When the prompt opened <think> and the output has no tag at all, generation stopped
+    (max_tokens, stop sequence) before the reasoning was closed: everything is reasoning and
+    there is no answer yet.
+    """
     if not raw_text:
         return None, ""
+    if (
+        prompt_opened_thinking
+        and _THINK_CLOSE not in raw_text
+        and _THINK_OPEN not in raw_text
+    ):
+        return raw_text.strip() or None, ""
     reasoning_parts: List[str] = []
     remaining = raw_text
 
@@ -1424,7 +1450,10 @@ class ModelRuntime:
         new_tokens = output_ids[0][prompt_tokens:]
         raw_text = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
         text, hit_stop = _apply_stop_sequences(raw_text, stop_sequences)
-        reasoning_text, text = _split_thinking_blocks(text)
+        reasoning_text, text = _split_thinking_blocks(
+            text,
+            prompt_opened_thinking=_prompt_opens_thinking(self.tokenizer, inputs["input_ids"]),
+        )
         completion_tokens = int(new_tokens.shape[-1])
 
         tools_active = bool(req.tools) and not _is_tool_choice_none(req.tool_choice)
@@ -1550,6 +1579,7 @@ class ModelRuntime:
         tool_buf = ""
         tool_call_index = 0
         emitted_tool_calls = 0
+        emitted_reasoning_chunks = 0
 
         def _make_content_chunk(content_text: str) -> str:
             chunk = {
@@ -1562,6 +1592,28 @@ class ModelRuntime:
                 ],
             }
             return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+
+        def _make_reasoning_chunk(reasoning_text: str) -> str:
+            chunk = {
+                "id": completion_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model_name,
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"reasoning_content": reasoning_text},
+                        "finish_reason": None,
+                    }
+                ],
+            }
+            return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+
+        # The prompt ended with an open <think>: until </think> arrives the stream is
+        # reasoning, not the answer. It goes out as `reasoning_content` deltas, so a stream
+        # cut mid-reasoning never shows up as message content.
+        reasoning_open = _prompt_opens_thinking(self.tokenizer, inputs.get("input_ids"))
+        reasoning_buf = ""
 
         def _make_tool_call_chunk(tc_idx: int, tc: Dict[str, Any]) -> str:
             chunk = {
@@ -1591,6 +1643,25 @@ class ModelRuntime:
         for token_text in streamer:
             if not token_text:
                 continue
+            if reasoning_open:
+                reasoning_buf += token_text
+                close_idx = reasoning_buf.find(_THINK_CLOSE)
+                if close_idx == -1:
+                    hold = _tag_tail_holdback(reasoning_buf, _THINK_CLOSE)
+                    ready = reasoning_buf[: len(reasoning_buf) - hold]
+                    reasoning_buf = reasoning_buf[len(ready) :]
+                    if ready:
+                        emitted_reasoning_chunks += 1
+                        yield _make_reasoning_chunk(ready)
+                    continue
+                if reasoning_buf[:close_idx]:
+                    emitted_reasoning_chunks += 1
+                    yield _make_reasoning_chunk(reasoning_buf[:close_idx])
+                token_text = reasoning_buf[close_idx + len(_THINK_CLOSE) :].lstrip("\r\n ")
+                reasoning_open = False
+                reasoning_buf = ""
+                if not token_text:
+                    continue
             pending += token_text
 
             if tools_active:
@@ -1700,6 +1771,12 @@ class ModelRuntime:
                 yield _make_content_chunk(pending)
                 pending = ""
 
+        if reasoning_open and reasoning_buf:
+            # A held-back partial "</think>" at the very end is still reasoning.
+            emitted_reasoning_chunks += 1
+            yield _make_reasoning_chunk(reasoning_buf)
+            reasoning_buf = ""
+
         if tools_active:
             if in_tool_call:
                 emitted_chunks += 1
@@ -1771,7 +1848,9 @@ class ModelRuntime:
 
         if isinstance(req.stream_options, dict) and req.stream_options.get("include_usage"):
             comp_tokens = (
-                generated_tokens if generated_tokens is not None else max(1, emitted_chunks)
+                generated_tokens
+                if generated_tokens is not None
+                else max(1, emitted_chunks + emitted_reasoning_chunks)
             )
             usage_chunk = {
                 "id": completion_id,

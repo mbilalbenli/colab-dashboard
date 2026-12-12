@@ -1397,3 +1397,104 @@ def test_catalog_bilge_and_official_entries_are_well_formed():
         assert by_id[official]["uncensored"] is False
     assert by_id["krea-2-turbo-standard"]["default_lora"] == "none"
     assert by_id["krea-2-turbo-bnb-4bit-standard"]["default_lora"] == "none"
+
+
+def test_split_thinking_blocks_prompt_opened_and_truncated():
+    # Closed tags: unchanged behaviour, with or without the flag.
+    assert qvl._split_thinking_blocks("<think>plan</think>Merhaba!") == ("plan", "Merhaba!")
+    assert qvl._split_thinking_blocks("plan</think>Merhaba!", True) == ("plan", "Merhaba!")
+    assert qvl._split_thinking_blocks("<think>plan</think>Merhaba!", True) == ("plan", "Merhaba!")
+    # Prompt opened <think> and max_tokens cut the reasoning: nothing leaks into the answer.
+    cut = 'We need answer in Turkish. Could be "Mer'
+    assert qvl._split_thinking_blocks(cut, True) == (cut, "")
+    assert qvl._split_thinking_blocks("  ", True) == (None, "")
+    # Without an open <think> in the prompt, plain text is the answer.
+    assert qvl._split_thinking_blocks("Merhaba!") == (None, "Merhaba!")
+
+
+class _TailTokenizer(_FakeTokenizer):
+    """Decodes the prompt tail (`skip_special_tokens=False`) apart from the generated text."""
+
+    def __init__(self, prompt_tail, generated="decoded-reply"):
+        self.prompt_tail = prompt_tail
+        self.generated = generated
+
+    def decode(self, tokens, skip_special_tokens=True):
+        return self.generated if skip_special_tokens else self.prompt_tail
+
+
+def test_prompt_opens_thinking_reads_the_prompt_tail():
+    ids = _FakeTensor((1, 2), [1, 2])
+    assert qvl._prompt_opens_thinking(_TailTokenizer("<|im_start|>assistant\n<think>\n"), ids)
+    assert not qvl._prompt_opens_thinking(_TailTokenizer("<|im_start|>assistant\n"), ids)
+    assert not qvl._prompt_opens_thinking(_TailTokenizer("<think>x</think>\n"), ids)
+
+    class _Broken:
+        def decode(self, *a, **kw):
+            raise RuntimeError("no decode")
+
+    assert not qvl._prompt_opens_thinking(_Broken(), ids)
+    assert not qvl._prompt_opens_thinking(_FakeTokenizer(), None)
+
+
+def test_generate_truncated_reasoning_goes_to_reasoning_content():
+    cut = 'We need answer in Turkish likely. Could be "Mer'
+    rt = _make_ready_runtime(lambda **kw: _FakeTensor((1, 6), [1, 2, 3, 4, 5, 6]))
+    req = qvl.ChatCompletionRequest(
+        messages=[{"role": "user", "content": "Tek cümleyle merhaba de."}], max_tokens=4
+    )
+
+    rt.tokenizer = _TailTokenizer("<|im_start|>assistant\n<think>\n", cut)
+    choice = rt.generate(req)["choices"][0]
+    assert choice["message"]["content"] == ""
+    assert choice["message"]["reasoning_content"] == cut
+    assert choice["finish_reason"] == "length"
+
+    # A template that does not open <think>: the same text is the answer.
+    rt.tokenizer = _TailTokenizer("<|im_start|>assistant\n", cut)
+    msg = rt.generate(req)["choices"][0]["message"]
+    assert msg["content"] == cut
+    assert "reasoning_content" not in msg
+
+
+def _stream_deltas(rt, **req_kwargs):
+    req = qvl.ChatCompletionRequest(
+        messages=[{"role": "user", "content": "selam"}], stream=True, **req_kwargs
+    )
+    deltas = []
+    for event in rt.stream_generate(req):
+        payload = event[len("data: ") :].strip()
+        if payload == "[DONE]":
+            continue
+        for choice in json.loads(payload).get("choices", []):
+            deltas.append(choice["delta"])
+    reasoning = "".join(d.get("reasoning_content", "") for d in deltas)
+    content = "".join(d.get("content") or "" for d in deltas)
+    return reasoning, content
+
+
+def test_stream_routes_prompt_opened_reasoning_to_reasoning_content():
+    def closed(**kwargs):
+        # "</think>" split across tokens must not leak a partial tag into either field.
+        for piece in ["Plan the ", "answer.</th", "ink>\n\nMer", "haba!"]:
+            kwargs["streamer"].put(piece)
+        return _FakeTensor()
+
+    rt = _make_ready_runtime(closed)
+    rt.tokenizer = _TailTokenizer("<|im_start|>assistant\n<think>\n")
+    assert _stream_deltas(rt) == ("Plan the answer.", "Merhaba!")
+
+    def cut(**kwargs):
+        for piece in ["We need Turkish. ", 'Could be "Mer', "</thi"]:
+            kwargs["streamer"].put(piece)
+        return _FakeTensor()
+
+    rt = _make_ready_runtime(cut)
+    rt.tokenizer = _TailTokenizer("<|im_start|>assistant\n<think>\n")
+    assert _stream_deltas(rt) == ('We need Turkish. Could be "Mer</thi', "")
+
+    # A template that does not open <think> streams exactly as before.
+    rt = _make_ready_runtime(closed)
+    rt.tokenizer = _TailTokenizer("<|im_start|>assistant\n")
+    assert _stream_deltas(rt) == ("", "Plan the answer.</think>\n\nMerhaba!")
+
