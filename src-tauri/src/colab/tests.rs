@@ -1704,6 +1704,67 @@ sys.exit(0)
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn run_colab_streaming_masks_hf_token_in_log_and_error_but_not_in_argv() {
+        let _path_guard = COLAB_PATH_LOCK.lock().await;
+        const TOKEN: &str = "hf_AbCdEf123456789";
+        // Exit 0 only when the real token arrived in argv, so a masked argv fails differently.
+        let mock_colab = r#"#!/usr/bin/env python3
+import sys
+sys.exit(3 if "hf_AbCdEf123456789" in sys.argv[-1] else 4)
+"#;
+        let _mock_guard = MockColabPathGuard::new(mock_colab);
+
+        let state = AppState::new(crate::config::AppConfig {
+            hf_token: Some(TOKEN.to_string()),
+            ..Default::default()
+        });
+        {
+            let mut svcs = state.services.write().await;
+            svcs.get_mut(&ServiceId::QwenVl).unwrap().status = ServiceStatus::Starting;
+        }
+        let env = build_worker_env_parts(
+            ServiceId::QwenVl,
+            "m",
+            "org/model",
+            8000,
+            Some(TOKEN),
+            None,
+            Vec::new(),
+        );
+        let remote_cmd = build_remote_launch_command(
+            ServiceId::QwenVl,
+            "/content/qwen_vl_server.py",
+            8000,
+            "org/model",
+            "fastapi",
+            &env,
+            "",
+        );
+        assert!(remote_cmd.contains(TOKEN));
+        let args: Vec<String> = ["ssh", "-s", "colabdash-qwen_vl", "--", "bash", "-lc"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([remote_cmd])
+            .collect();
+
+        let err = run_colab_streaming(&state, ServiceId::QwenVl, &args, 5)
+            .await
+            .expect_err("the mock exits non-zero");
+        assert!(err.contains("exited with status exit status: 3"), "{err}");
+        assert!(!err.contains("AbCdEf123456789"), "{err}");
+        assert!(err.contains("HF_TOKEN="), "{err}");
+
+        let logs = state.get_logs(Some(ServiceId::QwenVl), None).await;
+        let launch = logs
+            .iter()
+            .find(|l| l.message.starts_with("$ colab ssh"))
+            .expect("the command line is logged");
+        assert!(launch.message.contains("<REDACTED_HF_TOKEN>"), "{}", launch.message);
+        assert!(logs.iter().all(|l| !l.message.contains("AbCdEf123456789")));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn remote_launch_command_closes_inherited_fds_above_2() {
         use std::io::Read;

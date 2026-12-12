@@ -544,11 +544,20 @@ pub(super) async fn run_colab_streaming_inner(
     })?;
     let auth = state.active_account_context().await;
 
+    // The ssh launch fallback carries `HF_TOKEN='hf_…'` inside its remote command. That command
+    // line goes to the service log (shown in the UI) and into the error strings below (shown in
+    // the UI and returned to API clients), so only a masked copy is ever printed. The executed
+    // arguments are unchanged.
+    let hf_token = state.config.read().await.hf_token.clone();
+    let shown_args =
+        crate::diagnostics::redact_command_secrets(&args.join(" "), hf_token.as_deref());
+    let shown_args = shown_args.as_str();
+
     state
         .push_log(
             Some(service),
             LogLevel::Info,
-            format!("$ colab {}", args.join(" ")),
+            format!("$ colab {shown_args}"),
         )
         .await;
 
@@ -661,8 +670,7 @@ pub(super) async fn run_colab_streaming_inner(
                 t.abort();
             }
             return Err(format!(
-                "`colab {}` timed out after {timeout_secs}s",
-                args.join(" ")
+                "`colab {shown_args}` timed out after {timeout_secs}s"
             ));
         }
         _ = wait_for_service_cancel(&mut cancel_rx, state, service), if cancellable => {
@@ -684,8 +692,7 @@ pub(super) async fn run_colab_streaming_inner(
                 Some(service),
                 LogLevel::Debug,
                 format!(
-                    "`colab {}` exited but a descendant kept its output open; killed the leftover process group.",
-                    args.join(" ")
+                    "`colab {shown_args}` exited but a descendant kept its output open; killed the leftover process group."
                 ),
             )
             .await;
@@ -705,15 +712,11 @@ pub(super) async fn run_colab_streaming_inner(
             .collect();
         if tail.is_empty() {
             return Err(format!(
-                "`colab {}` exited with status {}",
-                args.join(" "),
-                status
+                "`colab {shown_args}` exited with status {status}"
             ));
         }
         return Err(format!(
-            "`colab {}` exited with status {} ({})",
-            args.join(" "),
-            status,
+            "`colab {shown_args}` exited with status {status} ({})",
             tail.join(" | ")
         ));
     }

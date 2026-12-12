@@ -160,6 +160,21 @@ pub fn redact_sensitive_with_emails(
     (out, count)
 }
 
+/// Masks the Hugging Face token in a command line before it is printed anywhere.
+///
+/// Worker launch commands carry `HF_TOKEN='hf_…'`; the service log is shown in the UI (and ends
+/// up in screenshots) and command lines are quoted in error messages. Replaces the configured
+/// token and anything token-shaped (`hf_` + 8 or more alphanumerics), and nothing else: paths,
+/// e-mail addresses and the rest of the command stay readable.
+pub(crate) fn redact_command_secrets(line: &str, hf_token: Option<&str>) -> String {
+    const MASK: &str = "<REDACTED_HF_TOKEN>";
+    let mut out = line.to_string();
+    if let Some(token) = hf_token.map(str::trim).filter(|t| t.len() >= 4) {
+        out = out.replace(token, MASK);
+    }
+    redact_prefixed_token(&out, "hf_", 8, MASK, |ch| ch.is_ascii_alphanumeric()).0
+}
+
 /// Replaces every exact occurrence of each non-trivial (>= 8 chars) secret.
 pub(crate) fn redact_exact_secrets(input: &str, secrets: &[(&str, &str)]) -> (String, usize) {
     let mut out = input.to_string();
@@ -978,6 +993,31 @@ pub fn save_diagnostic_export(export: &DiagnosticExport) -> Result<SavedDiagnost
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_command_secrets_masks_only_the_hf_token() {
+        let line = "ssh -s colabdash-qwen_vl -- bash -lc 'MODEL_REPO='\\''org/model'\\'' \
+                    HF_TOKEN='\\''hf_AbCdEf123456789'\\'' HUGGING_FACE_HUB_TOKEN='\\''hf_AbCdEf123456789'\\'' \
+                    PORT=8000 HF_HOME=/content/hf_cache python /home/me/w.py'";
+        let shown = redact_command_secrets(line, Some("hf_AbCdEf123456789"));
+        assert!(!shown.contains("AbCdEf123456789"), "{shown}");
+        assert_eq!(shown.matches("<REDACTED_HF_TOKEN>").count(), 2);
+        for kept in ["HF_TOKEN=", "PORT=8000", "/content/hf_cache", "/home/me/w.py", "org/model"] {
+            assert!(shown.contains(kept), "{kept} missing in {shown}");
+        }
+
+        // A token that is not the configured one (or no configured token) is caught by shape.
+        assert_eq!(
+            redact_command_secrets("HF_TOKEN='hf_ZZZZ9999yyyy' x=/a/hf_cache", None),
+            "HF_TOKEN='<REDACTED_HF_TOKEN>' x=/a/hf_cache"
+        );
+        // A configured token without the usual prefix is masked by value.
+        assert_eq!(
+            redact_command_secrets("HF_TOKEN='custom-secret'", Some(" custom-secret ")),
+            "HF_TOKEN='<REDACTED_HF_TOKEN>'"
+        );
+        assert_eq!(redact_command_secrets("sessions --json", Some("")), "sessions --json");
+    }
 
     #[test]
     fn redacts_tokens_oauth_bearer_and_home_paths() {
