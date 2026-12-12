@@ -17,7 +17,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     build_api_router(state, true)
@@ -116,8 +116,9 @@ pub fn build_api_router(state: Arc<AppState>, include_mcp: bool) -> Router {
 }
 
 /// API router for a listener bound to `bound_port` (the Blender gateway's `Host` allowlist;
-/// `None` = `config.api_port`). The inference routes (and `/health`, `/mcp`) get permissive
-/// CORS; `/blender/v1/*` is nested next to them, never inside the CORS layer.
+/// `None` = `config.api_port`). The inference routes (and `/health`, `/mcp`) answer local
+/// clients only (see [`local_client_guard`]) and send CORS headers to local pages;
+/// `/blender/v1/*` is nested next to them, never inside the CORS layer.
 pub(crate) fn build_api_router_on(
     state: Arc<AppState>,
     include_mcp: bool,
@@ -139,7 +140,10 @@ pub(crate) fn build_api_router_on(
         inference = inference.merge(mcp_routes);
     }
 
-    let router = inference.layer(CorsLayer::permissive()).nest(
+    let router = inference
+        .layer(local_cors_layer())
+        .layer(middleware::from_fn(local_client_guard))
+        .nest(
         "/blender/v1",
         crate::blender_gateway::guarded_router(Arc::clone(&state), bound_port),
     );
@@ -170,8 +174,109 @@ pub fn build_mcp_router(state: Arc<AppState>) -> Router {
             corr_state,
             request_correlation_middleware,
         ))
-        .layer(CorsLayer::permissive())
+        .layer(local_cors_layer())
+        .layer(middleware::from_fn(local_client_guard))
         .with_state(state)
+}
+
+/// True when `authority` (a `Host` header value or the authority of an origin) names the
+/// loopback interface: `127.0.0.1`, `localhost` or `[::1]`, with or without a port. The port is
+/// not compared: a local port-forward to the router is a legitimate way to reach it.
+fn is_loopback_authority(authority: &str) -> bool {
+    let authority = authority.trim().to_ascii_lowercase();
+    let name = if let Some(rest) = authority.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((inner, tail)) if tail.is_empty() || is_port_suffix(tail) => inner,
+            _ => return false,
+        }
+    } else {
+        match authority.split_once(':') {
+            Some((name, port)) if is_port_suffix(&format!(":{port}")) => name,
+            Some(_) => return false,
+            None => authority.as_str(),
+        }
+    };
+    matches!(name, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn is_port_suffix(tail: &str) -> bool {
+    tail.strip_prefix(':')
+        .is_some_and(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Browser origins that may call the local API: pages served from loopback (the Vite dev
+/// server, local tools) and the app's own webview (`tauri://localhost` on Linux and macOS,
+/// `http(s)://tauri.localhost` on Windows). The playgrounds `fetch` the router from there.
+fn is_allowed_origin(origin: &str) -> bool {
+    let origin = origin.trim().to_ascii_lowercase();
+    if matches!(
+        origin.as_str(),
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) {
+        return true;
+    }
+    origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .is_some_and(is_loopback_authority)
+}
+
+/// CORS for the inference routes: only [`is_allowed_origin`] pages get the headers that let a
+/// browser read a response or send a preflighted request (one with `Authorization`).
+fn local_cors_layer() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
+            origin.to_str().is_ok_and(is_allowed_origin)
+        }))
+        .allow_methods(Any)
+        .allow_headers(Any)
+        .expose_headers(Any)
+}
+
+fn forbidden_client(code: &str, message: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({"error": {"message": message, "type": "forbidden", "code": code}})),
+    )
+        .into_response()
+}
+
+/// Rejects requests that a web page in the user's browser could send on its own.
+///
+/// The listeners bind to loopback, but any site the user has open can still address
+/// `127.0.0.1`: cross-origin (a form post or a `no-cors` fetch runs the request even though the
+/// page cannot read the answer), or same-origin after DNS rebinding. With no API key set that
+/// was enough to start a paid VM through `/mcp`. A non-loopback `Host` stops rebinding, a
+/// foreign `Origin` stops cross-site requests. CLI and SDK clients send a loopback `Host` and
+/// no `Origin`, so they are unaffected.
+async fn local_client_guard(req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let host_ok = match (hosts.next(), hosts.next()) {
+        (Some(host), None) => host.to_str().is_ok_and(is_loopback_authority),
+        // No Host header (HTTP/1.0, or HTTP/2 with the authority in the URI): nothing a
+        // browser can produce for a rebinding attack, so fall back to the URI.
+        (None, _) => req
+            .uri()
+            .authority()
+            .is_none_or(|a| is_loopback_authority(a.as_str())),
+        _ => false,
+    };
+    if !host_ok {
+        return forbidden_client(
+            "host_forbidden",
+            "This API only answers requests addressed to 127.0.0.1, localhost or [::1].",
+        );
+    }
+    for origin in headers.get_all(header::ORIGIN) {
+        if !origin.to_str().is_ok_and(is_allowed_origin) {
+            return forbidden_client(
+                "origin_forbidden",
+                "Requests from web pages outside this computer are not allowed.",
+            );
+        }
+    }
+    next.run(req).await
 }
 
 async fn stop_listener(
@@ -977,6 +1082,141 @@ async fn mcp_rpc(
 mod tests {
     use super::*;
     use crate::config::AppConfig;
+
+    #[test]
+    fn loopback_authority_and_origin_rules() {
+        for ok in ["127.0.0.1", "127.0.0.1:8765", "localhost", "LOCALHOST:1", "[::1]", "[::1]:8765", " localhost:9000 "] {
+            assert!(is_loopback_authority(ok), "{ok} should be loopback");
+        }
+        for bad in [
+            "evil.com", "evil.com:8765", "127.0.0.1.evil.com", "localhost.evil.com", "[::1]x",
+            "[::1]:", "0.0.0.0:8765", "127.0.0.1:8765:1", "localhost:", "localhost:abc",
+            "127.0.0.1@evil.com", "",
+        ] {
+            assert!(!is_loopback_authority(bad), "{bad} should not be loopback");
+        }
+        for ok in [
+            "http://127.0.0.1:5173", "http://localhost", "https://localhost:8443",
+            "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
+        ] {
+            assert!(is_allowed_origin(ok), "{ok} should be allowed");
+        }
+        for bad in [
+            "https://evil.com", "http://127.0.0.1.evil.com", "http://evil.tauri.localhost",
+            "tauri://evil", "null", "file://", "http://localhost/path", "",
+        ] {
+            assert!(!is_allowed_origin(bad), "{bad} should be rejected");
+        }
+    }
+
+    async fn serve_on_loopback(app: Router) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn cross_site_and_rebinding_requests_are_rejected_local_pages_keep_cors() {
+        let cfg = AppConfig {
+            api_key: Some("secret-token".to_string()),
+            auto_wake: false,
+            ..Default::default()
+        };
+        let state = AppState::new(cfg);
+        let api = serve_on_loopback(build_router(Arc::clone(&state))).await;
+        let mcp = serve_on_loopback(build_mcp_router(state)).await;
+        let client = reqwest::Client::new();
+        let acao = |r: &reqwest::Response| {
+            r.headers()
+                .get("access-control-allow-origin")
+                .map(|v| v.to_str().unwrap().to_string())
+        };
+
+        for (base, path) in [(api, "/openai/v1/models"), (api, "/health"), (mcp, "/mcp"), (mcp, "/health")] {
+            let url = format!("http://{base}{path}");
+            let get = || client.get(&url).bearer_auth("secret-token");
+
+            // CLI / SDK client: loopback Host, no Origin.
+            let plain = get().send().await.unwrap();
+            assert_eq!(plain.status(), 200, "{path}");
+            assert_eq!(acao(&plain), None, "{path}");
+
+            // The app's webview and local pages may read the response.
+            for origin in ["tauri://localhost", "http://tauri.localhost", "http://localhost:5173"] {
+                let local = get().header("origin", origin).send().await.unwrap();
+                assert_eq!(local.status(), 200, "{path} from {origin}");
+                assert_eq!(acao(&local).as_deref(), Some(origin), "{path} from {origin}");
+            }
+
+            // A page on another site: refused before any handler runs, and no CORS grant.
+            for origin in ["https://evil.example", "null"] {
+                let cross = get().header("origin", origin).send().await.unwrap();
+                assert_eq!(cross.status(), 403, "{path} from {origin}");
+                assert_eq!(acao(&cross), None, "{path} from {origin}");
+                let body: Value = cross.json().await.unwrap();
+                assert_eq!(body["error"]["code"], "origin_forbidden");
+            }
+
+            // DNS rebinding: the attacker's name resolves to 127.0.0.1, Host gives it away.
+            let rebound = get()
+                .header("host", format!("evil.example:{}", base.port()))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rebound.status(), 403, "{path}");
+            let body: Value = rebound.json().await.unwrap();
+            assert_eq!(body["error"]["code"], "host_forbidden");
+
+            // A forwarded port keeps working: only the host name is checked.
+            let forwarded = get().header("host", "localhost:9000").send().await.unwrap();
+            assert_eq!(forwarded.status(), 200, "{path}");
+        }
+
+        // The playgrounds send `Authorization`, so the browser preflights. The preflight
+        // carries no key and must be answered by CORS, ahead of the auth middleware.
+        let preflight = |origin: &'static str| {
+            client
+                .request(reqwest::Method::OPTIONS, format!("http://{api}/openai/v1/chat/completions"))
+                .header("origin", origin)
+                .header("access-control-request-method", "POST")
+                .header("access-control-request-headers", "authorization,content-type")
+                .send()
+        };
+        let ok = preflight("tauri://localhost").await.unwrap();
+        assert_eq!(ok.status(), 200);
+        assert_eq!(acao(&ok).as_deref(), Some("tauri://localhost"));
+        assert!(ok.headers().contains_key("access-control-allow-headers"));
+        let refused = preflight("https://evil.example").await.unwrap();
+        assert_eq!(refused.status(), 403);
+        assert_eq!(acao(&refused), None);
+    }
+
+    #[tokio::test]
+    async fn cross_site_post_cannot_reach_mcp_without_an_api_key() {
+        // No API key: before the guard, any open web page could drive `/mcp` (start a VM).
+        let cfg = AppConfig {
+            api_key: None,
+            auto_wake: false,
+            ..Default::default()
+        };
+        let addr = serve_on_loopback(build_router(AppState::new(cfg))).await;
+        let client = reqwest::Client::new();
+        let call = |origin: Option<&'static str>| {
+            let mut req = client
+                .post(format!("http://{addr}/mcp"))
+                .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+            if let Some(origin) = origin {
+                req = req.header("origin", origin);
+            }
+            req.send()
+        };
+        assert_eq!(call(None).await.unwrap().status(), 200);
+        assert_eq!(call(Some("http://127.0.0.1:5173")).await.unwrap().status(), 200);
+        assert_eq!(call(Some("https://evil.example")).await.unwrap().status(), 403);
+    }
 
     #[tokio::test]
     async fn health_and_models_endpoints_work() {
