@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Download,
+  Film,
   History,
   Image as ImageIcon,
   Loader2,
@@ -31,6 +32,7 @@ import { formatClockTime } from '../lib/datetime';
 import { formatUserError } from '../i18n/errorMessages';
 
 interface FluxPlaygroundProps {
+  onAnimate?: (dataUrl: string) => void;
   apiBaseUrl: string;
   apiKey?: string | null;
   autoWake: boolean;
@@ -94,6 +96,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
   t,
   onStartService,
   onSelectModel,
+  onAnimate,
 }) => {
   const [modelId, setModelId] = useState(selectedModelId);
   const [prompt, setPrompt] = useState('');
@@ -101,6 +104,7 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
   const [negativePrompt, setNegativePrompt] = useState('');
   const [size, setSize] = useState('1024x1024');
   const [steps, setSteps] = useState(8);
+  const animateLabel = t.locale.startsWith('tr') ? 'Videoya aktar' : 'Send to Video';
   const [seed, setSeed] = useState('');
   const [loraRepo, setLoraRepo] = useState('');
   const [refImages, setRefImages] = useState<ReferenceImageItem[]>([]);
@@ -603,6 +607,12 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
                         {img.size} · {formatImageTime(img.created_at, t.locale)}
                       </span>
                       <div className="gallery-item-actions">
+                        {onAnimate && (
+                          <button type="button" className="btn btn-sm" title={animateLabel}
+                            aria-label={animateLabel} onClick={() => onAnimate(img.data_url)}>
+                            <Film size={12} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-sm btn-ghost"
@@ -656,6 +666,11 @@ export const FluxPlayground: React.FC<FluxPlaygroundProps> = ({
                 {previewItem.model_id} · {previewItem.size} · {previewItem.steps} {t.flux.stepsLabel}
               </span>
               <div style={{ display: 'flex', gap: 6 }}>
+                {onAnimate && (
+                  <button type="button" className="btn btn-sm" onClick={() => onAnimate(previewItem.data_url)}>
+                    <Film size={12} /> {animateLabel}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-sm"

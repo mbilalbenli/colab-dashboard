@@ -782,7 +782,7 @@ pub(crate) async fn inspect_hf_model_repo_with_base(
                     }
                 }
             }
-            ServiceId::Blender => {}
+            ServiceId::Blender | ServiceId::Video => {}
         }
     }
 

@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Box,
+  Film,
   Check,
   ChevronRight,
   Clock,
@@ -54,6 +55,7 @@ import { BlenderCardExtras } from './BlenderCardExtras';
 const ICON_BOX_CLASS: Record<ServiceId, string> = {
   qwen_vl: 'qwen',
   flux: 'flux',
+  video: 'video',
   tts_tr: 'tts',
   blender: 'blender',
 };
@@ -342,6 +344,7 @@ export const ServiceCard: React.FC<ServiceCardProps> = ({
         <div className="service-title-wrap">
           <div className={`service-icon-box ${iconBoxClass}`}>
             {serviceId === 'qwen_vl' && <MessageSquare size={17} />}
+            {serviceId === 'video' && <Film size={17} />}
             {serviceId === 'flux' && <ImageIcon size={17} />}
             {serviceId === 'tts_tr' && <Volume2 size={17} />}
             {isBlender && <Box size={17} />}

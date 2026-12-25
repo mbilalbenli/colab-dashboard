@@ -21,6 +21,7 @@ pub mod env_check;
 pub mod errors;
 pub mod gateway;
 pub mod updater;
+mod video;
 pub mod usage_history;
 pub mod watchdog;
 
@@ -646,6 +647,7 @@ pub fn run() {
             commands::delete_chat,
             commands::list_image_history,
             commands::save_image_history,
+            video::export_video,
             commands::delete_image_history,
             commands::clear_image_history,
             commands::get_mcp_activity,

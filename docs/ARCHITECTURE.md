@@ -53,3 +53,15 @@ The Rust backend embeds [the built-in catalog](../colab-workers/models_catalog.j
 - **`src-tauri/src/machines.rs`**: `MachinesCache` stores a filtered flat list plus per-`(account_id, machine id)` first-seen and load maps and per-account listing errors. `ingest_sessions_for_account` replaces only that account's slice (keeping previous machines on transient errors); `ingest_listings` batches page refreshes and emits one combined `machines-updated` list. `snapshot` prunes accounts no longer configured and exposes active `account_id`, active `usage` and `accounts` metadata. `machine_request::on_sessions_listed` receives only the active account's machines.
 - **`src-tauri/src/machines.rs` (probe/stop)**: live load probes group endpoints by account and run the CLI helper with each account's auth (`run_helper_with_auth`); stopping is restricted to the active account in both UI and backend. `tray.rs` filters the cached list to the active account.
 - **`ui/src/components/MachinesPage.tsx`**: filters the combined machine list by account (default All accounts), displays per-account counts and read-only markers for non-active accounts, and refreshes the snapshot and account-scoped credit history immediately when `activeAccountId` changes. Dashboard `useMachinesList` and `TrayDetailView` filter to the active account.
+
+## Video service
+
+The dashboard provisions the embedded video_server.py with requirements/video.txt
+on Colab. The service owns colabdash-video and port 18005. Wan 2.2 TI2V 5B
+shares components between text and image conditioning. The two larger A14B
+checkpoints have separate input requirements and use CPU offload. Only one
+checkpoint is loaded at a time. A worker admits one render at a time. Both MCP
+and HTTP validate requests in video.rs before waking a GPU. When the desktop
+retry budget is unlimited, unattended video starts stop after three provisioning
+rounds. Interactive starts retain the configured budget and can be cancelled.
+Desktop export runs locally.

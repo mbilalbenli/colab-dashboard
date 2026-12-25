@@ -58,6 +58,7 @@ export const ConsolePanel: React.FC<ConsolePanelProps> = ({
                 { id: 'all', label: t.dashboard.logsAll },
                 { id: 'qwen_vl', label: t.services.qwen_vl.title },
                 { id: 'flux', label: t.services.flux.title },
+                { id: 'video', label: t.services.video.title },
                 { id: 'tts_tr', label: t.services.tts_tr.title },
                 { id: 'blender', label: t.services.blender.title },
               ] as const

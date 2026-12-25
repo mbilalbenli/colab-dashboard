@@ -86,6 +86,7 @@ def ephemeral_ports() -> Dict[str, int]:
         "qwen_worker_port",
         "flux_worker_port",
         "tts_worker_port",
+        "video_worker_port",
         "blender_worker_port",
     ]
     out: Dict[str, int] = {}
@@ -218,6 +219,7 @@ def start_worker(tmp_path: Path, ephemeral_ports: Dict[str, int]) -> Iterator[Ca
         "qwen_vl": ephemeral_ports["qwen_worker_port"],
         "flux": ephemeral_ports["flux_worker_port"],
         "tts_tr": ephemeral_ports["tts_worker_port"],
+        "video": ephemeral_ports["video_worker_port"],
         "blender": ephemeral_ports["blender_worker_port"],
     }
 

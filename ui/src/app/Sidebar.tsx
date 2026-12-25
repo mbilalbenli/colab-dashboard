@@ -3,6 +3,7 @@ import {
   Boxes,
   Code2,
   FileText,
+  Film,
   HardDrive,
   Image as ImageIcon,
   Info,
@@ -20,7 +21,7 @@ import { isTauriEnv } from '../api/tauri';
 import type { ValueStore } from '../store/valueStore';
 import { McpAttentionBadge } from './LiveFeedViews';
 
-export type ViewId = TourSectionId | 'router' | 'machines' | 'models' | 'driveCache';
+export type ViewId = TourSectionId | 'video' | 'router' | 'machines' | 'models' | 'driveCache';
 
 interface SidebarProps {
   view: ViewId;
@@ -92,6 +93,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
           title={t.status[services.flux.status]}
         />
         <span className="sr-only">{t.status[services.flux.status]}</span>
+      </button>
+
+      <button
+        type="button"
+        className={`nav-item ${view === 'video' ? 'active' : ''}`}
+        aria-current={view === 'video' ? 'page' : undefined}
+        onClick={() => onNavigate('video')}
+      >
+        <Film size={16} />
+        <span>{t.nav.video}</span>
+        <span
+          className={`nav-dot ${services.video.status}`}
+          title={t.status[services.video.status]}
+        />
+        <span className="sr-only">{t.status[services.video.status]}</span>
       </button>
 
       <button

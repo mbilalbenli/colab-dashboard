@@ -30,6 +30,7 @@ fn openai_v1_routes(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/services/status", get(services_status))
         .route("/chat/completions", post(chat_completions))
         .route("/images/generations", post(images_generations))
+        .route("/videos/generations", post(videos_generations))
         .route("/audio/speech", post(audio_speech))
         .route_layer(middleware::from_fn_with_state(state, openai_auth_middleware))
 }
@@ -992,7 +993,11 @@ async fn proxy_post_json(
             .header(header::CONTENT_TYPE, "application/json")
             .body(body),
     );
-    let timeout_secs = crate::env_check::upstream_timeout_secs();
+    let timeout_secs = if service == ServiceId::Video {
+        crate::video::TIMEOUT_SECS
+    } else {
+        crate::env_check::upstream_timeout_secs()
+    };
     if !is_stream {
         req_builder = req_builder.timeout(std::time::Duration::from_secs(timeout_secs));
     }
@@ -1069,6 +1074,18 @@ async fn images_generations(State(state): State<Arc<AppState>>, body: Bytes) -> 
     proxy_tracked(state, ServiceId::Flux, "/v1/images/generations", body).await
 }
 
+async fn videos_generations(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
+    let model = match crate::video::current_model(&state).await {
+        Ok(model) => model,
+        Err(message) => return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":{"message": message}}))).into_response(),
+    };
+    let payload = match crate::video::parse_request(&body, &model) {
+        Ok(payload) => payload,
+        Err(message) => return (StatusCode::BAD_REQUEST, Json(json!({"error":{"message": message}}))).into_response(),
+    };
+    proxy_tracked(state, ServiceId::Video, "/v1/videos/generations", payload).await
+}
+
 async fn audio_speech(State(state): State<Arc<AppState>>, body: Bytes) -> Response {
     proxy_tracked(state, ServiceId::TtsTr, "/v1/audio/speech", body).await
 }
@@ -1081,7 +1098,7 @@ async fn mcp_info(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         "transport": ["http", "stdio"],
         "enabled": info.enabled,
         "require_approval": info.require_approval,
-        "tools_count": 10
+        "tools_count": 11
     }))
 }
 

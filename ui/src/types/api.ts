@@ -1,7 +1,7 @@
-export const SERVICE_IDS = ['qwen_vl', 'flux', 'tts_tr', 'blender'] as const;
+export const SERVICE_IDS = ['qwen_vl', 'flux', 'tts_tr', 'video', 'blender'] as const;
 export type ServiceId = (typeof SERVICE_IDS)[number];
 
-/** Services that serve the OpenAI-style inference surface (chat / image / speech). */
+/** Services supporting custom models and quick launch. Video has a dedicated, pinned pipeline. */
 export const INFERENCE_SERVICE_IDS = ['qwen_vl', 'flux', 'tts_tr'] as const;
 export type InferenceServiceId = (typeof INFERENCE_SERVICE_IDS)[number];
 

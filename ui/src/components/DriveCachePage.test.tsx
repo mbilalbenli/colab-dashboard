@@ -53,6 +53,13 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
         idle_timeout_minutes: 15,
         local_port: 18003,
       },
+      video: {
+        selected_model_id: 'wan-2.2-ti2v-5b',
+        gpu: 'A100',
+        high_mem: false,
+        idle_timeout_minutes: 15,
+        local_port: 18005,
+      },
       blender: {
         selected_model_id: 'blender-5.2-lts',
         gpu: 'L4',

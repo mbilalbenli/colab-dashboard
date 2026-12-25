@@ -46,6 +46,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
       qwen_vl: { selected_model_id: 'qwen38-27b', gpu: 'A100', high_mem: false, idle_timeout_minutes: 15, local_port: 18001 },
       flux: { selected_model_id: 'krea-2-turbo-standard', gpu: 'A100', high_mem: false, idle_timeout_minutes: 15, local_port: 18002 },
       tts_tr: { selected_model_id: 'coqui-xtts-v2-tr', gpu: 'T4', high_mem: false, idle_timeout_minutes: 15, local_port: 18003 },
+      video: { selected_model_id: 'wan-2.2-ti2v-5b', gpu: 'A100', high_mem: false, idle_timeout_minutes: 15, local_port: 18005 },
       blender: { selected_model_id: 'blender-5.2-lts', gpu: 'L4', high_mem: false, idle_timeout_minutes: 15, local_port: 18004 },
     },
     custom_models: [],
@@ -53,8 +54,8 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   };
 }
 
-function makeServices(): Record<InferenceServiceId, ServiceRuntimeState> {
-  const base = (service: InferenceServiceId, port: number): ServiceRuntimeState => ({
+function makeServices(): Record<InferenceServiceId | 'video', ServiceRuntimeState> {
+  const base = (service: InferenceServiceId | 'video', port: number): ServiceRuntimeState => ({
     service,
     status: 'sleeping',
     session_name: `colabdash-${service}`,
@@ -69,6 +70,7 @@ function makeServices(): Record<InferenceServiceId, ServiceRuntimeState> {
     qwen_vl: base('qwen_vl', 18001),
     flux: base('flux', 18002),
     tts_tr: base('tts_tr', 18003),
+    video: base('video', 18005),
   };
 }
 
@@ -124,6 +126,18 @@ const baseCatalog: ModelEntry[] = [
 ];
 
 describe('ModelsPage', () => {
+  it('selects a built-in Wan model without offering custom video models', async () => {
+    const select = vi.fn();
+    const entry = { ...baseCatalog[0], service: 'video' as const, name: 'Wan I2V', id: 'wan-2.2-i2v-a14b' };
+    render(<ModelsPage config={makeConfig()} catalog={[entry]} services={makeServices()}
+      t={translations.en} onAddCustomModel={vi.fn()} onRemoveCustomModel={vi.fn()} onSelectModelForService={select}
+      onOpenDriveSettings={vi.fn()} onOpenHfSettings={vi.fn()} />);
+    await userEvent.click(screen.getByTestId('catalog-video'));
+    expect(screen.getByTestId('models-toggle-wizard')).not.toBeVisible();
+    await userEvent.click(within(screen.getByTestId('model-row-' + entry.id)).getByRole('button'));
+    expect(select).toHaveBeenCalledWith('video', entry.id);
+  });
+
   it.each(['tr', 'en'] as const)('shows publication terms only for Bilge models (%s)', async language => {
     const t = translations[language];
     const catalog = [baseCatalog[0], ...['Bilge-9B-base', 'Bilge-gemma3-27b-translate'].map(name => ({

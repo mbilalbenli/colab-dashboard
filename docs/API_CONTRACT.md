@@ -214,3 +214,44 @@ type MachinesSnapshot = {
 - `stop_machine({ machineId, accountId?: string | null })` only stops machines owned by the active account. A non-active `accountId`, or a target found under another account, is rejected as read-only; direct IPC calls cannot bypass the read-only rule. On success it refreshes listings and returns the new snapshot.
 - `probe_machine_load()` samples every cached machine with a valid endpoint, grouping helper calls by owning account and authenticating each helper with that account's context. Partial helper failures mark only the failed group's machines with load errors; all-groups failure returns an error.
 - Only active-account machines are offered for service deployment (`adopt_machine_for_service`) and automatic spare-machine release (`on_sessions_listed`). The credit section (`usage`, `get_usage_history`, machine request panel) stays scoped to the active account; the Machines page filter never changes those.
+
+## Video generation
+
+Authenticated synchronous POST requests to `/openai/v1/videos/generations` and
+`/v1/videos/generations` accept a JSON object. Send a trimmed `prompt` of 1–2000
+characters. The optional `model` must match the active or selected service.
+
+| Model ID | Reference image | Source FPS |
+| --- | --- | --- |
+| `wan-2.2-ti2v-5b` (default) | Optional | 24 |
+| `wan-2.2-i2v-a14b` | Required | 16 |
+| `wan-2.2-t2v-a14b` | Unsupported | 16 |
+
+- `image` accepts one PNG, JPEG or WebP as base64 or a data URI, up to 8 MiB decoded.
+- `size` defaults to 832x480. Other choices are 480x832 and 640x640.
+- `seed` accepts integers from 0 to 2147483647. Omit it for a random seed.
+- `frames` counts source frames. Choose 49 (default), 81 or 121.
+- Omit `fps` for the source rate or choose 24, 30, 48 or 60. A14B also accepts
+  16. Higher rates use motion interpolation on the VM. The encoder rounds
+  duration to the nearest output frame, with half frames rounded up.
+
+```json
+{"prompt":"Clouds drift across the mountains","frames":49,"fps":48,"seed":7}
+```
+
+For 5B this returns 49 source frames and 98 output frames. The response includes
+`data[0].b64_json` (silent H.264 MP4 up to 32 MiB), `model`, `seed`, `width`, `height`,
+`source_frames`, `source_fps`, `frames` and `fps`. The last two describe the MP4.
+A busy worker returns 409. Inference times out after 30 minutes. Disconnecting
+can leave a job running on the VM.
+
+MCP `colab_generate_video` accepts the same prompt, frames, fps, size and seed,
+an optional local `image_path` and a required absolute `output_path` to a new
+.mp4 in an existing directory. Use `model_id` to select a model on wake. Stop
+an active service before switching models. For a specific GPU or high RAM use
+`colab_start_service` first. The dashboard checks the catalog VRAM estimate
+before provisioning. It rejects an undersized GPU and skips undersized retry
+candidates. It never upgrades the selected GPU automatically for video. The result contains the path and replay metadata,
+including `frames` for reuse as input and `output_frames` for the saved clip.
+Desktop IPC `export_video` takes {base64} and saves the MP4 to a unique
+Downloads/Colab Dashboard subfolder.

@@ -282,7 +282,7 @@ export async function getMcpConnectionInfo(): Promise<McpConnectionInfo> {
         null,
         2
       ),
-      tools_count: 10,
+      tools_count: 11,
     };
   }
   return invoke<McpConnectionInfo>('get_mcp_connection_info');

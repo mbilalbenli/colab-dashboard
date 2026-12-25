@@ -307,7 +307,7 @@ def test_t1_r1_05_mcp_http_and_stdio_tool_execution(
     )
     assert len(responses) == 4
     assert responses[0]["result"]["protocolVersion"] == "2025-03-26"
-    assert len(responses[1]["result"]["tools"]) == 10
+    assert len(responses[1]["result"]["tools"]) == 11
     assert responses[2]["result"].get("isError") is not True
     assert responses[3]["result"].get("isError") is not True
     chat_payload = json.loads(responses[3]["result"]["content"][0]["text"])

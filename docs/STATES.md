@@ -69,3 +69,11 @@ Both **Stop all VMs** and **Quit** bring the main window forward for confirmatio
 - Only machines whose `account_id` equals the active account (`null === null` in legacy mode) show **Stop**. Other accounts' cards are read-only with a localized read-only marker; the backend rejects non-active stops as well.
 - Account switch (`activeAccountId` prop change) triggers an immediate `listMachines(true)` and reloads `get_usage_history`, clears any open stop confirmation and updates stop permissions. `usage-updated` events for a different account than the snapshot are ignored.
 - Dashboard `useMachinesList` and `TrayDetailView` derive their rows from the same multi-account snapshot but filter to the active account. The tray backend does the same for its summary.
+
+## Video Studio
+
+The video service follows the standard service lifecycle. The local reference
+and MP4 live in memory across tab changes. A new transfer increments the
+reference token. The model selection persists in the video service configuration.
+The output rate belongs to the current generation form. Changing the form
+does not change a finished clip. Save the result before closing the application.

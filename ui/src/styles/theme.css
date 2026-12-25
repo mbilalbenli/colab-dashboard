@@ -921,6 +921,11 @@ body,
   background: var(--accent-soft);
   color: #a5b4fc;
 }
+.service-icon-box.video {
+  background: rgba(20, 184, 166, 0.13);
+  color: #2dd4bf;
+}
+
 .service-icon-box.flux {
   background: var(--violet-soft);
   color: #d8b4fe;

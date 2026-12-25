@@ -15,6 +15,8 @@ export function viewForService(service: ServiceId): ViewId | null {
       return 'chat';
     case 'flux':
       return 'flux';
+    case 'video':
+      return 'video';
     case 'tts_tr':
       return 'tts';
     case 'blender':

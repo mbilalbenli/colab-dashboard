@@ -88,6 +88,7 @@ fn is_billable_or_action_tool(name: &str) -> bool {
             | "colab_kill_all"
             | "colab_chat"
             | "colab_generate_image"
+            | "colab_generate_video"
             | "colab_generate_speech"
             | "colab_add_model"
     )
@@ -205,6 +206,23 @@ pub fn mcp_tool_definitions() -> Value {
                     "images_b64": { "type": "array", "items": { "type": "string" } },
                     "temperature": { "type": "number" },
                     "max_tokens": { "type": "integer" }
+                }
+            }
+        },
+        {
+            "name": "colab_generate_video",
+            "description": "Animate a local reference image or text prompt on a Colab GPU. Use the selected Wan model. Save a silent MP4 (optional motion interpolation up to 60 fps) to a new file in an existing directory. May wake a billable VM.",
+            "inputSchema": {
+                "type":"object","additionalProperties":false,"required":["prompt","output_path"],
+                "properties": {
+                    "prompt":{"type":"string","minLength":1,"maxLength":2000},
+                    "image_path":{"type":"string","description":"PNG, JPEG or WebP up to 8 MiB"},
+                    "size":{"type":"string","enum":["832x480","480x832","640x640"]},
+                    "frames":{"type":"integer","enum":[49,81,121],"description":"Source frame count"},
+                    "model_id":{"type":"string","enum":crate::video::MODELS,"description":"Select on wake. Stop an active worker before changing its model. I2V requires an image, T2V accepts text only."},
+                    "fps":{"type":"integer","enum":[16,24,30,48,60],"description":"Output rate. Omit for native 24 fps (5B) or 16 fps (A14B). 16 is available for A14B only."},
+                    "seed":{"type":"integer","minimum":0,"maximum":2147483647},
+                    "output_path":{"type":"string","description":"Absolute path to a new .mp4 file"}
                 }
             }
         },
@@ -443,6 +461,7 @@ fn infer_target_service(tool_name: &str, args: &Value) -> Option<ServiceId> {
     match tool_name {
         "colab_chat" => Some(ServiceId::QwenVl),
         "colab_generate_image" => Some(ServiceId::Flux),
+        "colab_generate_video" => Some(ServiceId::Video),
         "colab_generate_speech" => Some(ServiceId::TtsTr),
         _ => args
             .get("service")
@@ -570,6 +589,9 @@ async fn ensure_service_for_mcp(
                 if rt.status != ServiceStatus::Running {
                     true
                 } else if let Some(ref wanted) = model_id {
+                    if service == ServiceId::Video && rt.active_model_id.as_deref() != Some(wanted.as_str()) {
+                        return Err("Stop the video service before switching models".into());
+                    }
                     rt.active_model_id.as_deref() != Some(wanted.as_str())
                 } else {
                     false
@@ -1067,6 +1089,56 @@ async fn dispatch_tool(
                 }),
                 Some(recipe),
             ))
+        }
+        "colab_generate_video" => {
+            let path = std::path::Path::new(args["output_path"].as_str().ok_or("Missing output_path")?);
+            if !path.is_absolute() || path.extension().and_then(|ext| ext.to_str()) != Some("mp4")
+                || path.symlink_metadata().is_ok() || !path.parent().is_some_and(|dir| dir.is_dir()) {
+                return Err("Use a new absolute .mp4 path in an existing directory".into());
+            }
+            let mut payload = args.clone();
+            let fields = payload.as_object_mut().ok_or("Expected video arguments")?;
+            fields.remove("output_path");
+            if fields.contains_key("image") || fields.contains_key("model") {
+                return Err("Use image_path and model_id for video".into());
+            }
+            if let Some(model) = fields.remove("model_id") {
+                fields.insert("model".into(), model);
+            }
+            if let Some(input) = fields.remove("image_path") {
+                let (_, images) = parse_generate_image_extras(&json!({"reference_image_paths":[input]}))?;
+                fields.insert("image".into(), json!(images.first().ok_or("Empty image path")?));
+            }
+            let current = crate::video::current_model(state).await?;
+            let model = fields.get("model").and_then(Value::as_str).unwrap_or(&current).to_owned();
+            let running = state.services.read().await.get(&ServiceId::Video).is_some_and(|rt| {
+                matches!(rt.status, ServiceStatus::Starting | ServiceStatus::Running | ServiceStatus::Stopping)
+            });
+            if running && current != model {
+                return Err("Stop the video service before switching models".into());
+            }
+            let body = crate::video::parse_request(&serde_json::to_vec(&payload).map_err(|e| e.to_string())?, &model)?;
+            let port = ensure_service_for_mcp(state, ServiceId::Video, Some(model.clone()), None).await?;
+            let _inflight = state.begin_request(ServiceId::Video);
+            let response = match state.http_client.post(format!("http://127.0.0.1:{port}/v1/videos/generations"))
+                .timeout(Duration::from_secs(crate::video::TIMEOUT_SECS))
+                .header("content-type", "application/json").body(body)
+                .send().await {
+                    Ok(response) => response,
+                    Err(e) => return Err(mark_upstream_error(
+                        state, ServiceId::Video, format!("Video worker unavailable: {e}"),
+                    ).await),
+                };
+            if !response.status().is_success() {
+                return Err(format!("Video worker returned {}. Check Video service logs.", response.status()));
+            }
+            let clip: Value = response.json().await.map_err(|e| format!("Invalid video response: {e}"))?;
+            crate::video::save_mp4(path, clip["data"][0]["b64_json"].as_str().ok_or("Video worker returned no clip")?)?;
+            let recipe = json!({"tool":"colab_generate_video","service":"video","seed":clip["seed"],
+                "model_id":model,"frames":clip["source_frames"],"source_fps":clip["source_fps"],
+                "output_frames":clip["frames"],"fps":clip["fps"],"width":clip["width"],"height":clip["height"],
+                "has_reference":args.get("image_path").is_some()});
+            Ok((json!({"saved_path":path,"replay_recipe":recipe}), Some(recipe)))
         }
         "colab_generate_image" => {
             let prompt = args
@@ -1673,7 +1745,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mcp_initialize_and_tools_list_return_all_10_tools() {
+    async fn mcp_initialize_and_tools_list_return_all_tools() {
         let state = AppState::new(AppConfig::default());
 
         let init_req = JsonRpcRequest {
@@ -1700,7 +1772,7 @@ mod tests {
             .as_array()
             .unwrap()
             .clone();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
 
         // Call colab_status and verify audit record is saved
         let call_req = JsonRpcRequest {
@@ -1951,7 +2023,7 @@ mod tests {
             .collect();
         assert_eq!(add_enum, Value::Array(custom));
         assert!(!add_enum.as_array().unwrap().contains(&json!("blender")));
-        assert_eq!(add_enum.as_array().unwrap().len(), ServiceId::all().len() - 1);
+        assert_eq!(add_enum.as_array().unwrap().len(), ServiceId::all().len() - 2);
         assert!(tool("colab_start_service")["description"]
             .as_str()
             .unwrap()
@@ -2109,6 +2181,49 @@ mod tests {
         assert!(runs[0].result_preview.as_deref().unwrap().ends_with("..."));
 
         server_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn video_mcp_saves_reference_clip_without_echoing_bytes() {
+        use axum::{routing::{get, post}, Json, Router};
+        assert!(is_billable_or_action_tool("colab_generate_video"));
+        let app = Router::new()
+            .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
+            .route("/v1/videos/generations", post(|Json(req): Json<Value>| async move {
+                assert!(req["image"].as_str().unwrap().starts_with("iVBOR"));
+                assert_eq!(req["frames"], 49);
+                assert_eq!(req["fps"], 60);
+                assert_eq!(req["model"], "wan-2.2-i2v-a14b");
+                Json(json!({"data":[{"b64_json":base64::engine::general_purpose::STANDARD.encode(b"0000ftypmock")}],"seed":3,"frames":184,"fps":60,"source_frames":49,"source_fps":16}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+        let state = AppState::new(AppConfig::default());
+        {
+            let mut services = state.services.write().await;
+            let rt = services.get_mut(&ServiceId::Video).unwrap();
+            rt.active_model_id = Some("wan-2.2-i2v-a14b".into());
+            rt.status = ServiceStatus::Running;
+            rt.tunnel_connected = true;
+            rt.local_port = port;
+        }
+        let path = std::env::temp_dir().join(format!("{}.mp4", Uuid::new_v4()));
+        let input = path.with_extension("png");
+        std::fs::write(&input, b"\x89PNG\r\n\x1a\nmock").unwrap();
+        let args = json!({"prompt":"water", "frames":49, "fps":60, "model_id":"wan-2.2-i2v-a14b", "image_path":input, "output_path":path});
+        let mut other = args.clone();
+        other["model_id"] = json!("wan-2.2-ti2v-5b");
+        assert!(dispatch_tool(&state, "colab_generate_video", &other).await.unwrap_err().contains("Stop"));
+        let (value, _) = dispatch_tool(&state, "colab_generate_video", &args).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"0000ftypmock");
+        assert!(!value.to_string().contains("b64_json"));
+        assert_eq!(value["replay_recipe"]["frames"], 49);
+        assert_eq!(value["replay_recipe"]["output_frames"], 184);
+        assert!(dispatch_tool(&state, "colab_generate_video", &args).await.is_err());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(input).unwrap();
+        server.abort();
     }
 
     #[tokio::test]

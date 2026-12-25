@@ -352,6 +352,7 @@ pub fn pip_packages_for_service(service: ServiceId, model_id: &str, hf_repo: &st
     match service {
         ServiceId::QwenVl => requirements_to_pip_args(REQ_QWEN_VL),
         ServiceId::Flux => requirements_to_pip_args(REQ_FLUX),
+        ServiceId::Video => requirements_to_pip_args(include_str!("../../../colab-workers/requirements/video.txt")),
         ServiceId::TtsTr => {
             let lower = format!("{} {}", model_id.to_ascii_lowercase(), hf_repo.to_ascii_lowercase());
             let extra: &[&str] = if lower.contains("xtts") {

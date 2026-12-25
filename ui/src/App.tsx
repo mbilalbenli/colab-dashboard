@@ -22,6 +22,8 @@ import {
   resetTutorials,
   type TrayConfirmRequest,
 } from './api/tauri';
+import { invoke } from '@tauri-apps/api/core';
+import { VideoPlayground } from './components/VideoPlayground';
 import { TopBar } from './components/TopBar';
 import { QuickLaunchBar } from './components/QuickLaunchBar';
 import { DriveAuthBanner } from './components/DriveAuthBanner';
@@ -78,6 +80,7 @@ export { TOAST_DURATION_MS } from './app/useToast';
 
 export const App: React.FC = () => {
   const [view, setView] = useState<ViewId>('dashboard');
+  const [videoReference, setVideoReference] = useState<{ dataUrl: string; token: number } | null>(null);
   const [speechLanguage, setSpeechLanguage] = useState<string>();
   const viewRef = useRef<ViewId>(view);
   viewRef.current = view;
@@ -190,6 +193,7 @@ export const App: React.FC = () => {
         tab === 'dashboard' ||
         tab === 'chat' ||
         tab === 'flux' ||
+        tab === 'video' ||
         tab === 'tts' ||
         tab === 'machines' ||
         tab === 'models' ||
@@ -309,6 +313,7 @@ export const App: React.FC = () => {
     const map: Record<ServiceId, ModelEntry[]> = {
       qwen_vl: [],
       flux: [],
+      video: [],
       tts_tr: [],
       blender: [],
     };
@@ -687,6 +692,25 @@ export const App: React.FC = () => {
             </>
           )}
 
+          {state.services.video && (
+            <div hidden={view !== 'video'}>
+              <ViewErrorBoundary t={t} onBack={() => setView('dashboard')}>
+                <VideoPlayground
+                  apiBaseUrl={state.openai_base_url ?? state.api_base_url}
+                  apiKey={state.config.api_key}
+                  runtime={stoppingService.video ? { ...state.services.video, status: 'stopping' } : state.services.video}
+                  models={modelsByService.video}
+                  selectedModelId={state.config.services.video.selected_model_id}
+                  onSelectModel={(id) => rememberModel('video', id)}
+                  onStopService={() => void handleStopService('video')}
+                  language={state.config.language}
+                  reference={videoReference}
+                  onStartService={() => void handleStartService('video')}
+                  onExport={(base64) => invoke<string>('export_video', { base64 })}
+                />
+              </ViewErrorBoundary>
+            </div>
+          )}
           <ViewErrorBoundary key={view} t={t} onBack={() => setView('dashboard')}>
           <Suspense fallback={<ViewLoading t={t} view={view} />}>
             {view === 'chat' && (
@@ -711,6 +735,10 @@ export const App: React.FC = () => {
 
             {view === 'flux' && (
               <FluxPlayground
+                onAnimate={(dataUrl) => {
+                  setVideoReference((prev) => ({ dataUrl, token: (prev?.token ?? 0) + 1 }));
+                  navigate('video');
+                }}
                 apiBaseUrl={state.openai_base_url ?? state.api_base_url}
                 apiKey={state.config.api_key}
                 autoWake={state.config.auto_wake}
@@ -766,11 +794,7 @@ export const App: React.FC = () => {
                 onSpeechLanguageChange={setSpeechLanguage}
                 config={state.config}
                 catalog={state.catalog}
-                services={{
-                  qwen_vl: state.services.qwen_vl,
-                  flux: state.services.flux,
-                  tts_tr: state.services.tts_tr,
-                }}
+                services={state.services}
                 driveState={driveState}
                 t={t}
                 onAddCustomModel={handleAddCustomModel}

@@ -34,12 +34,14 @@ export function useServiceActions(
   const [busyService, setBusyService] = useState<Record<ServiceId, boolean>>({
     qwen_vl: false,
     flux: false,
+    video: false,
     tts_tr: false,
     blender: false,
   });
   const [stoppingService, setStoppingService] = useState<Record<ServiceId, boolean>>({
     qwen_vl: false,
     flux: false,
+    video: false,
     tts_tr: false,
     blender: false,
   });

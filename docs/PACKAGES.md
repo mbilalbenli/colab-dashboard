@@ -25,3 +25,9 @@ Prevents WebKit2GTK `<audio>` aborts on Linux when GStreamer plugins are absent:
 
 - **In-WebView `<audio>`:** GStreamer `gst-plugins-good` providing `autoaudiosink` (`libgstautodetect.so`) and `wavparse` (`libgstwavparse.so`), probed via `gst-inspect-1.0` (falls back to plugin directory `.so` scan).
 - **Native out-of-process fallback players:** `pw-play`, `paplay`, `ffplay`, `mpv`, `aplay` (WAV order); `ffplay`, `mpv`, `pw-play`, `paplay` (MP3 order).
+
+## Video Studio
+
+The video VM uses Diffusers, Transformers and Accelerate with Colab PyTorch.
+See colab-workers/requirements/video.txt for pins. imageio-ffmpeg supplies
+the H.264 encoder and the minterpolate filter. The worker test environment pins the same FFmpeg distribution.
