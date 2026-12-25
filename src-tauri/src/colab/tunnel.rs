@@ -589,7 +589,7 @@ pub(super) async fn spawn_http_proxy_tunnel_fallback(
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", local_port))
         .await
         .map_err(|e| format!("Failed binding local proxy port 127.0.0.1:{local_port}: {e}"))?;
-    let client = state.http_client.clone();
+    let client = state.inference_client(service).clone();
     let app = axum::Router::new().fallback(axum::routing::any(
         move |req: axum::extract::Request| {
             let client = client.clone();

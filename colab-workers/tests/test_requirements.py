@@ -9,6 +9,11 @@ LINE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,_-]+\])?"
     r"((==|>=|<=|~=|!=|<|>)[A-Za-z0-9.*+!]+(,(==|>=|<=|~=|!=|<|>)[A-Za-z0-9.*+!]+)*)?$"
 )
+# The official HyperFlow package is Git-only. Require its exact repository
+# and a full immutable revision, never a floating branch or other URL.
+FLASH_REQUIREMENT = re.compile(
+    r"hyperflow-h3-flash @ git\+https://github\.com/Video-Rebirth/hyperflow-h3-flash\.git@[0-9a-f]{40}"
+)
 FORBIDDEN = {"torch", "torchvision", "torchaudio"}
 
 
@@ -33,6 +38,9 @@ def test_every_requirement_file_is_wired_into_worker_rs():
 def test_requirement_lines_parse_and_avoid_torch():
     for f in REQ_DIR.glob("*.txt"):
         for line in _reqs(f):
+            if f.name == "video_flash.txt":
+                assert FLASH_REQUIREMENT.fullmatch(line), line
+                continue
             assert LINE.match(line), f"{f.name}: bad requirement {line!r}"
             name = re.split(r"[\[=<>!~]", line)[0].lower()
             assert name not in FORBIDDEN, f"{f.name}: {name} must stay Colab's"

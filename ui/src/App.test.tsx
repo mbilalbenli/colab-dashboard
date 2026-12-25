@@ -125,6 +125,13 @@ function buildDashboard(overrides: Partial<DashboardState> = {}): DashboardState
           idle_timeout_minutes: 15,
           local_port: 18003,
         },
+        video: {
+          selected_model_id: 'wan-2.2-ti2v-5b',
+          gpu: 'A100',
+          high_mem: false,
+          idle_timeout_minutes: 15,
+          local_port: 18005,
+        },
         blender: {
           selected_model_id: 'blender-5.2-lts',
           gpu: 'L4',
@@ -164,6 +171,17 @@ function buildDashboard(overrides: Partial<DashboardState> = {}): DashboardState
         session_name: 'colabdash-tts_tr',
         active_model_id: null,
         local_port: 18003,
+        started_at: null,
+        last_activity_at: null,
+        error_message: null,
+        tunnel_connected: false,
+      },
+      video: {
+        service: 'video',
+        status: 'sleeping',
+        session_name: 'colabdash-video',
+        active_model_id: null,
+        local_port: 18005,
         started_at: null,
         last_activity_at: null,
         error_message: null,
@@ -416,7 +434,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getAllByTestId('service-drive-indicator')).toHaveLength(3);
+      expect(screen.getAllByTestId('service-drive-indicator')).toHaveLength(4);
     });
     expect(screen.getAllByTestId('service-drive-indicator')[0]).toHaveTextContent('Drive: Disabled');
 
@@ -1044,7 +1062,7 @@ describe('App Tauri IPC & Live Events Integration', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getAllByTestId('service-drive-indicator')).toHaveLength(3);
+      expect(screen.getAllByTestId('service-drive-indicator')).toHaveLength(4);
     });
 
     act(() => {

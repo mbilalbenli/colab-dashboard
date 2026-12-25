@@ -67,12 +67,12 @@ def test_t0_02_xvfb_launch_health_and_services_status(
     assert r_health.status_code == 200
     health = r_health.json()
     assert health["status"] == "ok"
-    assert set(health["services"].keys()) == {"qwen_vl", "flux", "tts_tr", "blender"}
+    assert set(health["services"].keys()) == {"qwen_vl", "flux", "tts_tr", "video", "blender"}
 
     r_status = httpx.get(f"{dash.api_base}/v1/services/status", timeout=3.0)
     assert r_status.status_code == 200
     services = r_status.json()["services"]
-    for sid in ("qwen_vl", "flux", "tts_tr", "blender"):
+    for sid in ("qwen_vl", "flux", "tts_tr", "video", "blender"):
         assert services[sid]["status"] == "sleeping"
 
 
@@ -91,13 +91,14 @@ def test_t0_03_gateway_v1_models_and_mcp_http_endpoints(
     assert r_mcp_info.status_code == 200
     info = r_mcp_info.json()
     assert info["name"] == "colab-dashboard"
-    assert info["tools_count"] == 10
+    assert info["tools_count"] == 11
 
     tools_list = dash.mcp_rpc("tools/list")
     tool_names = {t["name"] for t in tools_list["result"]["tools"]}
     assert "colab_status" in tool_names
     assert "colab_chat" in tool_names
-    assert len(tool_names) == 10
+    assert "colab_generate_video" in tool_names
+    assert len(tool_names) == 11
 
 
 @pytest.mark.tier0
@@ -129,7 +130,7 @@ def test_t0_04_mcp_stdio_bridge_initialize_and_tools_list(
     assert responses[0]["id"] == 1
     assert responses[0]["result"]["protocolVersion"] == "2025-03-26"
     assert responses[1]["id"] == 2
-    assert len(responses[1]["result"]["tools"]) == 10
+    assert len(responses[1]["result"]["tools"]) == 11
     assert responses[2]["id"] == 3
     assert responses[2]["result"].get("isError") is not True
 

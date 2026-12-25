@@ -31,3 +31,11 @@ The hierarchy below describes the existing React components and the controls the
 | Template | [MachinesPage](../ui/src/components/MachinesPage.tsx) | Lists machines across accounts, owns the `DarkSelect` account filter, active-account stop permissions, read-only markers and credit history refresh on account switch. |
 | Organism | `MachineCard` (inside MachinesPage) | Shows origin/account badges, live load meters, uptime and either Stop (active account) or the read-only marker (other accounts). |
 | Atom | [DarkSelect](../ui/src/components/DarkSelect.tsx) | Account filter options with per-account machine count badges (`All accounts` shows the total). |
+
+## VideoPlayground
+
+The Video Studio view accepts a tokenized reference from FluxPlayground or a
+local image, keeps generation state during navigation and delegates file export
+to the desktop via onExport. ServiceCard and VideoPlayground control the same video VM.
+The GPU selector shares per-model choices with ServiceCard. VideoPlayground
+offers the selected model's input types, native sizes, durations and frame rates.

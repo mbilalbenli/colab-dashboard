@@ -1079,7 +1079,7 @@ def test_models_catalog_json_f8_invariants():
 
     catalog_path = Path(__file__).resolve().parent.parent / "models_catalog.json"
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-    assert len(catalog) == 25
+    assert len(catalog) == 32
     ids = [e["id"] for e in catalog]
     assert len(ids) == len(set(ids))
     repos = {e["hf_repo"] for e in catalog}
@@ -1089,7 +1089,7 @@ def test_models_catalog_json_f8_invariants():
     assert all(not e.get("uncensored") for e in catalog)
 
     defaults = [e for e in catalog if e.get("is_default")]
-    assert {e["id"] for e in defaults} == {"qwen38-27b", "krea-2-turbo-standard"}
+    assert {e["id"] for e in defaults} == {"qwen38-27b", "krea-2-turbo-standard", "wan-2.2-ti2v-5b"}
     assert not any(e.get("uncensored") for e in defaults)
 
     # `name` is a required Rust field: one entry without it makes the app silently fall back to
@@ -1098,6 +1098,14 @@ def test_models_catalog_json_f8_invariants():
     for e in catalog:
         assert isinstance(e.get("name"), str) and e["name"].strip(), e["id"]
         assert base_keys <= set(e), (e["id"], base_keys - set(e))
+
+    videos = {e["id"]: e for e in catalog if e["service"] == "video"}
+    from video_server import MODELS
+    assert {key: entry["hf_repo"] for key, entry in videos.items()} == {
+        key: spec.repo for key, spec in MODELS.items()
+    }
+    assert all(not entry["custom_allowed"] for entry in videos.values())
+    assert not videos["wan-2.2-t2v-a14b"]["supports_image_reference"]
 
     # Blender builds: pinned allowlist, never the default, never user-extendable, same key set
     # as the first entry (no Flux-only keys).
@@ -1113,7 +1121,7 @@ def test_models_catalog_json_f8_invariants():
 
     for e in catalog:
         assert len(e["hf_repo"].split("/")) == 2
-        assert e["recommended_gpu"] in ("T4", "L4", "A100", "H100")
+        assert e["recommended_gpu"] in ("T4", "L4", "A100", "H100", "G4")
         assert e["vram_gb"] > 0
         assert e["description_en"].strip()
         assert e["description_tr"].strip()

@@ -72,6 +72,7 @@ pub(crate) fn service_label(service: ServiceId, is_tr: bool) -> &'static str {
         (ServiceId::TtsTr, true) => "Türkçe TTS",
         (ServiceId::TtsTr, false) => "Turkish TTS",
         (ServiceId::Blender, _) => "Blender 3D",
+        (ServiceId::Video, _) => "Video",
     }
 }
 

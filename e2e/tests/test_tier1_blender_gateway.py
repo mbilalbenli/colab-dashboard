@@ -42,12 +42,12 @@ def booted(start_blender_app, blender_vm):
     return dp, gw
 
 
-def test_t1_blender_01_four_services_listed_and_gateway_starts_the_vm(start_blender_app, blender_vm, shim_bus):
-    """/health and /v1/services/status carry all four services; /start boots the worker."""
+def test_t1_blender_01_five_services_listed_and_gateway_starts_the_vm(start_blender_app, blender_vm, shim_bus):
+    """/health and /v1/services/status carry all five services. /start boots the worker."""
     blender_vm.start_worker()
     dp = start_blender_app(extra_env=FAST_WATCHDOG)
     health = httpx.get(f"{dp.api_base}/health", timeout=5).json()
-    assert set(health["services"]) == {"qwen_vl", "flux", "tts_tr", "blender"}
+    assert set(health["services"]) == {"qwen_vl", "flux", "tts_tr", "video", "blender"}
     assert health["services"]["blender"]["status"] == "sleeping"
 
     gw = Gateway(dp)
@@ -65,7 +65,7 @@ def test_t1_blender_01_four_services_listed_and_gateway_starts_the_vm(start_blen
 
     health = httpx.get(f"{dp.api_base}/health", timeout=5).json()
     assert health["services"]["blender"]["status"] == "running"
-    for other in ("qwen_vl", "flux", "tts_tr"):
+    for other in ("qwen_vl", "flux", "tts_tr", "video"):
         assert health["services"][other]["status"] == "sleeping"
 
     # A second start while Running is a no-op answered with 200.

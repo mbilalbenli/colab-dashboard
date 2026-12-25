@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub enum ServiceId {
     QwenVl,
     Flux,
+    Video,
     TtsTr,
     /// Headless Blender (bpy) on a GPU VM, driven through `/blender/v1/*` and the
     /// `colab-blender` CLI. Not an inference service: it is never exposed on `/v1/models`.
@@ -15,10 +16,11 @@ pub enum ServiceId {
 }
 
 impl ServiceId {
-    pub fn all() -> [ServiceId; 4] {
+    pub fn all() -> [ServiceId; 5] {
         [
             ServiceId::QwenVl,
             ServiceId::Flux,
+            ServiceId::Video,
             ServiceId::TtsTr,
             ServiceId::Blender,
         ]
@@ -27,13 +29,14 @@ impl ServiceId {
     /// Services whose catalog may be extended with user-supplied Hugging Face models. Blender
     /// runs only the pinned, checksum-verified builds in [`BLENDER_ALLOWED_HF_REPOS`].
     pub fn accepts_custom_models(&self) -> bool {
-        !matches!(self, ServiceId::Blender)
+        !matches!(self, ServiceId::Blender | ServiceId::Video)
     }
 
     pub fn as_str(&self) -> &'static str {
         match self {
             ServiceId::QwenVl => "qwen_vl",
             ServiceId::Flux => "flux",
+            ServiceId::Video => "video",
             ServiceId::TtsTr => "tts_tr",
             ServiceId::Blender => "blender",
         }
@@ -47,6 +50,7 @@ impl ServiceId {
         match self {
             ServiceId::QwenVl => "qwen_vl_server.py",
             ServiceId::Flux => "flux_server.py",
+            ServiceId::Video => "video_server.py",
             ServiceId::TtsTr => "tts_turkish_server.py",
             ServiceId::Blender => "blender_server.py",
         }
@@ -58,6 +62,7 @@ impl ServiceId {
             ServiceId::Flux => 18002,
             ServiceId::TtsTr => 18003,
             ServiceId::Blender => 18004,
+            ServiceId::Video => 18005,
         }
     }
 
@@ -70,6 +75,7 @@ impl ServiceId {
             "qwen_vl" | "qwen-vl" | "qwen" | "chat" => Some(ServiceId::QwenVl),
             "flux" | "image" | "images" => Some(ServiceId::Flux),
             "tts_tr" | "tts-tr" | "tts" | "speech" => Some(ServiceId::TtsTr),
+            "video" | "wan" => Some(ServiceId::Video),
             "blender" | "3d" | "bpy" => Some(ServiceId::Blender),
             _ => None,
         }
@@ -278,6 +284,16 @@ impl ServiceConfig {
                 mount_drive: None,
                 model_gpus: Default::default(),
             },
+            ServiceId::Video => Self {
+                selected_model_id: "wan-2.2-ti2v-5b".to_string(),
+                gpu: GpuType::A100,
+                high_mem: false,
+                idle_timeout_minutes: 5,
+                local_port: service.default_local_port(),
+                retry_gpus: Vec::new(),
+                mount_drive: None,
+                model_gpus: Default::default(),
+            },
             ServiceId::TtsTr => Self {
                 selected_model_id: "coqui-xtts-v2-tr".to_string(),
                 gpu: GpuType::T4,
@@ -318,6 +334,9 @@ pub fn is_allowed_blender_repo(hf_repo: &str) -> bool {
 /// Error for registering a custom model on a service that only runs built-in builds
 /// (classified as `BLENDER_MODEL_NOT_ALLOWED`).
 pub fn custom_model_not_allowed_message(service: ServiceId) -> String {
+    if service == ServiceId::Video {
+        return "Video supports only built-in video models.".to_string();
+    }
     format!(
         "{}: custom models cannot be added for `{service}`; only the built-in Blender LTS builds ({}) can run.",
         crate::errors::BLENDER_MODEL_NOT_ALLOWED_PREFIX,
@@ -911,6 +930,14 @@ pub(crate) const EMBEDDED_WORKER_FILES: &[(&str, &str)] = &[
         include_str!("../../colab-workers/flux_server.py"),
     ),
     (
+        "sana_adapter.py",
+        include_str!("../../colab-workers/sana_adapter.py"),
+    ),
+    (
+        "video_server.py",
+        include_str!("../../colab-workers/video_server.py"),
+    ),
+    (
         "tts_turkish_server.py",
         include_str!("../../colab-workers/tts_turkish_server.py"),
     ),
@@ -1094,6 +1121,9 @@ pub fn load_merged_catalog(custom_models: &[ModelEntry]) -> Vec<ModelEntry> {
         }
     }
     for custom in custom_models {
+        if custom.service == ServiceId::Video || crate::video::MODELS.contains(&custom.id.as_str()) {
+            continue;
+        }
         let mut entry = custom.clone();
         entry.is_custom = true;
         if let Some(existing) = catalog.iter_mut().find(|m| m.id == entry.id) {
@@ -1107,7 +1137,7 @@ pub fn load_merged_catalog(custom_models: &[ModelEntry]) -> Vec<ModelEntry> {
 
 fn append_local_models(catalog: &mut Vec<ModelEntry>, entries: Vec<ModelEntry>) {
     for mut entry in entries {
-        if entry.id.trim().is_empty() || entry.service == ServiceId::Blender
+        if entry.id.trim().is_empty() || !entry.service.accepts_custom_models()
             || catalog.iter().any(|m| m.id == entry.id) {
             continue;
         }
@@ -1139,7 +1169,7 @@ pub fn parse_catalog_json(raw: &str) -> Result<Vec<ModelEntry>, serde_json::Erro
 }
 
 fn fallback_catalog() -> Vec<ModelEntry> {
-    vec![
+    let mut entries = vec![
         ModelEntry {
             id: "qwen38-27b".to_string(),
             service: ServiceId::QwenVl,
@@ -1268,7 +1298,11 @@ fn fallback_catalog() -> Vec<ModelEntry> {
             "Headless Blender 4.5.17 LTS backup build with GPU Cycles.",
             "GPU Cycles destekli başsız Blender 4.5.17 LTS yedek sürümü.",
         ),
-    ]
+    ];
+    if let Ok(shipped) = parse_catalog_json(include_str!("../../colab-workers/models_catalog.json")) {
+        entries.extend(shipped.into_iter().filter(|m| m.service == ServiceId::Video));
+    }
+    entries
 }
 
 fn blender_fallback_entry(
@@ -1561,7 +1595,7 @@ mod tests {
         let dir = resolve_workers_dir(Some(&home), Some(&exe), &dest)
             .expect("worker files must be available outside a repo checkout");
         let mut required: Vec<&str> = ServiceId::all().iter().map(|s| s.worker_script()).collect();
-        required.extend(["cache_staging.py", "models_catalog.json"]);
+        required.extend(["sana_adapter.py", "cache_staging.py", "models_catalog.json"]);
         for name in required {
             let on_disk = std::fs::read_to_string(dir.join(name)).unwrap();
             let embedded = EMBEDDED_WORKER_FILES
@@ -1625,7 +1659,7 @@ mod tests {
         assert_eq!(loaded.mcp_port, 9002);
         assert_eq!(loaded.daily_cu_limit, Some(25.0));
         assert_eq!(loaded.language, "en");
-        assert_eq!(loaded.services.len(), 4);
+        assert_eq!(loaded.services.len(), 5);
 
         let _ = std::fs::remove_file(&tmp);
     }
@@ -1920,7 +1954,7 @@ mod tests {
 
     #[test]
     fn blender_service_id_strings_aliases_and_defaults() {
-        assert_eq!(ServiceId::all().len(), 4);
+        assert_eq!(ServiceId::all().len(), 5);
         assert_eq!(ServiceId::Blender.as_str(), "blender");
         assert_eq!(ServiceId::Blender.session_name(), "colabdash-blender");
         assert_eq!(ServiceId::Blender.worker_script(), "blender_server.py");
@@ -1932,7 +1966,7 @@ mod tests {
         assert!(!ServiceId::Blender.accepts_custom_models());
         assert!(ServiceId::all()
             .iter()
-            .filter(|s| **s != ServiceId::Blender)
+            .filter(|s| !matches!(s, ServiceId::Blender | ServiceId::Video))
             .all(ServiceId::accepts_custom_models));
 
         let cfg = ServiceConfig::default_for(ServiceId::Blender);
@@ -1978,7 +2012,7 @@ mod tests {
         )
         .unwrap();
         let loaded = AppConfig::load_from_path(&path);
-        assert_eq!(loaded.services.len(), 4);
+        assert_eq!(loaded.services.len(), 5);
         assert_eq!(loaded.services[&ServiceId::TtsTr].idle_timeout_minutes, 7);
         let blender = &loaded.services[&ServiceId::Blender];
         let expected = ServiceConfig::default_for(ServiceId::Blender);
@@ -2037,7 +2071,13 @@ mod tests {
     fn shipped_catalog_parses_with_blender_entries_and_is_used_instead_of_fallback() {
         let shipped = parse_catalog_json(include_str!("../../colab-workers/models_catalog.json"))
             .expect("models_catalog.json must parse; a missing `name` drops the whole file");
-        assert_eq!(shipped.len(), 25);
+        assert_eq!(shipped.len(), 32);
+        let video: Vec<_> = shipped.iter().filter(|m| m.service == ServiceId::Video).collect();
+        assert_eq!(video.len(), crate::video::MODELS.len());
+        assert_eq!(video.iter().filter(|m| m.is_default).count(), 1);
+        for id in crate::video::MODELS {
+            assert!(video.iter().any(|m| m.id == id && !m.custom_allowed));
+        }
         assert!(shipped.iter().all(|m| !m.uncensored));
         let blender: Vec<&ModelEntry> =
             shipped.iter().filter(|m| m.service == ServiceId::Blender).collect();

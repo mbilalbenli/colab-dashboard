@@ -1,0 +1,1 @@
+hyperflow-h3-flash @ git+https://github.com/Video-Rebirth/hyperflow-h3-flash.git@dc67ea77de7795a570a41f98dc97e48f66a5828b

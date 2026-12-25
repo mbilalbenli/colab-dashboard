@@ -231,6 +231,13 @@ def default_ui_dashboard_state(api_port: int = 8765, mcp_port: int = 8766) -> Di
                     "idle_timeout_minutes": 15,
                     "local_port": 18003,
                 },
+                "video": {
+                    "selected_model_id": "wan-2.2-ti2v-5b",
+                    "gpu": "A100",
+                    "high_mem": False,
+                    "idle_timeout_minutes": 5,
+                    "local_port": 18005,
+                },
                 "blender": {
                     "selected_model_id": blender_default,
                     "gpu": "L4",
@@ -292,6 +299,27 @@ def default_ui_dashboard_state(api_port: int = 8765, mcp_port: int = 8766) -> Di
                 "session_name": "colabdash-tts_tr",
                 "active_model_id": None,
                 "local_port": 18003,
+                "started_at": None,
+                "last_activity_at": None,
+                "error_message": None,
+                "tunnel_connected": False,
+                "resources": None,
+                "progress": {
+                    "stage": "idle",
+                    "stage_index": 0,
+                    "stage_total": 8,
+                    "percent": None,
+                    "detail": None,
+                    "last_log_line": None,
+                    "updated_at": None,
+                },
+            },
+            "video": {
+                "service": "video",
+                "status": "sleeping",
+                "session_name": "colabdash-video",
+                "active_model_id": None,
+                "local_port": 18005,
                 "started_at": None,
                 "last_activity_at": None,
                 "error_message": None,
@@ -752,7 +780,7 @@ class UiBridgeSession:
                 "stdio_command": "colab-dashboard",
                 "stdio_args": ["--mcp"],
                 "config_snippet_json": "{}",
-                "tools_count": 10,
+                "tools_count": 11,
             }
         if cmd == "refresh_usage":
             return copy.deepcopy(self.state["usage"])

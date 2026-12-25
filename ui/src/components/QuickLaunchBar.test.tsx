@@ -39,6 +39,17 @@ function makeServices(): Record<ServiceId, ServiceRuntimeState> {
       error_message: null,
       tunnel_connected: false,
     },
+    video: {
+      service: 'video',
+      status: 'sleeping',
+      session_name: 'colabdash-video',
+      active_model_id: null,
+      local_port: 18005,
+      started_at: null,
+      last_activity_at: null,
+      error_message: null,
+      tunnel_connected: false,
+    },
     blender: {
       service: 'blender',
       status: 'sleeping',

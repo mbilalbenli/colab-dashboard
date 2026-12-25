@@ -39,3 +39,11 @@ Name the repository in the trash confirmation and warn that the next start may d
 - Put the account filter in the machines toolbar beside Live load and Refresh (use `DarkSelect`, hidden when fewer than two accounts). Options show account label/email with an active tag on the active account and a count badge; "All accounts" shows the total active machine count.
 - In the All-accounts view show a muted account badge on each card so ownership is clear. Do not aggregate credits across accounts; the credit card remains active-account scoped.
 - Non-active account machines are read-only: show a muted lock/label instead of a Stop button and expose the reason in the tooltip. Only the active account's cards use the destructive Stop button.
+
+## Video Studio
+
+The film icon identifies the video service and image-to-video handoff. Portrait,
+square and landscape previews retain the selected aspect ratio. Export actions
+operate on the rendered clip without requesting another generation.
+The rate selector distinguishes source playback from interpolated output.
+The Models page lists the built-in video models separately from custom imports.

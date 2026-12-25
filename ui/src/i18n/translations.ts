@@ -31,6 +31,7 @@ export interface Translations {
     dashboard: string;
     chat: string;
     flux: string;
+    video: string;
     tts: string;
     router: string;
     mcp: string;
@@ -391,6 +392,7 @@ export interface Translations {
     openAccountSettings: string;
     qwen_vl: { title: string };
     flux: { title: string };
+    video: { title: string };
     tts_tr: { title: string };
     blender: { title: string };
     model: string;
@@ -1054,6 +1056,7 @@ export const translations: Record<Language, Translations> = {
       dashboard: 'Kontrol Paneli',
       chat: 'Sohbet & Görüş',
       flux: 'Görsel Stüdyosu',
+      video: 'Video Stüdyosu',
       tts: 'Seslendirme',
       router: 'Router & API',
       mcp: 'MCP',
@@ -1421,6 +1424,7 @@ export const translations: Record<Language, Translations> = {
       openAccountSettings: 'Hesap ayarlarını aç',
       qwen_vl: { title: 'Sohbet & Görüş' },
       flux: { title: 'Görsel Stüdyosu' },
+      video: { title: 'Video Stüdyosu' },
       tts_tr: { title: 'Seslendirme' },
       blender: { title: 'Blender 3D' },
       model: 'Model',
@@ -2130,6 +2134,7 @@ export const translations: Record<Language, Translations> = {
       dashboard: 'Dashboard',
       chat: 'Chat & Vision',
       flux: 'Image Studio',
+      video: 'Video Studio',
       tts: 'Text to Speech',
       router: 'Router & API',
       mcp: 'MCP',
@@ -2497,6 +2502,7 @@ export const translations: Record<Language, Translations> = {
       openAccountSettings: 'Open account settings',
       qwen_vl: { title: 'Chat & Vision' },
       flux: { title: 'Image Studio' },
+      video: { title: 'Video Studio' },
       tts_tr: { title: 'Text to Speech' },
       blender: { title: 'Blender 3D' },
       model: 'Model',

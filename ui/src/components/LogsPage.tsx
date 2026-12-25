@@ -52,6 +52,7 @@ export const LogsPage: React.FC<LogsPageProps> = ({ logs, t, onClearLogs }) => {
     { value: 'all', label: t.logsPage.allServices },
     { value: 'qwen_vl', label: t.services.qwen_vl.title },
     { value: 'flux', label: t.services.flux.title },
+    { value: 'video', label: t.services.video.title },
     { value: 'tts_tr', label: t.services.tts_tr.title },
     { value: 'blender', label: t.services.blender.title },
     { value: 'system', label: t.logsPage.systemService },

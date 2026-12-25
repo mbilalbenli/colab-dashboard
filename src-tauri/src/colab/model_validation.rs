@@ -85,7 +85,7 @@ pub fn is_valid_format_for_service(service: ServiceId, format: &str) -> bool {
         ServiceId::TtsTr => {
             format == FORMAT_VITS_SAFETENSORS || format == FORMAT_PIPER_ONNX
         }
-        ServiceId::Blender => false,
+        ServiceId::Blender | ServiceId::Video => false,
     }
 }
 
@@ -207,7 +207,7 @@ pub fn recommend_gpu_from_bytes(
     }
     match service {
         ServiceId::QwenVl => (Some(GpuType::L4), 16.0),
-        ServiceId::Flux => (Some(GpuType::A100), 24.0),
+        ServiceId::Flux | ServiceId::Video => (Some(GpuType::A100), 24.0),
         ServiceId::TtsTr => (Some(GpuType::T4), 4.0),
         ServiceId::Blender => (Some(GpuType::L4), 8.0),
     }
@@ -231,7 +231,7 @@ pub fn is_allowed_hf_file(service: ServiceId, path: &str) -> bool {
             has_extension(&lower, SAFE_HF_EXTENSIONS_TRANSFORMERS_DIFFUSERS)
         }
         ServiceId::TtsTr => has_extension(&lower, SAFE_HF_EXTENSIONS_TTS),
-        ServiceId::Blender => false,
+        ServiceId::Blender | ServiceId::Video => false,
     }
 }
 
@@ -437,7 +437,7 @@ pub fn validate_model_files(input: ModelFilesValidationInput<'_>) -> ModelInspec
                 sample_files.extend(safetensor_files.iter().take(5).cloned());
             }
         }
-        ServiceId::Blender => {}
+        ServiceId::Blender | ServiceId::Video => {}
     }
 
     if let Some(fmt) = detected_format {
@@ -485,6 +485,7 @@ pub fn validate_model_files(input: ModelFilesValidationInput<'_>) -> ModelInspec
         ServiceId::TtsTr => {
             "TTS models require either a VITS Transformers directory (config.json + .safetensors) or Piper ONNX files (.onnx + .onnx.json)."
         }
+        ServiceId::Video => "Custom models are not supported for Video.",
         ServiceId::Blender => "Custom models are not supported for Blender.",
     };
 

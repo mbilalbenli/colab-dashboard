@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Cloud,
   File as FileIcon,
+  Film,
   Folder,
   HardDrive,
   Image as ImageIcon,
@@ -56,19 +57,22 @@ import { GPU_OPTIONS } from './settings/shared';
 const WIZARD_STEPS = ['service', 'source', 'details', 'review'] as const;
 type WizardStep = (typeof WIZARD_STEPS)[number];
 
+const CATALOG_SERVICES = [...INFERENCE_SERVICE_IDS, 'video'] as const;
+export type CatalogService = (typeof CATALOG_SERVICES)[number];
+
 type SourceFilter = 'all' | ModelSource;
 
 interface ModelsPageProps {
   config: AppConfig;
   catalog: ModelEntry[];
-  services: Record<InferenceServiceId, ServiceRuntimeState>;
+  services: Record<CatalogService, ServiceRuntimeState>;
   speechLanguage?: string;
   onSpeechLanguageChange?: (code: string) => void;
   driveState?: DriveConnectionState;
   t: Translations;
   onAddCustomModel: (model: ModelEntry) => Promise<void>;
   onRemoveCustomModel: (modelId: string) => Promise<void>;
-  onSelectModelForService: (service: InferenceServiceId, modelId: string, saved?: ModelEntry) => void;
+  onSelectModelForService: (service: CatalogService, modelId: string, saved?: ModelEntry) => void;
   onOpenDriveSettings: () => void;
   onOpenHfSettings: () => void;
 }
@@ -113,12 +117,14 @@ function rejectionText(inspection: ModelInspectionResult, t: Translations): stri
     : t.models.wizard.rejections.unsupported_format;
 }
 
-function serviceIcon(service: InferenceServiceId, size = 16): React.ReactNode {
+function serviceIcon(service: CatalogService, size = 16): React.ReactNode {
   switch (service) {
     case 'qwen_vl':
       return <MessageSquare size={size} aria-hidden="true" />;
     case 'flux':
       return <ImageIcon size={size} aria-hidden="true" />;
+    case 'video':
+      return <Film size={size} aria-hidden="true" />;
     case 'tts_tr':
       return <Volume2 size={size} aria-hidden="true" />;
   }
@@ -161,7 +167,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
   const m = t.models;
   const w = t.models.wizard;
 
-  const [tab, setTab] = useState<InferenceServiceId>('qwen_vl');
+  const [tab, setTab] = useState<CatalogService>('qwen_vl');
   const [filter, setFilter] = useState<SourceFilter>('all');
   const [query, setQuery] = useState('');
   const [lang, setLang] = useState('all');
@@ -253,7 +259,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
     setWizardOpen(nextOpen);
     setEditingId(null);
     setStep('service');
-    setService(tab);
+    setService(tab === 'video' ? 'qwen_vl' : tab);
     setSource(filter === 'google_drive' ? 'google_drive' : 'hugging_face');
     setModelLanguage('');
     setHfRepo('');
@@ -499,6 +505,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
         <button
           type="button"
           className={wizardOpen ? 'btn' : 'btn btn-primary'}
+          hidden={tab === 'video' && !wizardOpen}
           data-testid="models-toggle-wizard"
           onClick={() => (wizardOpen ? resetWizard(false) : openAddWizard())}
         >
@@ -1194,10 +1201,10 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
       {!wizardOpen && (
         <>
           <div className="catalog-services" role="group" aria-label={w.chooseService}>
-            {INFERENCE_SERVICE_IDS.map(sid => (
+            {CATALOG_SERVICES.map(sid => (
               <button key={sid} type="button" aria-pressed={tab === sid}
                 data-testid={`catalog-${sid}`}
-                onClick={() => { setTab(sid); setQuery(''); }}>
+                onClick={() => { setTab(sid); setQuery(''); if (sid === 'video') setFilter('all'); }}>
                 {serviceIcon(sid)}
                 {t.services[sid].title}
               </button>
@@ -1206,7 +1213,7 @@ export const ModelsPage: React.FC<ModelsPageProps> = ({
 
           <div className="catalog-tools">
             <div className="catalog-sources" role="group" aria-label={w.chooseSource}>
-              {(['all', 'hugging_face', 'google_drive'] as const).map(id => (
+              {tab !== 'video' && (['all', 'hugging_face', 'google_drive'] as const).map(id => (
                 <button key={id} type="button" aria-pressed={filter === id}
                   onClick={() => setFilter(id)}>
                   {sourceLabels[id]}

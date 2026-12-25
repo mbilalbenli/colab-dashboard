@@ -1093,6 +1093,11 @@ async fn start_service_impl(
     }
 
     let catalog = state.get_catalog().await;
+    if service == ServiceId::Video && !catalog.iter().any(|m| {
+        m.service == service && (m.id == desired_model_id || m.hf_repo == desired_model_id)
+    }) {
+        return Err("Unknown video model. Choose a built-in video model.".into());
+    }
     let model = catalog
         .iter()
         .find(|m| m.id == desired_model_id && m.service == service)
@@ -1103,6 +1108,10 @@ async fn start_service_impl(
         .cloned()
         .ok_or_else(|| format!("No model found in catalog for service {service}"))?;
     check_blender_model_allowed(service, &model)?;
+    // Adoption checks the selected machine's actual VRAM in adopt_machine_for_service.
+    if machine_id.is_none() {
+        crate::video::check_gpu(&model, desired_gpu)?;
+    }
     if model.is_drive_source() {
         let raw_drive = model
             .effective_drive_path()
@@ -1840,6 +1849,9 @@ async fn start_service_inner(
             )
         };
         // The fallback GPUs the user currently allows. Re-read from the config every round.
+        let video_model = catalog.iter().find(|m| {
+            service == ServiceId::Video && m.service == service && m.id == active_model_id
+        });
         let mut allowed_retry_gpus: Vec<GpuType> = retry_gpus.to_vec();
         let mut provision_plan = build_gpu_provision_plan(
             active_desired_gpu,
@@ -1875,11 +1887,18 @@ async fn start_service_inner(
 
         let (poll_rounds, unlimited_rounds, round_cooldown_secs) = {
             let cfg = state.config.read().await;
-            let unlimited = cfg.provision_retry_rounds == 0;
+            // Unattended video jobs must return control to the API client on persistent 503s.
+            // Keep the user's explicit finite budgets and the desktop's manual cancellation.
+            let budget = if service == ServiceId::Video && !interactive && cfg.provision_retry_rounds == 0 {
+                3
+            } else {
+                cfg.provision_retry_rounds
+            };
+            let unlimited = budget == 0;
             let rounds = if unlimited {
                 usize::MAX
             } else {
-                usize::try_from(cfg.provision_retry_rounds.clamp(1, 500)).unwrap_or(12)
+                usize::try_from(budget.clamp(1, 500)).unwrap_or(12)
             };
             (
                 rounds,
@@ -1937,6 +1956,11 @@ async fn start_service_inner(
             let mut attempted_this_round = false;
             for attempt_idx in 0..plan_len {
                 let (attempt_gpu, attempt_hm) = provision_plan[attempt_idx];
+                // Re-check each candidate, including fallbacks approved while waiting for capacity.
+                if video_model.is_some_and(|m| crate::video::check_gpu(m, attempt_gpu).is_err()) {
+                    skipped_attempts.insert((attempt_gpu, attempt_hm));
+                    continue;
+                }
                 if skipped_attempts.contains(&(attempt_gpu, attempt_hm)) {
                     continue;
                 }
@@ -2515,6 +2539,17 @@ async fn start_service_inner(
             remote_script.clone(),
         ];
         run_colab_streaming(state, service, &upload_args, 60).await?;
+
+        if service == ServiceId::Video && matches!(active_model_id.as_str(), "sana-video-2.0" | "sana-video-2.5") {
+            let adapter_args = vec![
+                "upload".to_string(),
+                "-s".to_string(),
+                session_name.to_string(),
+                invoker.format_local_path(&workers_dir.join("sana_adapter.py")),
+                "/content/sana_adapter.py".to_string(),
+            ];
+            run_colab_streaming(state, service, &adapter_args, 60).await?;
+        }
 
         let local_staging = workers_dir.join("cache_staging.py");
         if local_staging.is_file() {
