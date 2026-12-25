@@ -221,25 +221,37 @@ Authenticated synchronous POST requests to `/openai/v1/videos/generations` and
 `/v1/videos/generations` accept a JSON object. Send a trimmed `prompt` of 1–2000
 characters. The optional `model` must match the active or selected service.
 
-| Model ID | Reference image | Source FPS |
-| --- | --- | --- |
-| `wan-2.2-ti2v-5b` (default) | Optional | 24 |
-| `wan-2.2-i2v-a14b` | Required | 16 |
-| `wan-2.2-t2v-a14b` | Unsupported | 16 |
+| Model ID | Reference image | Source FPS | Size | Source frames |
+| --- | --- | --- | --- | --- |
+| `minimax-h3` | Optional | 24 | 1344x768 or 768x1344 | 124 |
+| `sana-video-2.5` | Unsupported | 24 | 1344x768 | 120 |
+| `hyperflow-h3-flash` | Optional | 24 | 1344x768 or 768x1344 | 124 |
+| `wan-2.2-i2v-a14b` | Required | 16 | 832x480, 480x832 or 640x640 | 49, 81 or 121 |
+| `wan-2.2-t2v-a14b` | Unsupported | 16 | 832x480, 480x832 or 640x640 | 49, 81 or 121 |
+| `sana-video-2.0` | Unsupported | 16 | 1280x736 | 81 |
+| `wan-2.2-ti2v-5b` (default) | Optional | 24 | 832x480, 480x832 or 640x640 | 49, 81 or 121 |
 
 - `image` accepts one PNG, JPEG or WebP as base64 or a data URI, up to 8 MiB decoded.
-- `size` defaults to 832x480. Other choices are 480x832 and 640x640.
+- Omit `size` and `frames` for the first values in the selected row.
 - `seed` accepts integers from 0 to 2147483647. Omit it for a random seed.
-- `frames` counts source frames. Choose 49 (default), 81 or 121.
-- Omit `fps` for the source rate or choose 24, 30, 48 or 60. A14B also accepts
+- Omit `fps` for the source rate or choose 24, 30, 48 or 60. A14B and SANA 2.0 also accept
   16. Higher rates use motion interpolation on the VM. The encoder rounds
   duration to the nearest output frame, with half frames rounded up.
+
+Check the [MiniMax H3 Community License](https://huggingface.co/VideoRebirthAI/hyperflow-h3-flash/blob/main/LICENSE)
+before using either H3 model. Its territory excludes the US, EU, UK and South Korea,
+including use of outputs. The dashboard cannot verify a Colab VM's location.
+The H3 models use the first-frame partition. Generated audio is discarded.
+SANA uses the eight-step 2.5 and four-step 2.0 text checkpoints.
+GPU recommendations are estimates. For H3, plan for large downloads and ample
+host memory, especially with CPU offload. HyperFlow on A100 can need over 90 GiB
+of host RAM. Use high RAM or G4 if available.
 
 ```json
 {"prompt":"Clouds drift across the mountains","frames":49,"fps":48,"seed":7}
 ```
 
-For 5B this returns 49 source frames and 98 output frames. The response includes
+For Wan 5B this returns 49 source frames and 98 output frames. The response includes
 `data[0].b64_json` (silent H.264 MP4 up to 32 MiB), `model`, `seed`, `width`, `height`,
 `source_frames`, `source_fps`, `frames` and `fps`. The last two describe the MP4.
 A busy worker returns 409. Inference times out after 30 minutes. Disconnecting
@@ -251,7 +263,7 @@ an optional local `image_path` and a required absolute `output_path` to a new
 an active service before switching models. For a specific GPU or high RAM use
 `colab_start_service` first. The dashboard checks the catalog VRAM estimate
 before provisioning. It rejects an undersized GPU and skips undersized retry
-candidates. It never upgrades the selected GPU automatically for video. The result contains the path and replay metadata,
+candidates. The desktop can suggest a larger GPU when switching models. Check the selected GPU before starting. The result contains the path and replay metadata,
 including `frames` for reuse as input and `output_frames` for the saved clip.
 Desktop IPC `export_video` takes {base64} and saves the MP4 to a unique
 Downloads/Colab Dashboard subfolder.

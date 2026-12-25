@@ -653,6 +653,7 @@ pub struct AppState {
     pub service_cancel_tx: HashMap<ServiceId, watch::Sender<u64>>,
     pub service_status_notify: HashMap<ServiceId, Arc<tokio::sync::Notify>>,
     pub http_client: reqwest::Client,
+    video_client: reqwest::Client,
     pub(crate) app_handle: RwLock<Option<tauri::AppHandle>>,
     log_seq: AtomicU64,
     last_known_balance: Mutex<Option<f64>>,
@@ -755,6 +756,16 @@ impl AppState {
         // views unchanged.
         *self.config.write().await = snapshot.clone();
         Ok((out, snapshot))
+    }
+
+    // A per-request total timeout cannot extend reqwest's client-level read
+    // timeout. Video workers send no bytes until the whole clip is encoded.
+    pub(crate) fn inference_client(&self, service: ServiceId) -> &reqwest::Client {
+        if service == ServiceId::Video {
+            &self.video_client
+        } else {
+            &self.http_client
+        }
     }
 
     pub fn new(config: AppConfig) -> Arc<Self> {
@@ -884,6 +895,13 @@ impl AppState {
             service_cancel_tx,
             service_status_notify,
             http_client,
+            video_client: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(crate::video::TIMEOUT_SECS))
+                .pool_idle_timeout(std::time::Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("failed to build video client"),
             app_handle: RwLock::new(None),
             log_seq: AtomicU64::new(1),
             last_known_balance: Mutex::new(None),
@@ -2620,6 +2638,27 @@ mod tests {
             .await;
         assert!((snap.session_cu_spent - 2.75).abs() < 1e-6);
         assert!((snap.daily_cu_spent - 2.75).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn video_client_outlives_the_regular_read_deadline() {
+        use std::time::Duration;
+        let mut state = AppState::new(AppConfig::default());
+        Arc::get_mut(&mut state).unwrap().http_client = reqwest::Client::builder()
+            .read_timeout(Duration::from_millis(30)).build().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let app = axum::Router::new().route("/", axum::routing::post(|| async {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            "clip"
+        }));
+        let server = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+        let ordinary = state.inference_client(ServiceId::Flux).post(&url)
+            .timeout(Duration::from_secs(3)).send().await;
+        assert!(ordinary.unwrap_err().is_timeout());
+        let video = state.inference_client(ServiceId::Video).post(&url).send().await.unwrap();
+        assert_eq!(video.text().await.unwrap(), "clip");
+        server.abort();
     }
 
     #[tokio::test]

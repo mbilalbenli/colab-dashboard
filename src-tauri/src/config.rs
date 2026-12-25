@@ -335,7 +335,7 @@ pub fn is_allowed_blender_repo(hf_repo: &str) -> bool {
 /// (classified as `BLENDER_MODEL_NOT_ALLOWED`).
 pub fn custom_model_not_allowed_message(service: ServiceId) -> String {
     if service == ServiceId::Video {
-        return "Video supports only the built-in Wan 2.2 models.".to_string();
+        return "Video supports only built-in video models.".to_string();
     }
     format!(
         "{}: custom models cannot be added for `{service}`; only the built-in Blender LTS builds ({}) can run.",
@@ -928,6 +928,10 @@ pub(crate) const EMBEDDED_WORKER_FILES: &[(&str, &str)] = &[
     (
         "flux_server.py",
         include_str!("../../colab-workers/flux_server.py"),
+    ),
+    (
+        "sana_adapter.py",
+        include_str!("../../colab-workers/sana_adapter.py"),
     ),
     (
         "video_server.py",
@@ -1591,7 +1595,7 @@ mod tests {
         let dir = resolve_workers_dir(Some(&home), Some(&exe), &dest)
             .expect("worker files must be available outside a repo checkout");
         let mut required: Vec<&str> = ServiceId::all().iter().map(|s| s.worker_script()).collect();
-        required.extend(["cache_staging.py", "models_catalog.json"]);
+        required.extend(["sana_adapter.py", "cache_staging.py", "models_catalog.json"]);
         for name in required {
             let on_disk = std::fs::read_to_string(dir.join(name)).unwrap();
             let embedded = EMBEDDED_WORKER_FILES
@@ -2067,7 +2071,7 @@ mod tests {
     fn shipped_catalog_parses_with_blender_entries_and_is_used_instead_of_fallback() {
         let shipped = parse_catalog_json(include_str!("../../colab-workers/models_catalog.json"))
             .expect("models_catalog.json must parse; a missing `name` drops the whole file");
-        assert_eq!(shipped.len(), 28);
+        assert_eq!(shipped.len(), 32);
         let video: Vec<_> = shipped.iter().filter(|m| m.service == ServiceId::Video).collect();
         assert_eq!(video.len(), crate::video::MODELS.len());
         assert_eq!(video.iter().filter(|m| m.is_default).count(), 1);

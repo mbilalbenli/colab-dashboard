@@ -399,3 +399,114 @@ def test_encoder_timeout(monkeypatch):
     monkeypatch.setattr(worker, "ENCODE_TIMEOUT", 0)
     with pytest.raises(subprocess.TimeoutExpired):
         worker.encode_mp4([frame] * 3, frame.size, 3, 24, 24)
+
+
+@pytest.mark.parametrize("model", [worker.MINIMAX, worker.FLASH, worker.SANA_20, worker.SANA_25])
+def test_fixed_video_profiles_reject_incompatible_inputs_before_load(model):
+    instance = worker.VideoRuntime(worker.MODELS[model].repo, lazy=True)
+    instance.load = Mock()
+    invalid = [{"size": "832x480"}, {"frames": 49}, {"frames": 121}]
+    if model != worker.SANA_20:
+        invalid.append({"fps": 16})
+    if model in (worker.SANA_20, worker.SANA_25):
+        invalid.append({"image": encoded_image()})
+    for fields in invalid:
+        with pytest.raises(worker.InvalidRequest):
+            instance.generate({"prompt": "lake", **fields})
+    instance.load.assert_not_called()
+
+
+@pytest.mark.parametrize("model", [worker.MINIMAX, worker.FLASH])
+def test_modular_h3_workflows_reuse_only_compatible_components(loaders, monkeypatch, model):
+    pipe = Mock(return_value=[["frames"]])
+    manager = Mock()
+    modular = Mock()
+    modular.from_pretrained.return_value = pipe
+    monkeypatch.setattr(sys.modules["diffusers"], "ComponentsManager", Mock(return_value=manager), raising=False)
+    monkeypatch.setattr(sys.modules["diffusers"], "ModularPipeline", modular, raising=False)
+    flash = Mock(return_value=pipe)
+    monkeypatch.setitem(sys.modules, "hyperflow_h3_flash", SimpleNamespace(load_pipeline=flash))
+    encode = Mock(return_value="AAAAGGZ0eXA=")
+    monkeypatch.setattr(worker, "encode_mp4", encode)
+    instance = worker.VideoRuntime(worker.MODELS[model].repo, lazy=True)
+    for portrait in (False, True, True, False):
+        fields = {"image": encoded_image(), "size": "768x1344"} if portrait else {}
+        result = instance.generate({"prompt": "lake", "seed": 7, "fps": 60, **fields})
+        size = (768, 1344) if portrait else (1344, 768)
+        assert result["model"] == model
+        assert result["frames"] == 310
+        encode.assert_called_with(["frames"], size, 124, 24, 60)
+        kwargs = pipe.call_args.kwargs
+        assert kwargs["output"] == "videos" and kwargs["output_type"] == "pil"
+        assert ("image" in kwargs) == portrait
+        assert kwargs["num_inference_steps"] == (6 if model == worker.FLASH else 50)
+    if model == worker.FLASH:
+        modular.from_pretrained.assert_not_called()
+        assert [c.args[0] for c in flash.call_args_list] == ["t2va", "fl2va", "t2va"]
+    else:
+        flash.assert_not_called()
+        pipe.load_components.assert_called_once_with(workflow="t2va", dtype="bf16")
+        manager.enable_auto_cpu_offload.assert_called_once()
+    loaders.download.assert_not_called()
+
+
+@pytest.mark.parametrize("model,size,frames,fps", [
+    (worker.SANA_20, (1280, 736), 81, 16),
+    (worker.SANA_25, (1344, 768), 120, 24),
+])
+def test_sana_default_profile(loaders, monkeypatch, model, size, frames, fps):
+    adapter = Mock()
+    adapter.generate_sana.return_value = ["frames"]
+    monkeypatch.setitem(sys.modules, "sana_adapter", adapter)
+    monkeypatch.setattr(worker, "encode_mp4", Mock(return_value="AAAAGGZ0eXA="))
+    instance = worker.VideoRuntime(worker.MODELS[model].repo, lazy=True)
+    result = instance.generate({"prompt": "sea", "seed": 9})
+    assert (result["width"], result["height"]) == size
+    assert result["frames"] == frames and result["fps"] == fps
+    adapter.prepare_sana.assert_called_once_with(model)
+    adapter.generate_sana.assert_called_once_with(adapter.prepare_sana.return_value, model, "sea", 9)
+    worker.encode_mp4.assert_called_once_with(["frames"], size, frames, fps, fps)
+
+
+def test_provisioned_worker_refuses_model_switch_before_loading():
+    instance = worker.VideoRuntime(worker.FLASH, lazy=True)
+    instance.pinned_model = instance.model
+    instance.load = Mock()
+    with pytest.raises(worker.InvalidRequest, match="Stop the current worker"):
+        instance.generate({"prompt": "sea", "model": worker.MINIMAX})
+    instance.load.assert_not_called()
+
+
+def test_flash_switch_stays_reachable_and_recovers_after_failed_reload(loaders, monkeypatch):
+    instance = worker.VideoRuntime(worker.FLASH)
+    pipe = Mock(return_value=[["frame"]])
+    entered, finish = threading.Event(), threading.Event()
+
+    def load(workflow, **kwargs):
+        if workflow == "fl2va":
+            entered.set()
+            assert finish.wait(5)
+            raise RuntimeError("private failure")
+        return pipe
+
+    monkeypatch.setitem(sys.modules, "hyperflow_h3_flash", SimpleNamespace(load_pipeline=load))
+    monkeypatch.setattr(worker, "encode_mp4", Mock(return_value="AAAAGGZ0eXA="))
+    instance.load()
+    with TestClient(worker.create_app(instance)) as client:
+        url = "/v1/videos/generations"
+        responses = []
+        job = threading.Thread(target=lambda: responses.append(client.post(
+            url, json={"prompt": "waves", "image": encoded_image()},
+        )))
+        job.start()
+        try:
+            assert entered.wait(3)
+            health = client.get("/health").json()
+            assert health["busy"] and health["loaded"] and health["status"] == "ok"
+            assert client.post(url, json={"prompt": "lake"}).status_code == 409
+        finally:
+            finish.set()
+            job.join(timeout=5)
+        assert responses[0].status_code == 500
+        assert client.get("/health").json()["error"] is None
+        assert client.post(url, json={"prompt": "lake"}).status_code == 200

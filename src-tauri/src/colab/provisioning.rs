@@ -1096,7 +1096,7 @@ async fn start_service_impl(
     if service == ServiceId::Video && !catalog.iter().any(|m| {
         m.service == service && (m.id == desired_model_id || m.hf_repo == desired_model_id)
     }) {
-        return Err("Unknown video model. Choose a built-in Wan model.".into());
+        return Err("Unknown video model. Choose a built-in video model.".into());
     }
     let model = catalog
         .iter()
@@ -2539,6 +2539,17 @@ async fn start_service_inner(
             remote_script.clone(),
         ];
         run_colab_streaming(state, service, &upload_args, 60).await?;
+
+        if service == ServiceId::Video && matches!(active_model_id.as_str(), "sana-video-2.0" | "sana-video-2.5") {
+            let adapter_args = vec![
+                "upload".to_string(),
+                "-s".to_string(),
+                session_name.to_string(),
+                invoker.format_local_path(&workers_dir.join("sana_adapter.py")),
+                "/content/sana_adapter.py".to_string(),
+            ];
+            run_colab_streaming(state, service, &adapter_args, 60).await?;
+        }
 
         let local_staging = workers_dir.join("cache_staging.py");
         if local_staging.is_file() {

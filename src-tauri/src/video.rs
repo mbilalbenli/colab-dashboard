@@ -14,7 +14,11 @@ const MAX_VIDEO: usize = 32 * 1024 * 1024;
 const MIXED: &str = "wan-2.2-ti2v-5b";
 const IMAGE: &str = "wan-2.2-i2v-a14b";
 const TEXT: &str = "wan-2.2-t2v-a14b";
-pub const MODELS: [&str; 3] = [MIXED, IMAGE, TEXT];
+const MINIMAX: &str = "minimax-h3";
+const FLASH: &str = "hyperflow-h3-flash";
+const SANA_25: &str = "sana-video-2.5";
+const SANA_20: &str = "sana-video-2.0";
+pub const MODELS: [&str; 7] = [MINIMAX, SANA_25, FLASH, IMAGE, TEXT, SANA_20, MIXED];
 
 /// Refuse a mismatched GPU before provisioning. Never upgrade the user's tier automatically.
 pub fn check_gpu(
@@ -78,17 +82,27 @@ pub fn parse_request(body: &[u8], selected: &str) -> Result<Bytes, String> {
     r.prompt = r.prompt.trim().to_owned();
     if r.prompt.is_empty()
         || r.prompt.chars().count() > 2000
-        || !matches!(r.frames, None | Some(49 | 81 | 121))
-        || !matches!(
-            r.size.as_deref(),
-            None | Some("832x480" | "480x832" | "640x640")
-        )
         || r.seed.is_some_and(|s| s > i32::MAX as u32)
     {
         return Err("Check video prompt (1–2000 characters), model, size, frames and seed".into());
     }
-    if !MODELS.contains(&selected) {
-        return Err("Unknown video model. Choose a built-in Wan model.".into());
+    let (sizes, counts, native): (&[&str], &[u16], u8) = match selected {
+        MINIMAX | FLASH => (&["1344x768", "768x1344"], &[124], 24),
+        SANA_25 => (&["1344x768"], &[120], 24),
+        SANA_20 => (&["1280x736"], &[81], 16),
+        MIXED | IMAGE | TEXT => (
+            &["832x480", "480x832", "640x640"],
+            &[49, 81, 121],
+            if selected == MIXED { 24 } else { 16 },
+        ),
+        _ => return Err("Unknown video model. Choose a built-in video model.".into()),
+    };
+    if r.frames.is_some_and(|n| !counts.contains(&n))
+        || r.size.as_deref().is_some_and(|size| !sizes.contains(&size))
+    {
+        return Err(format!(
+            "{selected} supports sizes {sizes:?} and source frames {counts:?}"
+        ));
     }
     if r.model.as_deref().is_some_and(|m| m != selected) {
         return Err(format!(
@@ -98,11 +112,10 @@ pub fn parse_request(body: &[u8], selected: &str) -> Result<Bytes, String> {
     r.model = Some(selected.to_owned());
     match (selected, r.image.is_some()) {
         (IMAGE, false) => return Err("Wan I2V requires a reference image".into()),
-        (TEXT, true) => return Err("Wan T2V accepts text only".into()),
+        (TEXT | SANA_25 | SANA_20, true) => return Err(format!("{selected} accepts text only")),
         _ => {}
     }
-    if !(matches!(r.fps, None | Some(24 | 30 | 48 | 60)) || selected != MIXED && r.fps == Some(16))
-    {
+    if !(matches!(r.fps, None | Some(24 | 30 | 48 | 60)) || r.fps == Some(native)) {
         return Err("Use the model frame rate or 24, 30, 48 or 60 fps".into());
     }
     if let Some(raw) = r.image.as_deref() {
@@ -159,7 +172,7 @@ pub async fn export_video(base64: String) -> Result<String, String> {
             .join("Colab Dashboard");
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let dir = root.join(format!(
-            "Wan-{}-{}",
+            "Video-{}-{}",
             chrono::Local::now().format("%Y%m%d-%H%M%S"),
             uuid::Uuid::new_v4().simple()
         ));
@@ -184,9 +197,44 @@ mod tests {
         let catalog = crate::config::load_merged_catalog(&[]);
         for model in catalog.iter().filter(|m| m.service == ServiceId::Video) {
             assert!(check_gpu(model, GpuType::T4).is_err());
-            assert_eq!(check_gpu(model, GpuType::L4).is_ok(), model.id == MIXED);
-            assert!(check_gpu(model, GpuType::A100).is_ok());
+            assert_eq!(
+                check_gpu(model, GpuType::L4).is_ok(),
+                matches!(model.id.as_str(), MIXED | SANA_20)
+            );
+            assert_eq!(
+                check_gpu(model, GpuType::A100).is_ok(),
+                !matches!(model.id.as_str(), MINIMAX | SANA_25)
+            );
+            assert!(check_gpu(model, model.recommended_gpu).is_ok());
             assert!(check_gpu(model, GpuType::H100).is_ok());
+        }
+    }
+
+    #[test]
+    fn video_native_shapes_and_conditioning_are_checked_before_wake() {
+        for (model, size, frames, fps, image) in [
+            (MINIMAX, "1344x768", 124, 24, true),
+            (FLASH, "768x1344", 124, 24, true),
+            (SANA_25, "1344x768", 120, 24, false),
+            (SANA_20, "1280x736", 81, 16, false),
+        ] {
+            let valid = |value: serde_json::Value| {
+                parse_request(&serde_json::to_vec(&value).unwrap(), model).is_ok()
+            };
+            assert!(valid(serde_json::json!({"prompt":"sky"})));
+            assert!(valid(
+                serde_json::json!({"prompt":"sky","size":size,"frames":frames,"fps":fps})
+            ));
+            assert!(!valid(serde_json::json!({"prompt":"sky","frames":49})));
+            assert!(!valid(serde_json::json!({"prompt":"sky","size":"832x480"})));
+            assert_eq!(
+                valid(serde_json::json!({"prompt":"sky","fps":16})),
+                fps == 16
+            );
+            assert_eq!(
+                valid(serde_json::json!({"prompt":"sky","image":"iVBORw0KGgo="})),
+                image
+            );
         }
     }
 

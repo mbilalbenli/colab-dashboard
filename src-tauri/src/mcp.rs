@@ -211,16 +211,16 @@ pub fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "colab_generate_video",
-            "description": "Animate a local reference image or text prompt on a Colab GPU. Use the selected Wan model. Save a silent MP4 (optional motion interpolation up to 60 fps) to a new file in an existing directory. May wake a billable VM.",
+            "description": "Animate a local reference image or text prompt on a Colab GPU. Use the selected video model. Omit size and frames for model defaults. Save a silent MP4 (optional motion interpolation up to 60 fps) to a new file in an existing directory. May wake a billable VM.",
             "inputSchema": {
                 "type":"object","additionalProperties":false,"required":["prompt","output_path"],
                 "properties": {
                     "prompt":{"type":"string","minLength":1,"maxLength":2000},
                     "image_path":{"type":"string","description":"PNG, JPEG or WebP up to 8 MiB"},
-                    "size":{"type":"string","enum":["832x480","480x832","640x640"]},
-                    "frames":{"type":"integer","enum":[49,81,121],"description":"Source frame count"},
-                    "model_id":{"type":"string","enum":crate::video::MODELS,"description":"Select on wake. Stop an active worker before changing its model. I2V requires an image, T2V accepts text only."},
-                    "fps":{"type":"integer","enum":[16,24,30,48,60],"description":"Output rate. Omit for native 24 fps (5B) or 16 fps (A14B). 16 is available for A14B only."},
+                    "size":{"type":"string","enum":["832x480","480x832","640x640","1344x768","768x1344","1280x736"],"description":"Wan: 832x480, 480x832 or 640x640. H3: 1344x768 or 768x1344. SANA 2.5: 1344x768. SANA 2.0: 1280x736."},
+                    "frames":{"type":"integer","enum":[49,81,120,121,124],"description":"Source frames. Wan: 49, 81 or 121. H3: 124. SANA 2.5: 120. SANA 2.0: 81."},
+                    "model_id":{"type":"string","enum":crate::video::MODELS,"description":"Select on wake. Stop an active worker before changing its model. I2V requires an image, T2V and SANA accept text only."},
+                    "fps":{"type":"integer","enum":[16,24,30,48,60],"description":"Output rate. Omit for native 16 fps for A14B and SANA 2.0, 24 fps otherwise."},
                     "seed":{"type":"integer","minimum":0,"maximum":2147483647},
                     "output_path":{"type":"string","description":"Absolute path to a new .mp4 file"}
                 }
@@ -1120,7 +1120,7 @@ async fn dispatch_tool(
             let body = crate::video::parse_request(&serde_json::to_vec(&payload).map_err(|e| e.to_string())?, &model)?;
             let port = ensure_service_for_mcp(state, ServiceId::Video, Some(model.clone()), None).await?;
             let _inflight = state.begin_request(ServiceId::Video);
-            let response = match state.http_client.post(format!("http://127.0.0.1:{port}/v1/videos/generations"))
+            let response = match state.inference_client(ServiceId::Video).post(format!("http://127.0.0.1:{port}/v1/videos/generations"))
                 .timeout(Duration::from_secs(crate::video::TIMEOUT_SECS))
                 .header("content-type", "application/json").body(body)
                 .send().await {
@@ -1130,10 +1130,29 @@ async fn dispatch_tool(
                     ).await),
                 };
             if !response.status().is_success() {
-                return Err(format!("Video worker returned {}. Check Video service logs.", response.status()));
+                let status = response.status();
+                let mut response = response;
+                let mut body = Vec::new();
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    if body.len() + chunk.len() > 8192 {
+                        body.clear();
+                        break;
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                let error = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+                let detail: String = error["error"]["message"].as_str()
+                    .filter(|s| !s.trim().is_empty()).unwrap_or("Check Video service logs.")
+                    .chars().take(512).collect();
+                return Err(format!("Video worker returned {status}. {detail}"));
             }
             let clip: Value = response.json().await.map_err(|e| format!("Invalid video response: {e}"))?;
-            crate::video::save_mp4(path, clip["data"][0]["b64_json"].as_str().ok_or("Video worker returned no clip")?)?;
+            let output = path.to_owned();
+            let clip = tokio::task::spawn_blocking(move || {
+                let data = clip["data"][0]["b64_json"].as_str().ok_or("Video worker returned no clip")?;
+                crate::video::save_mp4(&output, data)?;
+                Ok::<_, String>(clip)
+            }).await.map_err(|e| format!("Video export failed: {e}"))??;
             let recipe = json!({"tool":"colab_generate_video","service":"video","seed":clip["seed"],
                 "model_id":model,"frames":clip["source_frames"],"source_fps":clip["source_fps"],
                 "output_frames":clip["frames"],"fps":clip["fps"],"width":clip["width"],"height":clip["height"],
@@ -2190,11 +2209,14 @@ mod tests {
         let app = Router::new()
             .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
             .route("/v1/videos/generations", post(|Json(req): Json<Value>| async move {
+                if req["prompt"] == "busy" {
+                    return (axum::http::StatusCode::CONFLICT, Json(json!({"error":{"message":"Video worker is busy."}})));
+                }
                 assert!(req["image"].as_str().unwrap().starts_with("iVBOR"));
                 assert_eq!(req["frames"], 49);
                 assert_eq!(req["fps"], 60);
                 assert_eq!(req["model"], "wan-2.2-i2v-a14b");
-                Json(json!({"data":[{"b64_json":base64::engine::general_purpose::STANDARD.encode(b"0000ftypmock")}],"seed":3,"frames":184,"fps":60,"source_frames":49,"source_fps":16}))
+                (axum::http::StatusCode::OK, Json(json!({"data":[{"b64_json":base64::engine::general_purpose::STANDARD.encode(b"0000ftypmock")}],"seed":3,"frames":184,"fps":60,"source_frames":49,"source_fps":16})))
             }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -2215,6 +2237,10 @@ mod tests {
         let mut other = args.clone();
         other["model_id"] = json!("wan-2.2-ti2v-5b");
         assert!(dispatch_tool(&state, "colab_generate_video", &other).await.unwrap_err().contains("Stop"));
+        let mut busy = args.clone();
+        busy["prompt"] = json!("busy");
+        assert!(dispatch_tool(&state, "colab_generate_video", &busy).await.unwrap_err().contains("Video worker is busy."));
+        assert!(!path.exists());
         let (value, _) = dispatch_tool(&state, "colab_generate_video", &args).await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"0000ftypmock");
         assert!(!value.to_string().contains("b64_json"));

@@ -988,7 +988,7 @@ async fn proxy_post_json(
     let url = format!("http://127.0.0.1:{local_port}{upstream_path}");
     let mut req_builder = with_request_id(
         state
-            .http_client
+            .inference_client(service)
             .post(&url)
             .header(header::CONTENT_TYPE, "application/json")
             .body(body),

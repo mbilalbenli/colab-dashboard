@@ -77,3 +77,7 @@ and MP4 live in memory across tab changes. A new transfer increments the
 reference token. The model selection persists in the video service configuration.
 The output rate belongs to the current generation form. Changing the form
 does not change a finished clip. Save the result before closing the application.
+A text-only model hides the reference and omits it from requests. An image
+sent while it is selected waits for an image-capable model. Switching to a fixed
+duration leaves the last Wan duration intact. GPU selection is locked during a
+service start, run or stop.

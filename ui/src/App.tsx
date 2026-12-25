@@ -9,7 +9,7 @@ import {
   type TourSectionId,
   type UpdateCheckResult,
 } from './types/api';
-import { modelSelectionPatch, parseEligibleGpus } from './lib/gpu';
+import { gpuChoicePatch, modelSelectionPatch, parseEligibleGpus } from './lib/gpu';
 import { useMachinesList } from './app/useMachinesList';
 import { formatUserError } from './i18n/errorMessages';
 import {
@@ -700,6 +700,10 @@ export const App: React.FC = () => {
                   apiKey={state.config.api_key}
                   runtime={stoppingService.video ? { ...state.services.video, status: 'stopping' } : state.services.video}
                   models={modelsByService.video}
+                  gpu={state.config.services.video.gpu}
+                  highMem={state.config.services.video.high_mem}
+                  eligibleGpus={parseEligibleGpus(state.usage.raw_output)}
+                  onGpuChange={(choice) => void handleServiceConfigPatch('video', gpuChoicePatch(state.config.services.video, choice))}
                   selectedModelId={state.config.services.video.selected_model_id}
                   onSelectModel={(id) => rememberModel('video', id)}
                   onStopService={() => void handleStopService('video')}

@@ -1079,7 +1079,7 @@ def test_models_catalog_json_f8_invariants():
 
     catalog_path = Path(__file__).resolve().parent.parent / "models_catalog.json"
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-    assert len(catalog) == 28
+    assert len(catalog) == 32
     ids = [e["id"] for e in catalog]
     assert len(ids) == len(set(ids))
     repos = {e["hf_repo"] for e in catalog}
@@ -1100,7 +1100,10 @@ def test_models_catalog_json_f8_invariants():
         assert base_keys <= set(e), (e["id"], base_keys - set(e))
 
     videos = {e["id"]: e for e in catalog if e["service"] == "video"}
-    assert set(videos) == {"wan-2.2-ti2v-5b", "wan-2.2-i2v-a14b", "wan-2.2-t2v-a14b"}
+    from video_server import MODELS
+    assert {key: entry["hf_repo"] for key, entry in videos.items()} == {
+        key: spec.repo for key, spec in MODELS.items()
+    }
     assert all(not entry["custom_allowed"] for entry in videos.values())
     assert not videos["wan-2.2-t2v-a14b"]["supports_image_reference"]
 
@@ -1118,7 +1121,7 @@ def test_models_catalog_json_f8_invariants():
 
     for e in catalog:
         assert len(e["hf_repo"].split("/")) == 2
-        assert e["recommended_gpu"] in ("T4", "L4", "A100", "H100")
+        assert e["recommended_gpu"] in ("T4", "L4", "A100", "H100", "G4")
         assert e["vram_gb"] > 0
         assert e["description_en"].strip()
         assert e["description_tr"].strip()

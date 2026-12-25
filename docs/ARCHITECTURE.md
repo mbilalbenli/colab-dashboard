@@ -56,8 +56,13 @@ The Rust backend embeds [the built-in catalog](../colab-workers/models_catalog.j
 
 ## Video service
 
-The dashboard provisions the embedded video_server.py with requirements/video.txt
-on Colab. The service owns colabdash-video and port 18005. Wan 2.2 TI2V 5B
+The dashboard provisions the embedded video_server.py with model-specific
+requirements on Colab. MiniMax H3 and HyperFlow use Modular Diffusers. The
+worker loads only the first-frame transformer partition. SANA workers receive
+sana_adapter.py alongside the server and prepare pinned source and weights
+before becoming ready. Each SANA render runs in a separate process with
+offline Hub access, receives the prompt over stdin and returns raw RGB frames
+through a temporary file. All models share one silent H.264 encoder. The service owns colabdash-video and port 18005. Wan 2.2 TI2V 5B
 shares components between text and image conditioning. The two larger A14B
 checkpoints have separate input requirements and use CPU offload. Only one
 checkpoint is loaded at a time. A worker admits one render at a time. Both MCP

@@ -31,3 +31,10 @@ Prevents WebKit2GTK `<audio>` aborts on Linux when GStreamer plugins are absent:
 The video VM uses Diffusers, Transformers and Accelerate with Colab PyTorch.
 See colab-workers/requirements/video.txt for pins. imageio-ffmpeg supplies
 the H.264 encoder and the minterpolate filter. The worker test environment pins the same FFmpeg distribution.
+
+HyperFlow adds the [official Python package](https://github.com/Video-Rebirth/hyperflow-h3-flash)
+at the commit pinned in video_flash.txt. SANA installs video_sana.txt instead of
+video.txt because the [NVlabs inference code](https://github.com/NVlabs/Sana)
+uses different Transformers, Diffusers and Hub versions. The adapter verifies
+the source archive digest and pins the text encoder, video VAE and checkpoint
+revisions. Model weights are downloaded on the VM and follow their own licenses.

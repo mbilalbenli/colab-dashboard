@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wan2.2 video Colab worker. The dashboard owns the public /openai prefix."""
+"""Colab video generation worker. The dashboard owns the public /openai prefix."""
 
 from __future__ import annotations
 
@@ -30,9 +30,14 @@ from starlette.requests import ClientDisconnect
 SERVICE = "video"
 MODEL_ID = "wan-2.2-ti2v-5b"
 MODEL_REPO = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
-SIZES = {"832x480": (832, 480), "480x832": (480, 832), "640x640": (640, 640)}
+WAN_SIZES = ("832x480", "480x832", "640x640")
 I2V_MODEL = "wan-2.2-i2v-a14b"
 T2V_MODEL = "wan-2.2-t2v-a14b"
+MINIMAX = "minimax-h3"
+FLASH = "hyperflow-h3-flash"
+SANA_25 = "sana-video-2.5"
+SANA_20 = "sana-video-2.0"
+H3_SIZES = ("1344x768", "768x1344")
 OUTPUT_FPS = (24, 30, 48, 60)
 
 
@@ -41,11 +46,17 @@ class ModelSpec:
     repo: str
     fps: int
     steps: int
-    guidance: float
+    guidance: float = 0.0
     guidance_2: float | None = None
+    sizes: tuple[str, ...] = WAN_SIZES
+    counts: tuple[int, ...] = (49, 81, 121)
 
 
 MODELS = {
+    MINIMAX: ModelSpec("MiniMaxAI/MiniMax-H3", 24, 50, sizes=H3_SIZES, counts=(124,)),
+    FLASH: ModelSpec("VideoRebirthAI/hyperflow-h3-flash", 24, 6, sizes=H3_SIZES, counts=(124,)),
+    SANA_25: ModelSpec("Efficient-Large-Model/SANA-Video_2.5", 24, 8, sizes=("1344x768",), counts=(120,)),
+    SANA_20: ModelSpec("Efficient-Large-Model/SANA-Video_2.0_5B_720p_4step", 16, 4, sizes=("1280x736",), counts=(81,)),
     MODEL_ID: ModelSpec(MODEL_REPO, 24, 50, 5.0),
     I2V_MODEL: ModelSpec("Wan-AI/Wan2.2-I2V-A14B-Diffusers", 16, 40, 3.5),
     T2V_MODEL: ModelSpec("Wan-AI/Wan2.2-T2V-A14B-Diffusers", 16, 40, 4.0, 3.0),
@@ -170,20 +181,20 @@ def encode_mp4(
     from imageio_ffmpeg import get_ffmpeg_exe
 
     if len(frames) != count:
-        raise RuntimeError("Wan returned an unexpected frame count.")
+        raise RuntimeError("Video model returned an unexpected frame count.")
     width, height = size
     target_count = output_frame_count(count, source_fps, fps)
     filters = []
     if fps != source_fps:
         # Give minterpolate its lookahead at EOF, then cap the output to the source duration.
         filters = ["-vf", f"tpad=stop_mode=clone:stop=3,minterpolate=fps={fps}:mi_mode=mci"]
-    with tempfile.TemporaryDirectory(prefix="wan-video-") as directory:
+    with tempfile.TemporaryDirectory(prefix="colab-video-") as directory:
         output = Path(directory) / "video.mp4"
         # Seekable input keeps encoder timeout effective even if FFmpeg stops reading.
         with tempfile.TemporaryFile(dir=directory) as raw:
             for frame in frames:
                 if frame.size != size or frame.mode != "RGB":
-                    raise RuntimeError("Wan returned a frame with unexpected dimensions or mode.")
+                    raise RuntimeError("Video model returned a frame with unexpected dimensions or mode.")
                 raw.write(frame.tobytes())
             raw.seek(0)
             result = subprocess.run(
@@ -222,11 +233,15 @@ class VideoRuntime:
         self.model = selected or MODEL_ID
         self.cache_dir = cache_dir
         self.lazy = lazy
+        self.pinned_model = None
         self.job_lock = threading.Lock()
         self.load_lock = threading.Lock()
         self.state_lock = threading.Lock()
-        self.stage, self.percent, self.detail = "starting", 0, "Starting Wan video worker"
+        self.stage, self.percent, self.detail = "starting", 0, "Starting video worker"
         self.error = None
+        self.h3_pipe = None
+        self.flash_workflow = None
+        self.sana_root = None
         self.loaded = False
         self.resources = {}
         self.active_pipe = self.text_pipe = self.image_pipe = None
@@ -252,46 +267,64 @@ class VideoRuntime:
     def repo_for(self, model: str) -> str:
         return self.model_repo if model == MODEL_ID else MODELS[model].repo
 
-    def load(self, model: str = MODEL_ID) -> None:
+    def load(self, model: str | None = None, *, with_image: bool = False) -> None:
         with self.load_lock:
-            with self.state_lock:
-                if self.loaded and self.model == model:
+            model = model or self.model
+            workflow = ("fl2va" if with_image else "t2va") if model == FLASH else None
+            if self.loaded and self.model == model:
+                if model != FLASH or self.flash_workflow == workflow:
                     return
+                # A workflow switch is part of the current job. Keep the worker
+                # reachable so concurrent callers receive 409, even during reload.
+                self.flash_workflow = None
+                self._unload_pipelines()
+                self._load_flash(workflow)
+                return
+            with self.state_lock:
                 self.loaded, self.error, self.model = False, None, model
-                self.stage, self.percent, self.detail = "loading_model", 0, "Selecting Wan model"
+                self.stage, self.percent, self.detail = "loading_model", 0, "Selecting video model"
             try:
                 self._unload_pipelines()
+                self.flash_workflow = workflow
                 self._load_pipelines(model)
             except Exception:
-                logger.exception("Wan model load failed")
+                logger.exception("Video model load failed")
                 with self.state_lock:
-                    self.error = "Wan model failed to load. See worker logs."
+                    self.error = "Video model failed to load. See worker logs."
                     self.stage, self.detail = "error", self.error
                 return
             with self.state_lock:
                 self.loaded = True
-            self.progress("ready", 100, "Wan video model ready")
+            self.progress("ready", 100, "Video worker ready")
 
     def _unload_pipelines(self) -> None:
-        if self.active_pipe is None:
+        self.sana_root = None
+        if self.active_pipe is None and self.h3_pipe is None:
             return
         import torch
 
         try:
-            self.active_pipe.remove_all_hooks()
+            if self.active_pipe is not None:
+                self.active_pipe.remove_all_hooks()
         finally:
+            self.h3_pipe = None
             self.active_pipe = self.text_pipe = self.image_pipe = None
             gc.collect()
             torch.cuda.empty_cache()
 
+    def _load_flash(self, workflow: str) -> None:
+        from hyperflow_h3_flash import load_pipeline
+
+        self.progress("loading_model", 0, f"Loading HyperFlow H3 Flash ({workflow})", emit=not self.loaded)
+        self.h3_pipe = load_pipeline(workflow, attention_backend="sdpa")
+        self.flash_workflow = workflow
+
     def _load_pipelines(self, model: str) -> None:
         hub_cache = configure_cache_dirs(self.cache_dir)
         import torch
-        from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline
-        from huggingface_hub import snapshot_download
 
         if not torch.cuda.is_available():
-            raise RuntimeError("Wan video generation requires CUDA.")
+            raise RuntimeError("Video generation requires CUDA.")
         device = torch.cuda.get_device_properties(0)
         disk = shutil.disk_usage("/content" if Path("/content").exists() else "/")
         with self.state_lock:
@@ -302,6 +335,32 @@ class VideoRuntime:
                 "disk_used_gb": round(disk.used / 1024**3, 2),
                 "cpu_cores": os.cpu_count(),
             }
+        self.generator = torch.Generator
+        if model in (SANA_20, SANA_25):
+            from sana_adapter import prepare_sana
+
+            self.progress("downloading_model", 0, "Preparing SANA inference")
+            self.sana_root = prepare_sana(model)
+            return
+        if model == MINIMAX:
+            from diffusers import ComponentsManager, ModularPipeline
+
+            self.progress("loading_model", 0, "Loading MiniMax H3 with CPU offload")
+            manager = ComponentsManager()
+            pipe = ModularPipeline.from_pretrained(MODELS[model].repo, components_manager=manager)
+            # Both text and first-frame workflows use the same transformer.
+            # Loading all workflows would pull a second 61 GB reference transformer.
+            pipe.load_components(workflow="t2va", dtype=torch.bfloat16)
+            manager.enable_auto_cpu_offload(device="cuda", memory_reserve_margin="12GB")
+            self.h3_pipe = pipe
+            return
+        if model == FLASH:
+            self._load_flash(self.flash_workflow)
+            return
+
+        from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline
+        from huggingface_hub import snapshot_download
+
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
         self.progress("downloading_model", 0, "Resolving Wan model files")
         source = self.repo_for(model)
@@ -328,7 +387,6 @@ class VideoRuntime:
                 expand_timesteps=True,
             )
         pipe.enable_model_cpu_offload()
-        self.generator = torch.Generator
         self.text_pipe = pipe if model != I2V_MODEL else None
         self.image_pipe = image_pipe
         self.active_pipe = pipe
@@ -347,18 +405,21 @@ class VideoRuntime:
             model = self.model
         if not isinstance(model, str) or model not in MODELS:
             raise InvalidRequest(f"Unsupported model. Expected one of: {', '.join(MODELS)}.")
+        if self.pinned_model and model != self.pinned_model:
+            raise InvalidRequest("Stop the current worker before switching video models.")
         spec = MODELS[model]
         fps = payload.get("fps", spec.fps)
         if type(fps) is not int or (fps != spec.fps and fps not in OUTPUT_FPS):
             allowed = ", ".join(map(str, sorted({spec.fps, *OUTPUT_FPS})))
             raise InvalidRequest(f"FPS for {model} must be one of: {allowed}.")
-        size_key = payload.get("size", "832x480")
-        if not isinstance(size_key, str) or size_key not in SIZES:
-            raise InvalidRequest("Size must be 832x480, 480x832 or 640x640.")
-        size = SIZES[size_key]
-        count = payload.get("frames", 49)
-        if type(count) is not int or count not in (49, 81, 121):
-            raise InvalidRequest("Frames must be 49, 81 or 121.")
+        size_key = payload.get("size", spec.sizes[0])
+        if not isinstance(size_key, str) or size_key not in spec.sizes:
+            raise InvalidRequest(f"Size for {model} must be one of: {', '.join(spec.sizes)}.")
+        width, height = map(int, size_key.split("x"))
+        size = (width, height)
+        count = payload.get("frames", spec.counts[0])
+        if type(count) is not int or count not in spec.counts:
+            raise InvalidRequest(f"Frames for {model} must be one of: {spec.counts}.")
         seed = payload.get("seed")
         if seed is None:
             seed = secrets.randbelow(MAX_SEED + 1)
@@ -369,17 +430,40 @@ class VideoRuntime:
             raise InvalidRequest("Image must be a base64 string.")
         if model == I2V_MODEL and image is None:
             raise InvalidRequest(f"Image is required for {model}.")
-        if model == T2V_MODEL and image is not None:
+        if model in (T2V_MODEL, SANA_20, SANA_25) and image is not None:
             raise InvalidRequest(f"Image is unsupported for {model}.")
         conditioning = decode_image(image, size) if image is not None else None
 
         if not self.lazy and not self.loaded and not self.error:
             return error_response(503, "Model still loading.", "service_unavailable")
-        self.load(model)
+        self.load(model, with_image=conditioning is not None)
         if self.error:
             return error_response(500, self.error, "server_error")
 
-        width, height = size
+        self.progress("generating", 0, "Generating video", emit=False)
+        if model in (SANA_20, SANA_25):
+            from sana_adapter import generate_sana
+
+            video = generate_sana(self.sana_root, model, prompt, seed)
+        elif model in (MINIMAX, FLASH):
+            keyframe = {"image": conditioning} if conditioning is not None else {}
+            video = self.h3_pipe(
+                prompt=prompt, width=width, height=height, num_frames=count,
+                num_inference_steps=spec.steps, output_type="pil", output="videos",
+                generator=self.generator(device="cpu").manual_seed(seed), **keyframe,
+            )[0]
+        else:
+            video = self._generate_wan(spec, prompt, conditioning, width, height, count, seed)
+
+        self.progress("encoding", 95, "Encoding MP4", emit=False)
+        return {
+            "data": [{"b64_json": encode_mp4(video, size, count, spec.fps, fps)}],
+            "seed": seed, "frames": output_frame_count(count, spec.fps, fps), "fps": fps,
+            "source_frames": count, "source_fps": spec.fps, "model": model,
+            "width": width, "height": height,
+        }
+
+    def _generate_wan(self, spec, prompt, conditioning, width, height, count, seed):
         pipe = self.image_pipe if conditioning is not None else self.text_pipe
         if pipe is not self.active_pipe:
             # Accelerate hooks attach to the shared modules. Only one pipeline owns them.
@@ -397,9 +481,8 @@ class VideoRuntime:
         if spec.guidance_2 is not None:
             model_kwargs["guidance_scale_2"] = spec.guidance_2
 
-        self.progress("generating", 0, "Generating video", emit=False)
         try:
-            video = pipe(
+            return pipe(
                 prompt=prompt, width=width, height=height, num_frames=count,
                 num_inference_steps=spec.steps, guidance_scale=spec.guidance, output_type="pil",
                 generator=self.generator(device="cpu").manual_seed(seed),
@@ -409,14 +492,6 @@ class VideoRuntime:
         except Exception:
             pipe.maybe_free_model_hooks()
             raise
-
-        self.progress("encoding", 95, "Encoding MP4", emit=False)
-        return {
-            "data": [{"b64_json": encode_mp4(video, size, count, spec.fps, fps)}],
-            "seed": seed, "frames": output_frame_count(count, spec.fps, fps), "fps": fps,
-            "source_frames": count, "source_fps": spec.fps, "model": model,
-            "width": width, "height": height,
-        }
 
 
 def create_app(runtime: VideoRuntime, worker_token: str = "") -> FastAPI:
@@ -458,11 +533,11 @@ def create_app(runtime: VideoRuntime, worker_token: str = "") -> FastAPI:
         except InvalidRequest as exc:
             return error_response(400, str(exc), "invalid_request_error")
         except Exception:
-            logger.exception("Wan video generation failed")
+            logger.exception("Video generation failed")
             return error_response(500, "Video generation failed.", "server_error")
         finally:
             if runtime.loaded:
-                runtime.progress("ready", 100, "Wan video model ready", emit=False)
+                runtime.progress("ready", 100, "Video worker ready", emit=False)
             runtime.job_lock.release()
 
     @app.post("/v1/videos/generations")
@@ -495,7 +570,7 @@ def create_app(runtime: VideoRuntime, worker_token: str = "") -> FastAPI:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Wan video generation Colab worker")
+    parser = argparse.ArgumentParser(description="Colab video generation worker")
     parser.add_argument("--model", default=os.environ.get("MODEL_REPO", MODEL_REPO))
     parser.add_argument("--cache-dir", default=os.environ.get("HF_HOME", ""))
     parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))
@@ -510,6 +585,8 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [video_server] %(levelname)s %(message)s")
     args = parse_args()
     runtime = VideoRuntime(args.model, args.cache_dir, args.lazy)
+    # The VM installs only the dependencies for the selected checkpoint.
+    runtime.pinned_model = runtime.model
     if not args.lazy:
         threading.Thread(target=runtime.load, args=(runtime.model,), daemon=True).start()
     uvicorn.run(

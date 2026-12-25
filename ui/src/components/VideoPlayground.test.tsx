@@ -44,6 +44,10 @@ const baseProps = {
   runtime,
   language: 'en' as const,
   models,
+  gpu: 'A100' as const,
+  highMem: false,
+  eligibleGpus: null,
+  onGpuChange: vi.fn(),
   selectedModelId: defaultModel,
   onSelectModel: vi.fn(),
   onStopService: vi.fn(),
@@ -259,6 +263,37 @@ describe('VideoPlayground', () => {
     });
   });
 
+  it.each([
+    ['minimax-h3', '1344x768', 124, 24, true],
+    ['hyperflow-h3-flash', '1344x768', 124, 24, true],
+    ['sana-video-2.5', '1344x768', 120, 24, false],
+    ['sana-video-2.0', '1280x736', 81, 16, false],
+  ] as const)('uses the native shape and reference policy for %s', async (model, size, frames, fps, image) => {
+    const { rerender } = render(<VideoPlayground {...baseProps} />);
+    fireEvent.change(screen.getByLabelText('Duration'), { target: { value: '121' } });
+    rerender(<VideoPlayground {...baseProps} models={[...models, { ...models[0], id: model, name: model }]}
+      selectedModelId={model} runtime={{ ...runtime, active_model_id: model }} />);
+    expect(screen.getByLabelText('Duration')).toHaveValue(String(frames));
+    expect(screen.getByLabelText('Duration')).toBeDisabled();
+    expect(screen.getByLabelText('Orientation')).toHaveValue(size);
+    expect(!!screen.queryByLabelText('Upload image')).toBe(image);
+    expect(screen.getByRole('option', { name: `Native · ${fps} fps` })).toBeInTheDocument();
+    fetchMock.mockResolvedValue(videoResponse({ model, frames, fps, source_frames: frames, source_fps: fps }));
+    fireEvent.change(screen.getByLabelText('Motion prompt'), { target: { value: 'Clouds drift' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate video' }));
+    await screen.findByRole('button', { name: 'Save MP4' });
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ model, size, frames, prompt: 'Clouds drift' });
+  });
+
+  it('blocks a small GPU and lets the user choose an eligible one before starting', () => {
+    render(<VideoPlayground {...baseProps} runtime={{ ...runtime, status: 'sleeping' }}
+      gpu="L4" eligibleGpus={['L4', 'G4']} selectedModelId={imageModel} />);
+    expect(screen.getByRole('button', { name: 'Start video service' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('GPU'), { target: { value: 'G4' } });
+    expect(baseProps.onGpuChange).toHaveBeenCalledWith({ gpu: 'G4' });
+    expect(baseProps.onStartService).not.toHaveBeenCalled();
+  });
+
   it('discards an in-flight response when stopping the running service', async () => {
     let finish!: (response: Response) => void;
     fetchMock.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
@@ -280,5 +315,59 @@ describe('VideoPlayground', () => {
     fireEvent.change(screen.getByLabelText('Hareket açıklaması'), { target: { value: 'Bulutlar süzülür' } });
     fireEvent.click(screen.getByRole('button', { name: 'Video üret' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/Model yükleniyorsa bekleyip tekrar dene.*HTTP 503/);
+  });
+
+  it('surfaces backend JSON error details for failed requests', async () => {
+    fetchMock.mockResolvedValue(new Response(
+      JSON.stringify({ error: { message: 'Unsupported frame count for model.' } }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } },
+    ));
+    render(<VideoPlayground {...baseProps} />);
+    fireEvent.change(screen.getByLabelText('Motion prompt'), { target: { value: 'Clouds drift' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate video' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/HTTP 400.*Unsupported frame count for model/);
+  });
+
+  it('accepts a valid PNG with empty File.type and rejects non-images with empty File.type', async () => {
+    vi.stubGlobal('Image', class {
+      naturalWidth = 832;
+      naturalHeight = 480;
+      onload?: () => void;
+      set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+    });
+    render(<VideoPlayground {...baseProps} />);
+    const input = screen.getByLabelText('Upload image');
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+    const validPng = new File([pngBytes], 'frame.png', { type: '' });
+    fireEvent.change(input, { target: { files: [validPng] } });
+    const preview = await screen.findByAltText('frame.png');
+    expect(preview.getAttribute('src')).toMatch(/^data:image\/png;base64,/);
+
+    const bogus = new File([new Uint8Array([0x48, 0x65, 0x6c, 0x6c, 0x6f])], 'notes.txt', { type: '' });
+    fireEvent.change(input, { target: { files: [bogus] } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/PNG, JPEG or WebP/);
+  });
+
+  it('locks form fields during generation and aborts when the service stops externally', async () => {
+    let finish!: (response: Response) => void;
+    fetchMock.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const { rerender } = render(<VideoPlayground {...baseProps} />);
+    const prompt = screen.getByLabelText('Motion prompt');
+    fireEvent.change(prompt, { target: { value: 'Clouds drift' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate video' }));
+
+    expect(prompt).toBeDisabled();
+    expect(screen.getByLabelText('Orientation')).toBeDisabled();
+    expect(screen.getByLabelText('Duration')).toBeDisabled();
+    expect(screen.getByLabelText('Output FPS')).toBeDisabled();
+    expect(screen.getByLabelText('Seed')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Upload image' })).toBeDisabled();
+
+    rerender(<VideoPlayground {...baseProps} runtime={{ ...runtime, status: 'sleeping' }} />);
+    expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(prompt).toBeEnabled();
+    await act(async () => { finish(videoResponse()); });
+    expect(screen.queryByRole('button', { name: 'Save MP4' })).toBeNull();
   });
 });

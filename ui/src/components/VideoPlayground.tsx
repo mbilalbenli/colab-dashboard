@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Download, Film, Loader2, Play, Sparkles, Square, Upload, X } from 'lucide-react';
 import { buildAuthHeaders } from '../api/tauri';
-import type { ModelEntry, ServiceRuntimeState } from '../types/api';
+import { GPU_SPECS, getGpuSpec, isKnownGpu } from '../lib/gpu';
+import type { GpuType, ModelEntry, ServiceRuntimeState } from '../types/api';
 import './video.css';
 
 interface VideoPlaygroundProps {
@@ -10,6 +11,10 @@ interface VideoPlaygroundProps {
   runtime: ServiceRuntimeState;
   models: ModelEntry[];
   selectedModelId: string;
+  gpu: GpuType;
+  highMem: boolean;
+  eligibleGpus: GpuType[] | null;
+  onGpuChange: (choice: { gpu?: GpuType; high_mem?: boolean }) => void;
   onSelectModel: (id: string) => void;
   onStopService: () => void;
   onStartService: () => void;
@@ -18,7 +23,18 @@ interface VideoPlaygroundProps {
   onExport: (base64: string) => Promise<string>;
 }
 
-const MODEL_SPECS: Readonly<Record<string, { fps: number; reference: 'optional' | 'required' | 'forbidden' } | undefined>> = {
+type VideoSpec = {
+  fps: number;
+  reference: 'optional' | 'required' | 'forbidden';
+  sizes?: string[];
+  frames?: number[];
+};
+const h3: VideoSpec = { fps: 24, reference: 'optional', sizes: ['1344x768', '768x1344'], frames: [124] };
+const MODEL_SPECS: Readonly<Record<string, VideoSpec | undefined>> = {
+  'minimax-h3': h3,
+  'hyperflow-h3-flash': h3,
+  'sana-video-2.5': { fps: 24, reference: 'forbidden', sizes: ['1344x768'], frames: [120] },
+  'sana-video-2.0': { fps: 16, reference: 'forbidden', sizes: ['1280x736'], frames: [81] },
   'wan-2.2-ti2v-5b': { fps: 24, reference: 'optional' },
   'wan-2.2-i2v-a14b': { fps: 16, reference: 'required' },
   'wan-2.2-t2v-a14b': { fps: 16, reference: 'forbidden' },
@@ -27,10 +43,16 @@ const OUTPUT_FPS = [24, 30, 48, 60];
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_PROMPT = 2000;
 const MAX_SEED = 2147483647;
-const SIZES = [
+const WAN_SIZES = [
   { value: '832x480', ratio: 832 / 480, en: 'Landscape', tr: 'Yatay' },
   { value: '480x832', ratio: 480 / 832, en: 'Portrait', tr: 'Dikey' },
   { value: '640x640', ratio: 1, en: 'Square', tr: 'Kare' },
+];
+const SIZES = [
+  ...WAN_SIZES,
+  { value: '1344x768', ratio: 1344 / 768, en: 'Landscape', tr: 'Yatay' },
+  { value: '768x1344', ratio: 768 / 1344, en: 'Portrait', tr: 'Dikey' },
+  { value: '1280x736', ratio: 1280 / 736, en: 'Landscape', tr: 'Yatay' },
 ];
 const FRAME_COUNTS = [49, 81, 121];
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
@@ -39,14 +61,14 @@ const COPY = {
   en: {
     title: 'Video Studio', preview: 'Preview', empty: 'Your animation will appear here.',
     prompt: 'Motion prompt', placeholder: 'Clouds drift over a mountain lake as the camera slowly moves forward.',
-    model: 'Model', modelUnavailable: 'Select a supported video model.', highRam: 'High RAM recommended.',
+    model: 'Model', modelUnavailable: 'Select a supported video model.',
     modelLocked: 'Stop the video service to change models.',
     mismatch: 'Restart the video service to load the selected model. Active model',
     unknownModel: 'Unknown', stop: 'Stop video service',
     outputFps: 'Output FPS', native: 'Native', interpolated: 'Interpolated',
     interpolationHint: 'Interpolation adds frames and can cause ghosting or warping, especially in fast motion.',
     source: 'Source', requiredReference: 'Reference image (required)',
-    forbiddenReference: 'This model uses text only. Select I2V or TI2V to use a reference image.',
+    forbiddenReference: 'This model uses text only. Select H3, I2V or TI2V to use a reference image.',
     unavailable: 'The video service is unavailable. If the model is loading, wait and retry. If it stays unavailable, check the service status and logs.',
     orientation: 'Orientation', duration: 'Duration', seed: 'Seed', random: 'Random',
     reference: 'Reference image (optional)', upload: 'Upload image', replace: 'Replace image',
@@ -67,14 +89,14 @@ const COPY = {
   tr: {
     title: 'Video Stüdyosu', preview: 'Önizleme', empty: 'Animasyonun burada görünecek.',
     prompt: 'Hareket açıklaması', placeholder: 'Kamera yavaşça ilerlerken bulutlar dağ gölünün üzerinde süzülür.',
-    model: 'Model', modelUnavailable: 'Desteklenen bir video modeli seç.', highRam: 'Yüksek RAM önerilir.',
+    model: 'Model', modelUnavailable: 'Desteklenen bir video modeli seç.',
     modelLocked: 'Modeli değiştirmek için video servisini durdur.',
     mismatch: 'Seçili modeli yüklemek için video servisini yeniden başlat. Etkin model',
     unknownModel: 'Bilinmiyor', stop: 'Video servisini durdur',
     outputFps: 'Çıkış FPS', native: 'Doğal', interpolated: 'Ara kareli',
     interpolationHint: 'Ara kare üretimi özellikle hızlı hareketlerde gölgelenmeye veya görüntüde bozulmaya yol açabilir.',
     source: 'Kaynak', requiredReference: 'Referans görseli (zorunlu)',
-    forbiddenReference: 'Bu model yalnızca metin kullanır. Referans görseli için I2V veya TI2V seç.',
+    forbiddenReference: 'Bu model yalnızca metin kullanır. Referans görseli için H3, I2V veya TI2V seç.',
     unavailable: 'Video servisine erişilemiyor. Model yükleniyorsa bekleyip tekrar dene. Sorun sürerse servis durumunu ve günlüklerini kontrol et.',
     orientation: 'Yön', duration: 'Süre', seed: 'Seed', random: 'Rastgele',
     reference: 'Referans görseli (isteğe bağlı)', upload: 'Görsel yükle', replace: 'Görseli değiştir',
@@ -95,7 +117,7 @@ const COPY = {
 };
 
 type ImageError = 'type' | 'oversized' | 'unreadable';
-type GenerationError = { key: 'busy' | 'unavailable' | 'invalid' | 'failed'; status?: number };
+type GenerationError = { key: 'busy' | 'unavailable' | 'invalid' | 'failed'; status?: number; detail?: string };
 type ReferenceImage = { dataUrl: string; name?: string };
 type VideoResult = {
   base64: string;
@@ -119,6 +141,28 @@ function readImageFile(file: File): Promise<string> {
   });
 }
 
+function detectImageMime(base64: string): string | null {
+  if (base64.startsWith('iVBORw0KGgo')) return 'image/png';
+  if (base64.startsWith('/9j/')) return 'image/jpeg';
+  if (base64.startsWith('UklGR') && base64.length >= 16) {
+    try {
+      if (atob(base64.slice(0, 16)).slice(8, 12) === 'WEBP') return 'image/webp';
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function normalizeImageDataUrl(dataUrl: string): string {
+  const match = /^data:([^;,]*);base64,(.+)$/i.exec(dataUrl);
+  if (!match) return dataUrl;
+  const [, mime, payload] = match;
+  if (IMAGE_TYPES.includes(mime.toLowerCase())) return dataUrl;
+  const detected = detectImageMime(payload);
+  return detected ? `data:${detected};base64,${payload}` : dataUrl;
+}
+
 function referenceSize(dataUrl: string): ImageError | null {
   const prefix = /^data:image\/(?:png|jpeg|webp);base64,/i.exec(dataUrl);
   if (!prefix) return 'type';
@@ -128,7 +172,7 @@ function referenceSize(dataUrl: string): ImageError | null {
   return bytes > 0 ? null : 'unreadable';
 }
 
-function getOrientation(dataUrl: string): Promise<string> {
+function getAspectRatio(dataUrl: string): Promise<number> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
@@ -137,9 +181,7 @@ function getOrientation(dataUrl: string): Promise<string> {
         reject();
         return;
       }
-      const distance = (option: (typeof SIZES)[number]) => Math.abs(Math.log(ratio / option.ratio));
-      const closest = SIZES.reduce((best, option) => distance(option) < distance(best) ? option : best);
-      resolve(closest.value);
+      resolve(ratio);
     };
     img.onerror = () => reject();
     img.src = dataUrl;
@@ -147,7 +189,7 @@ function getOrientation(dataUrl: string): Promise<string> {
 }
 
 export function VideoPlayground({
-  apiBaseUrl, apiKey, runtime, models, selectedModelId, onSelectModel, onStopService, onStartService, language, reference, onExport,
+  apiBaseUrl, apiKey, runtime, models, selectedModelId, gpu, highMem, eligibleGpus, onGpuChange, onSelectModel, onStopService, onStartService, language, reference, onExport,
 }: VideoPlaygroundProps) {
   const t = COPY[language];
   const id = useId();
@@ -163,8 +205,15 @@ export function VideoPlayground({
   const outputFps = requestedFps ?? nativeFps;
   const modelName = (modelId: string) => modelOptions.find((model) => model.id === modelId)?.name ?? modelId;
   const [prompt, setPrompt] = useState('');
-  const [size, setSize] = useState(SIZES[0].value);
-  const [frames, setFrames] = useState(FRAME_COUNTS[0]);
+  const [ratio, setRatio] = useState(WAN_SIZES[0].ratio);
+  const [wanFrames, setWanFrames] = useState(FRAME_COUNTS[0]);
+  const sizes = spec?.sizes ? SIZES.filter((option) => spec.sizes?.includes(option.value)) : WAN_SIZES;
+  const distance = (option: (typeof SIZES)[number]) => Math.abs(Math.log(ratio / option.ratio));
+  const size = sizes.reduce((best, option) => distance(option) < distance(best) ? option : best).value;
+  const counts = spec?.frames ?? FRAME_COUNTS;
+  const frames = spec?.frames?.[0] ?? wanFrames;
+  const gpuFits = (candidate: GpuType) => getGpuSpec(candidate).vramGb >= (selectedModel?.vram_gb ?? 0)
+    && (!eligibleGpus?.length || eligibleGpus.includes(candidate));
   const [seed, setSeed] = useState('');
   const [image, setImage] = useState<ReferenceImage | null>(null);
   const [imageError, setImageError] = useState<ImageError | null>(null);
@@ -185,6 +234,13 @@ export function VideoPlayground({
   const videoUrl = video?.url;
 
   useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (generating && runtime.status !== 'running') {
+      request.current?.abort();
+      request.current = null;
+      setGenerating(false);
+    }
+  }, [generating, runtime.status]);
   useEffect(() => () => {
     if (videoUrl) URL.revokeObjectURL(videoUrl);
   }, [videoUrl]);
@@ -195,7 +251,7 @@ export function VideoPlayground({
     setImageError(null);
     try {
       if (typeof source !== 'string') {
-        if (!IMAGE_TYPES.includes(source.type)) {
+        if (source.type && !IMAGE_TYPES.includes(source.type)) {
           setImageError('type');
           return;
         }
@@ -205,7 +261,8 @@ export function VideoPlayground({
         }
       }
 
-      const dataUrl = typeof source === 'string' ? source : await readImageFile(source);
+      const rawDataUrl = typeof source === 'string' ? source : await readImageFile(source);
+      const dataUrl = typeof source === 'string' ? rawDataUrl : normalizeImageDataUrl(rawDataUrl);
       if (revision !== imageRevision.current) return;
       const error = referenceSize(dataUrl);
       if (error) {
@@ -213,10 +270,10 @@ export function VideoPlayground({
         return;
       }
 
-      const orientation = await getOrientation(dataUrl);
+      const orientation = await getAspectRatio(dataUrl);
       if (revision !== imageRevision.current) return;
       setImage({ dataUrl, name: typeof source === 'string' ? undefined : source.name });
-      setSize(orientation);
+      setRatio(orientation);
     } catch {
       if (revision === imageRevision.current) setImageError('unreadable');
     } finally {
@@ -234,10 +291,11 @@ export function VideoPlayground({
   function handleFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = '';
-    if (file) void loadReference(file);
+    if (file && !generating) void loadReference(file);
   }
 
   function removeReference() {
+    if (generating) return;
     imageRevision.current++;
     setImage(null);
     setImageError(null);
@@ -289,7 +347,17 @@ export function VideoPlayground({
       if (!response.ok) {
         const status = response.status;
         const key = status === 409 ? 'busy' : status === 503 ? 'unavailable' : 'failed';
-        setGenerationError({ key, status });
+        let detail: string | undefined;
+        try {
+          const err = await response.json();
+          if (typeof err?.error?.message === 'string' && err.error.message.trim()) {
+            detail = err.error.message.trim().slice(0, 512);
+          }
+        } catch {
+          // Fall back to the localized summary when the error body is empty or non-JSON.
+        }
+        if (controller.signal.aborted) return;
+        setGenerationError({ key, status, detail });
         return;
       }
 
@@ -320,8 +388,10 @@ export function VideoPlayground({
     } catch {
       if (!controller.signal.aborted) setGenerationError({ key: 'failed' });
     } finally {
-      request.current = null;
-      setGenerating(false);
+      if (request.current === controller) {
+        request.current = null;
+        setGenerating(false);
+      }
     }
   }
 
@@ -365,7 +435,38 @@ export function VideoPlayground({
                 </option>
               ))}
             </select>
-            {nativeFps === 16 && <small className="video-studio-hint">{t.highRam}</small>}
+            {selectedModel && <small className="video-studio-hint">
+              {language === 'tr' ? selectedModel.description_tr : selectedModel.description_en}
+            </small>}
+            {spec === h3 && <small className="video-studio-hint">
+              {language === 'tr'
+                ? 'MiniMax H3 lisansı ABD, AB, Birleşik Krallık ve Güney Kore’yi kapsamıyor. Önce Colab bölgesini ve kullanım koşullarını kontrol et.'
+                : 'The MiniMax H3 license excludes the US, EU, UK and South Korea. Check your Colab region and the license before use.'}
+            </small>}
+          </div>
+
+          <div className="video-studio-field">
+            <label htmlFor={`${id}-gpu`}>GPU</label>
+            <select id={`${id}-gpu`} className="input" value={gpu} disabled={canStop || stopping || generating}
+              onChange={(event) => {
+                const next = event.target.value;
+                if (isKnownGpu(next) && gpuFits(next)) onGpuChange({ gpu: next });
+              }}>
+              {GPU_SPECS.filter(({ id }) => id === gpu || gpuFits(id)).map((option) => (
+                <option key={option.id} value={option.id} disabled={!gpuFits(option.id)}>
+                  {option.id} · {option.vramGb} GB
+                </option>
+              ))}
+            </select>
+            {!canStop && !gpuFits(gpu) && <small role="alert" className="video-studio-invalid">
+              {language === 'tr' ? 'Bu model için uygun bir GPU seç.' : 'Choose an eligible GPU for this model.'}
+            </small>}
+            {getGpuSpec(gpu).supportsHighMem && (
+              <label><input type="checkbox" checked={highMem} disabled={canStop || stopping || generating}
+                onChange={(event) => onGpuChange({ high_mem: event.target.checked })} />
+                {language === 'tr' ? ' Yüksek RAM' : ' High RAM'}
+              </label>
+            )}
           </div>
 
           <div className="video-studio-service">
@@ -383,7 +484,7 @@ export function VideoPlayground({
               </button>
             )}
             {!canStop && !stopping && (
-              <button type="button" className="btn btn-sm" onClick={onStartService} disabled={!spec || generating}>
+              <button type="button" className="btn btn-sm" onClick={onStartService} disabled={!spec || generating || !gpuFits(gpu)}>
                 <Play size={14} aria-hidden="true" /> {t.start}
               </button>
             )}
@@ -392,7 +493,7 @@ export function VideoPlayground({
           <div className="video-studio-field">
             <label htmlFor={`${id}-prompt`}>{t.prompt}</label>
             <textarea id={`${id}-prompt`} className="textarea" value={prompt} rows={4}
-              onChange={(event) => setPrompt(event.target.value)} placeholder={t.placeholder}
+              disabled={generating} onChange={(event) => setPrompt(event.target.value)} placeholder={t.placeholder}
               required aria-invalid={promptLength > MAX_PROMPT}
               aria-describedby={`${id}-prompt-count`} />
             <span className="video-studio-count" id={`${id}-prompt-count`} data-invalid={promptLength > MAX_PROMPT}>
@@ -411,11 +512,11 @@ export function VideoPlayground({
                 </div>
               )}
               <div className="video-studio-actions">
-                <button type="button" className="btn btn-sm" onClick={() => fileInput.current?.click()}>
+                <button type="button" className="btn btn-sm" disabled={generating} onClick={() => fileInput.current?.click()}>
                   <Upload size={14} aria-hidden="true" /> {image ? t.replace : t.upload}
                 </button>
                 {(image || readingImage) && (
-                  <button type="button" className="btn btn-sm btn-ghost" onClick={removeReference}>
+                  <button type="button" className="btn btn-sm btn-ghost" disabled={generating} onClick={removeReference}>
                     <X size={14} aria-hidden="true" /> {t.remove}
                   </button>
                 )}
@@ -430,14 +531,15 @@ export function VideoPlayground({
           <div className="video-studio-options">
             <div className="video-studio-field">
               <label htmlFor={`${id}-orientation`}>{t.orientation}</label>
-              <select id={`${id}-orientation`} className="input" value={size} onChange={(event) => setSize(event.target.value)}>
-                {SIZES.map((option) => <option key={option.value} value={option.value}>{option[language]} · {option.value.replace('x', '×')}</option>)}
+              <select id={`${id}-orientation`} className="input" value={size} disabled={generating || sizes.length === 1}
+                onChange={(event) => setRatio(sizes[event.target.selectedIndex].ratio)}>
+                {sizes.map((option) => <option key={option.value} value={option.value}>{option[language]} · {option.value.replace('x', '×')}</option>)}
               </select>
             </div>
             <div className="video-studio-field">
               <label htmlFor={`${id}-duration`}>{t.duration}</label>
-              <select id={`${id}-duration`} className="input" value={frames} onChange={(event) => setFrames(Number(event.target.value))}>
-                {FRAME_COUNTS.map((count) => {
+              <select id={`${id}-duration`} className="input" value={frames} disabled={generating || counts.length === 1} onChange={(event) => setWanFrames(Number(event.target.value))}>
+                {counts.map((count) => {
                   const encodedFrames = Math.round(count * outputFps / nativeFps);
                   return <option key={count} value={count}>{seconds(encodedFrames, outputFps)} {t.secondUnit} · {count} {t.frameUnit} ({t.source.toLowerCase()})</option>;
                 })}
@@ -445,7 +547,7 @@ export function VideoPlayground({
             </div>
             <div className="video-studio-field">
               <label htmlFor={`${id}-fps`}>{t.outputFps}</label>
-              <select id={`${id}-fps`} className="input" value={requestedFps ?? ''}
+              <select id={`${id}-fps`} className="input" value={requestedFps ?? ''} disabled={generating}
                 aria-describedby={outputFps !== nativeFps ? `${id}-interpolation` : undefined}
                 onChange={(event) => setFpsChoice(event.target.value
                   ? { model: selectedModelId, fps: Number(event.target.value) } : null)}>
@@ -457,7 +559,7 @@ export function VideoPlayground({
             </div>
             <div className="video-studio-field">
               <label htmlFor={`${id}-seed`}>{t.seed}</label>
-              <input id={`${id}-seed`} className="input" inputMode="numeric" value={seed}
+              <input id={`${id}-seed`} className="input" inputMode="numeric" value={seed} disabled={generating}
                 onChange={(event) => setSeed(event.target.value)} placeholder={t.random}
                 aria-invalid={!validSeed} aria-describedby={!validSeed ? `${id}-seed-error` : undefined} />
               {!validSeed && <small id={`${id}-seed-error`} className="video-studio-invalid">{t.seedError}</small>}
@@ -471,7 +573,7 @@ export function VideoPlayground({
           </button>
           {generationError && (
             <div className="service-error-box" role="alert">
-              {t[generationError.key]} {generationError.status && `(HTTP ${generationError.status})`}
+              {t[generationError.key]}{generationError.status ? ` (HTTP ${generationError.status})` : ''}{generationError.detail ? ` — ${generationError.detail}` : ''}
             </div>
           )}
         </form>

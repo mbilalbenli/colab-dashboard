@@ -37,3 +37,5 @@ The hierarchy below describes the existing React components and the controls the
 The Video Studio view accepts a tokenized reference from FluxPlayground or a
 local image, keeps generation state during navigation and delegates file export
 to the desktop via onExport. ServiceCard and VideoPlayground control the same video VM.
+The GPU selector shares per-model choices with ServiceCard. VideoPlayground
+offers the selected model's input types, native sizes, durations and frame rates.

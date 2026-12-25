@@ -57,6 +57,21 @@ fn build_worker_inner_command(
         format!("pip install -q {pip_pkgs}")
     };
 
+    // mmcv 1.x imports pkg_resources in setup.py. Constrain isolated builds
+    // for both installers, without changing the VM's other Python services.
+    let install_cmd = if pip_pkgs.contains("mmcv==1.7.2") {
+        format!(
+            r#"( build_constraints=$(mktemp) || exit 1
+trap 'rm -f "$build_constraints"' EXIT
+echo 'setuptools<81' > "$build_constraints" || exit 1
+export UV_BUILD_CONSTRAINT="$build_constraints" PIP_BUILD_CONSTRAINT="$build_constraints" PIP_CONSTRAINT="$build_constraints"
+{install_cmd}
+)"#
+        )
+    } else {
+        install_cmd
+    };
+
     format!(
         "{REMOTE_FD_CLEANUP}; {install_cmd} && exec env {envs} python3 {remote} --host 127.0.0.1 --port {remote_port} --model {model}{cache_flag}",
         envs = env_parts.join(" "),
@@ -352,7 +367,20 @@ pub fn pip_packages_for_service(service: ServiceId, model_id: &str, hf_repo: &st
     match service {
         ServiceId::QwenVl => requirements_to_pip_args(REQ_QWEN_VL),
         ServiceId::Flux => requirements_to_pip_args(REQ_FLUX),
-        ServiceId::Video => requirements_to_pip_args(include_str!("../../../colab-workers/requirements/video.txt")),
+        ServiceId::Video => {
+            let requirements = match model_id {
+                "hyperflow-h3-flash" => concat!(
+                    include_str!("../../../colab-workers/requirements/video.txt"),
+                    "\n",
+                    include_str!("../../../colab-workers/requirements/video_flash.txt"),
+                ),
+                "sana-video-2.0" | "sana-video-2.5" => {
+                    include_str!("../../../colab-workers/requirements/video_sana.txt")
+                }
+                _ => include_str!("../../../colab-workers/requirements/video.txt"),
+            };
+            requirements_to_pip_args(requirements)
+        }
         ServiceId::TtsTr => {
             let lower = format!("{} {}", model_id.to_ascii_lowercase(), hf_repo.to_ascii_lowercase());
             let extra: &[&str] = if lower.contains("xtts") {
@@ -418,3 +446,21 @@ pub fn pip_packages_for_model(
     pip_packages_for_service(service, model_id, hf_repo)
 }
 
+
+#[cfg(test)]
+mod video_tests {
+    use super::*;
+
+    #[test]
+    fn video_dependencies_are_isolated_by_model() {
+        for id in crate::video::MODELS {
+            let args = pip_packages_for_service(ServiceId::Video, id, "");
+            assert_eq!(args.contains("hyperflow-h3-flash"), id == "hyperflow-h3-flash");
+            assert_eq!(args.contains("pyrallis"), id.starts_with("sana-video-"));
+            let cmd = build_worker_inner_command("/content/video_server.py", 8000, id, &args, &[], "");
+            assert_eq!(cmd.contains("setuptools<81"), id.starts_with("sana-video-"));
+            assert_eq!(args.matches("diffusers==").count(), 1);
+            assert!(args.contains("imageio-ffmpeg==0.6.0"));
+        }
+    }
+}
